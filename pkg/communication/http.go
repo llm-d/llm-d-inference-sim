@@ -777,6 +777,7 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 		}
 		// Each choice has its own reasoning budget because it can generate a
 		// different number of tokens.
+		// The chunk is built from this choice's own context: choices of one request can differ in their prompt.
 		return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, response.Tokens, nil, "", finishReason, choiceIdx),
 			"Sending stream chunk failed")
 	}
