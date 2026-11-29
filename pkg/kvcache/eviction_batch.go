@@ -26,11 +26,24 @@ type evictionBatch struct {
 	candidates evictionHeap
 }
 
-// newEvictionBatch builds a heap only when both dimensions justify its setup.
+const (
+	// The heap allocates O(M) candidates and performs an O(M) setup. Retain
+	// the allocation-free scan when there are few lists or few evictions.
+	// These cutoffs are conservative heuristics, not correctness conditions.
+	minBatchModelLists = 8
+	minBatchEvictions  = 8
+)
+
+// newEvictionBatch selects the heap only for sufficiently large eviction batches.
 func (u *unusedBlocks) newEvictionBatch(loadedModels map[string]struct{}, expectedEvictions int) *evictionBatch {
-	if len(u.byModel) < 8 || expectedEvictions < 8 {
+	if len(u.byModel) < minBatchModelLists || expectedEvictions < minBatchEvictions {
 		return nil
 	}
+	return u.buildEvictionBatch(loadedModels)
+}
+
+// buildEvictionBatch constructs the heap without applying the size heuristic.
+func (u *unusedBlocks) buildEvictionBatch(loadedModels map[string]struct{}) *evictionBatch {
 	b := &evictionBatch{unused: u}
 	b.candidates = make(evictionHeap, 0, len(u.byModel))
 	for model, l := range u.byModel {
