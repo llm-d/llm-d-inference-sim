@@ -32,9 +32,10 @@ It does not serve the render endpoints (`/v1/completions/render`, `/v1/chat/comp
 `/v1/chat/completions/derender`), which SGLang does not have. `/tokenize` and `/v1/messages/count_tokens`
 are served.
 
-The experimental SGLang backend does not apply strict request validation. Its
-`NewRequestValidator` hook returns no validator, so the completion endpoints retain their
-ordinary request checks even when `strict` is enabled in the configuration.
+The experimental SGLang backend also applies strict request validation when `strict` is enabled
+in the configuration. Its `NewRequestValidator` hook compiles SGLang's embedded request
+schemas and enforces SGLang-specific semantic rules on `/v1/chat/completions`, `/v1/completions`,
+`/v1/embeddings`, `/tokenize`, `/v1/messages`, `/v1/messages/count_tokens`, and `/v1/responses`.
 
 Every completion choice carries SGLang's `matched_stop` field, naming which `stop` string or
 `stop_token_ids` entry ended generation. It is always `null` today: matching a stop condition requires
