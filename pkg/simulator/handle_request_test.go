@@ -249,7 +249,26 @@ var _ = Describe("simulateResponseProcessing", func() {
 		cancel()
 		Eventually(completed).Should(Receive(Equal(processingResult{sent: 0, completed: false})))
 		Expect(respChan.Channel).To(BeEmpty())
+		Expect(bus.PrefillStarted.Channel).To(HaveLen(1))
 		Expect(bus.PrefillEnded.Channel).To(BeEmpty())
+	})
+
+	It("does not start prefill for a response abandoned after request validation", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		_, _, _, topErr, _ := sim.HandleRequest(ctx, newTextCompletionsRequestWithChoices("abandoned", 1))
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		DeferCleanup(reqCtx.SignalDone)
+		respCtx, err := reqCtx.HandleRequest()
+		Expect(err).To(BeNil())
+
+		cancel()
+		_, completed := sim.simulateResponseProcessing(respCtx)
+		Expect(completed).To(BeFalse())
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
 	})
 
 	It("stops waiting for the next token once the response is abandoned", func() {
@@ -328,6 +347,7 @@ var _ = Describe("processRequest", func() {
 		Expect(sim.Context.nRunningReqs.Load()).To(BeZero())
 		Expect(bus.RequestQueued.Channel).To(HaveLen(1))
 		Expect(bus.RequestDequeued.Channel).To(HaveLen(1))
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
 		Expect(bus.RequestRunning.Channel).To(BeEmpty())
 		Expect(bus.RequestFailed.Channel).To(BeEmpty())
 		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())

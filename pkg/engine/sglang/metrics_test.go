@@ -205,7 +205,14 @@ var _ = Describe("Metrics adapter", func() {
 	})
 
 	Describe("event handlers", func() {
-		It("updates the queue gauge and queue time histogram on queue/dequeue", func() {
+		It("observes a directly dispatched request as soon as prefill starts", func() {
+			adapter, registry := newTestAdapter()
+			adapter.OnPrefillStarted(metrics.PrefillStarted{})
+			Eventually(histogramCount(registry, SGLangQueueTimeMetricName, "")).Should(Equal(uint64(1)))
+			Expect(histogramSum(registry, SGLangQueueTimeMetricName, "")()).To(BeZero())
+		})
+
+		It("decrements the queue gauge on dequeue and records the wait when prefill starts", func() {
 			adapter, registry := newTestAdapter()
 
 			adapter.OnRequestQueued(metrics.RequestQueued{})
@@ -214,7 +221,11 @@ var _ = Describe("Metrics adapter", func() {
 
 			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
 			Eventually(metrics.GaugeValue(adapter.queuedRequests)).Should(Equal(float64(1)))
+			Expect(histogramCount(registry, SGLangQueueTimeMetricName, "")()).To(BeZero())
+
+			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
 			Eventually(histogramCount(registry, SGLangQueueTimeMetricName, "")).Should(Equal(uint64(1)))
+			Expect(histogramSum(registry, SGLangQueueTimeMetricName, "")()).To(Equal(0.1))
 		})
 
 		It("updates the running gauge on OnRequestRunning", func() {
@@ -486,6 +497,7 @@ var _ = Describe("Metrics adapter", func() {
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
 			adapter.OnRequestRunning(metrics.RequestRunning{})
+			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
 			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
 			adapter.OnTokenGenerated(metrics.TokenGenerated{InterTokenLatency: 0.01})
 			adapter.OnDecodeEnded(metrics.DecodeEnded{
@@ -560,6 +572,7 @@ var _ = Describe("Metrics adapter", func() {
 			})
 
 			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
 			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
 
 			Consistently(histogramCount(registry, SGLangQueueTimeMetricName, "")).Should(BeZero())
@@ -757,7 +770,6 @@ var _ = Describe("Metrics adapter", func() {
 			Expect(func() {
 				adapter.OnRequestReceived(metrics.RequestReceived{})
 				adapter.OnRequestRejected(metrics.RequestRejected{})
-				adapter.OnPrefillStarted(metrics.PrefillStarted{})
 				adapter.OnDecodeStarted(metrics.DecodeStarted{})
 				adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.5})
 				adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 10, CachedPromptTokens: 5})

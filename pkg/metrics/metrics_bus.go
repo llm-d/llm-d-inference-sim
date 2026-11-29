@@ -238,7 +238,7 @@ type RequestQueued struct {
 }
 
 // RequestDequeued fires when a request is pulled from the waiting queue.
-// Drives num_requests_waiting (-1) and sglang:queue_time_seconds.
+// Drives num_requests_waiting (-1).
 type RequestDequeued struct {
 	QueueTime float64 // seconds
 }
@@ -248,8 +248,9 @@ type RequestDequeued struct {
 type RequestRunning struct {
 }
 
-// PrefillStarted fires at the start of simulated prefill. State marker.
+// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds.
 type PrefillStarted struct {
+	QueueTime float64 // seconds in the waiting queue, zero for a directly dispatched request
 }
 
 // PrefillEnded fires after the simulated prefill delay. Drives

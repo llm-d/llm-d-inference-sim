@@ -496,6 +496,12 @@ func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 // simulateTTFT waits for the time to first token and returns false if done is
 // closed first.
 func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan struct{}) bool {
+	reqCtx := respCtx.RequestContext()
+	if responseAbandoned(reqCtx) {
+		return false
+	}
+	common.WriteToChannel(s.metricsBus.PrefillStarted,
+		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	// time to first token delay
 	params := TTFTParams{
 		PromptTokens:       respCtx.UsageData().PromptTokens,
@@ -510,7 +516,7 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
 			PrefillDuration:  ttft.Seconds(),
-			TimeToFirstToken: time.Since(respCtx.RequestContext().StartProcessingTime()).Seconds(),
+			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
 			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true

@@ -97,8 +97,8 @@ vLLM's `engine`.
 is narrower still: a request that generated a single token, or that stopped for any reason other than
 `stop`, `length` or `tool_calls`, reports no time per output token, as it reports none upstream.
 
-`sglang:queue_time_seconds` is observed when a request leaves the waiting queue, so it stays absent
-while a free worker is always available to take a request immediately.
+`sglang:queue_time_seconds` records one observation when a request starts prefill. A free worker
+records a zero wait. A request dropped or rejected before prefill contributes no observation.
 
 A request that fails is counted as a finished one, as SGLang counts an aborted request:
 `sglang:num_requests_total`, `sglang:e2e_request_latency_seconds`, the prompt and generation token
