@@ -62,7 +62,7 @@ Currently supported are the following metrics:
 | sglang:num_queue_reqs | The number of requests in the waiting queue |
 | sglang:context_len | Maximum context length |
 | sglang:queue_time_seconds | Histogram of queueing time in seconds |
-| sglang:time_to_first_token_seconds | Histogram of time to first token in seconds |
+| sglang:time_to_first_token_seconds | Histogram of time from request arrival to the first token in seconds, including the time spent in the queue |
 | sglang:inter_token_latency_seconds | Histogram of inter-token latency in seconds |
 | sglang:request_time_per_output_token_seconds | Per-request TPOT in seconds: `(finished_time - first_token_time) / (completion_tokens - 1)` |
 | sglang:e2e_request_latency_seconds | Histogram of end-to-end request latency in seconds |

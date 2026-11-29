@@ -24,6 +24,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -504,6 +506,41 @@ var _ = Describe("sglang engine failed requests", func() {
 				sglang.SGLangGenerationTokensTotalMetricName, common.TestModelName, generationTokens)))
 			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{is_streaming="false",model_name="%s"} 1`,
 				sglang.SGLangTTFTMetricName, common.TestModelName)))
+		})
+	})
+})
+
+var _ = Describe("sglang engine queued requests", func() {
+	It("Should include the time a request waits in the queue in the time to first token", func() {
+		ctx := context.TODO()
+		ttft := 1500 * time.Millisecond
+		client, err := startServerWithArgs(ctx,
+			[]string{"cmd", "--engine", "sglang", "--model", common.TestModelName, "--mode", common.ModeEcho,
+				"--enable-metrics", "--time-to-first-token", ttft.String(), "--max-running-requests", "1"})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiclient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
+
+		var reqWg sync.WaitGroup
+		reqWg.Add(2)
+		// the single worker serves one request at a time, the other one waits in the queue
+		for range 2 {
+			go func() {
+				defer reqWg.Done()
+				defer GinkgoRecover()
+				_, err := openaiclient.Chat.Completions.New(ctx, params)
+				Expect(err).NotTo(HaveOccurred())
+			}()
+		}
+		reqWg.Wait()
+
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			// The first request reports its prefill time. The second one reports the time it waited
+			// for the first (about one prefill) on top of its own prefill.
+			for le, expected := range map[string]int{"1": 0, "2": 1, "4": 2, "+Inf": 2} {
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_bucket{is_streaming="false",model_name="%s",le="%s"} %d`,
+					sglang.SGLangTTFTMetricName, common.TestModelName, le, expected)))
+			}
 		})
 	})
 })
