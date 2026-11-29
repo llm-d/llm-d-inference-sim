@@ -53,8 +53,8 @@ func (s *SimContext) getLoras() []string {
 }
 
 // getLoraPath returns the filesystem path recorded for the given LoRA name.
-// Falls back to the name when no path was supplied (dynamic load without
-// lora_path, or the non-string sentinel values stored by some tests).
+// Falls back to the name when no path was supplied (a --lora-modules entry
+// without a path, or the non-string sentinel values stored by some tests).
 func (s *SimContext) getLoraPath(name string) string {
 	raw, ok := s.loraAdaptors.Load(name)
 	if !ok {
@@ -83,8 +83,8 @@ func (s *SimContext) LoadLoraAdaptor(body []byte) *api.Error {
 		return &apiErr
 	}
 
-	if req.LoraName == "" {
-		return loraRequestError("'lora_name' needs to be provided to load a LoRA adapter.")
+	if req.LoraName == "" || req.LoraPath == "" {
+		return loraRequestError("Both 'lora_name' and 'lora_path' must be provided.")
 	}
 	if slices.Contains(s.Config().ServedModelNames, req.LoraName) {
 		return loraRequestError(fmt.Sprintf("The lora adapter '%s' conflicts with a served base model.", req.LoraName))

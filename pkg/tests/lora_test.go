@@ -241,7 +241,10 @@ var _ = Describe("LoRAs", func() {
 			"The lora adapter 'alias' conflicts with a served base model."),
 		Entry("load, no name", "/v1/load_lora_adapter",
 			`{"lora_path":"/other/path"}`, http.StatusBadRequest, "InvalidUserInput",
-			"'lora_name' needs to be provided to load a LoRA adapter."),
+			"Both 'lora_name' and 'lora_path' must be provided."),
+		Entry("load, no path", "/v1/load_lora_adapter",
+			`{"lora_name":"lora9"}`, http.StatusBadRequest, "InvalidUserInput",
+			"Both 'lora_name' and 'lora_path' must be provided."),
 	)
 
 	It("Should unload an adapter once and load it again", func() {
