@@ -29,12 +29,29 @@ import (
 )
 
 const (
-	chatCompletionsPath = "/v1/chat/completions"
-	completionsPath     = "/v1/completions"
+	chatCompletionsPath     = "/v1/chat/completions"
+	completionsPath         = "/v1/completions"
+	embeddingsPath          = "/v1/embeddings"
+	tokenizePath            = "/tokenize"
+	messagesPath            = "/v1/messages"
+	messagesCountTokensPath = "/v1/messages/count_tokens"
+	responsesPath           = "/v1/responses"
 )
 
 // validateFields applies the bundled vLLM request-model and sampling rules.
 func (v *strictRequestValidator) validateFields(fields map[string]json.RawMessage, path string) *api.Error {
+	switch path {
+	case embeddingsPath:
+		return validateEmbeddingsFields(fields)
+	case tokenizePath:
+		return validateGenerationPromptPair(fields)
+	case messagesPath:
+		return validateAnthropicFields(fields, true)
+	case messagesCountTokensPath:
+		return validateAnthropicFields(fields, false)
+	case responsesPath:
+		return validateResponsesFields(fields)
+	}
 
 	if path == completionsPath {
 		if err := v.validatePromptCount(fields); err != nil {
@@ -374,6 +391,100 @@ func validateStructuredOutputs(fields, format map[string]json.RawMessage) *api.E
 		return badRequest("structured_outputs.grammar cannot be an empty string", nil)
 	}
 	return nil
+}
+
+func validateGenerationPromptPair(fields map[string]json.RawMessage) *api.Error {
+	if boolField(fields, "continue_final_message") && boolField(fields, "add_generation_prompt") {
+		return badRequest("Cannot set both `continue_final_message` and `add_generation_prompt` to True.", nil)
+	}
+	return nil
+}
+
+func validateCacheSalt(fields map[string]json.RawMessage) *api.Error {
+	if raw := fields["cache_salt"]; nonNull(raw) && string(raw) == `""` {
+		return badRequest("Parameter 'cache_salt' must be a non-empty string if provided.", nil)
+	}
+	return nil
+}
+
+func validateEmbeddingsFields(fields map[string]json.RawMessage) *api.Error {
+	if err := validateCacheSalt(fields); err != nil {
+		return err
+	}
+	if _, hasMessages := fields["messages"]; hasMessages {
+		return validateGenerationPromptPair(fields)
+	}
+	return nil
+}
+
+func validateAnthropicFields(fields map[string]json.RawMessage, requireMaxTokens bool) *api.Error {
+	if stringField(fields, "model") == "" {
+		return badRequest("Model is required", nil)
+	}
+	if requireMaxTokens {
+		if maxTokens, ok := integerField(fields, "max_tokens"); ok && maxTokens.Sign() <= 0 {
+			return badRequest("max_tokens must be positive", nil)
+		}
+	}
+	var choice struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if nonNull(fields["tool_choice"]) && json.Unmarshal(fields["tool_choice"], &choice) == nil {
+		if choice.Type == "tool" && choice.Name == "" {
+			return badRequest("tool_choice.name is required when type is 'tool'", nil)
+		}
+	}
+	return nil
+}
+
+func validateResponsesFields(fields map[string]json.RawMessage) *api.Error {
+	if boolField(fields, "background") {
+		if rawStore, ok := fields["store"]; ok && string(rawStore) == "false" {
+			return parameterError("background", nil, "background can only be used when `store` is true")
+		}
+	}
+	if nonNull(fields["prompt"]) {
+		return parameterError("prompt", nil, "prompt template is not supported")
+	}
+	if err := validateCacheSalt(fields); err != nil {
+		return err
+	}
+	return validateResponsesTools(fields)
+}
+
+func validateResponsesTools(fields map[string]json.RawMessage) *api.Error {
+	if emptyArrayField(fields, "tools") {
+		return badRequest("`tools` must not be an empty array. Either provide at least one tool or omit the field entirely.", nil)
+	}
+	choice := fields["tool_choice"]
+	if !nonNull(choice) || string(choice) == `"none"` {
+		return nil
+	}
+	if !nonNull(fields["tools"]) {
+		return badRequest("When using `tool_choice`, `tools` must be set.", nil)
+	}
+	var named struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(choice, &named) != nil || named.Type != "function" {
+		return nil
+	}
+	if named.Name == "" {
+		return badRequest("Invalid `name` in `tool_choice`: ``", nil)
+	}
+	var tools []struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(fields["tools"], &tools)
+	for _, tool := range tools {
+		if tool.Type == "function" && tool.Name == named.Name {
+			return nil
+		}
+	}
+	return badRequest("The tool specified in `tool_choice` does not match any of the specified `tools`", nil)
 }
 
 func nonNull(raw json.RawMessage) bool { return len(raw) != 0 && string(raw) != "null" }
