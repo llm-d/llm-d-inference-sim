@@ -24,6 +24,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -520,6 +522,43 @@ var _ = Describe("sglang engine failed requests", func() {
 				sglang.SGLangGenerationTokensTotalMetricName, common.TestModelName, generationTokens)))
 			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{is_streaming="false",model_name="%s"} 1`,
 				sglang.SGLangTTFTMetricName, common.TestModelName)))
+		})
+	})
+})
+
+var _ = Describe("sglang engine queued requests", func() {
+	It("Should include the time a request waits in the queue in the time to first token", func() {
+		ctx := context.TODO()
+		ttft := 1500 * time.Millisecond
+		client, err := startServerWithArgs(ctx,
+			[]string{"cmd", "--engine", "sglang", "--model", common.TestModelName, "--mode", common.ModeEcho,
+				"--enable-metrics", "--time-to-first-token", ttft.String(), "--max-running-requests", "1"})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiclient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
+
+		var reqWg sync.WaitGroup
+		reqWg.Add(2)
+		// the single worker serves one request at a time, the other one waits in the queue
+		for range 2 {
+			go func() {
+				defer reqWg.Done()
+				defer GinkgoRecover()
+				_, err := openaiclient.Chat.Completions.New(ctx, params)
+				Expect(err).NotTo(HaveOccurred())
+			}()
+		}
+		reqWg.Wait()
+
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			// The first request reports its prefill time (1.5s). The second one also
+			// reports the time it waited for the first (about one prefill), so about 3s.
+			// Check the total (about 4.5s) with a tolerance so a slow machine does not
+			// fail the test. Without the queue time the total would be about 3s.
+			labels := fmt.Sprintf(`{is_streaming="false",model_name="%s"}`, common.TestModelName)
+			g.Expect(metricsData).To(ContainSubstring(sglang.SGLangTTFTMetricName + "_count" + labels + " 2"))
+			total := findFloatMetric(strings.Split(metricsData, "\n"), sglang.SGLangTTFTMetricName+"_sum"+labels)
+			g.Expect(total).To(HaveValue(BeNumerically("~", 3*ttft.Seconds(), 0.5)))
 		})
 	})
 })
