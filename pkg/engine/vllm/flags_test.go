@@ -506,6 +506,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "empty LoRA name",
 		},
 		{
+			name: "lora named after a served model",
+			args: []string{"cmd", "--config", "../../../manifests/vllm-config.yaml",
+				"--lora-modules", "{\"name\":\"model2\",\"path\":\"/path/to/lora\"}"},
+			expectedError: "LoRA 'model2' conflicts with a served model name",
+		},
+		{
 			name:          "invalid max-model-len",
 			args:          []string{"cmd", "--max-model-len", "0", "--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "max model len cannot be less than 1",
