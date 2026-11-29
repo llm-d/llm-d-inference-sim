@@ -49,3 +49,34 @@ func badRequest(message string, param *string) *api.Error {
 	err := api.NewError(message, fasthttp.StatusBadRequest, param)
 	return &err
 }
+
+func isStrictValidatedPath(path string) bool {
+	switch path {
+	case "/v1/chat/completions",
+		"/v1/completions",
+		"/v1/embeddings",
+		"/tokenize",
+		messagesRoute,
+		messagesRoute + "/count_tokens",
+		responsesRoute:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Communication) validateStrictRequest(ctx *fasthttp.RequestCtx) bool {
+	path := string(ctx.Path())
+	if !c.runtime.Config().StrictRequestValidation || c.strictValidator == nil || !isStrictValidatedPath(path) {
+		return false
+	}
+	if err := validateStrictHeaders(&ctx.Request.Header); err != nil {
+		c.sendError(ctx, err, false)
+		return true
+	}
+	if err := c.strictValidator.Validate(ctx.Request.Body(), path); err != nil {
+		c.sendError(ctx, err, false)
+		return true
+	}
+	return false
+}
