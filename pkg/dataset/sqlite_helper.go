@@ -321,6 +321,12 @@ func (s *sqliteHelper) verifyDB() error {
 		}
 	}
 
+	// read the first record (no where clause, not random, limit one), so a dataset whose
+	// gen_tokens has another format fails here and not on every request
+	if _, err := s.query(s.buildQuery("", false, true)); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -365,7 +371,12 @@ func unmarshalAllRecords(rows *sql.Rows) ([]api.Tokenized, error) {
 
 		var tokens api.Tokenized
 		if err := json.Unmarshal([]byte(responseJSON), &tokens); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal tokens JSON: %w", err)
+			return nil, fmt.Errorf("failed to unmarshal tokens JSON, %s must be an object with Tokens and Strings arrays: %w",
+				genTokensCol, err)
+		}
+		if len(tokens.Tokens) != len(tokens.Strings) {
+			return nil, fmt.Errorf("%s must have Tokens and Strings arrays of the same length, got %d tokens and %d strings",
+				genTokensCol, len(tokens.Tokens), len(tokens.Strings))
 		}
 		responses = append(responses, tokens)
 	}

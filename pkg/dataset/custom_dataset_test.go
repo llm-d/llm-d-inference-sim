@@ -546,6 +546,82 @@ var _ = Describe("prompt hash index", func() {
 	})
 })
 
+var _ = Describe("gen_tokens format", func() {
+	var helper *sqliteHelper
+
+	BeforeEach(func() {
+		helper = newSqliteHelper("llmd", klog.Background())
+	})
+
+	AfterEach(func() {
+		helper.closeDB()
+	})
+
+	// createDB writes a dataset whose records have the given gen_tokens values, prompt hashes 1, 2, ...
+	createDB := func(genTokens ...string) string {
+		path := filepath.Join(GinkgoT().TempDir(), "dataset.sqlite3")
+		db, err := sql.Open("sqlite3", path)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = db.Exec(helper.getCreateTableQuery())
+		Expect(err).NotTo(HaveOccurred())
+		for i, value := range genTokens {
+			_, err = db.Exec(helper.getInsertQuery(), []byte{byte(i + 1)}, value, 2)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(db.Close()).To(Succeed())
+		return path
+	}
+
+	DescribeTable("should reject a dataset whose gen_tokens has another format",
+		func(genTokens string, message string) {
+			path := createDB(genTokens)
+			for _, useInMemory := range []bool{false, true} {
+				err := helper.connectToDB(path, useInMemory)
+				Expect(err).To(MatchError(ContainSubstring("failed to verify database")))
+				Expect(err).To(MatchError(ContainSubstring(message)))
+				helper.closeDB()
+			}
+		},
+		Entry("an array of strings", `["Hello", " world"]`, "must be an object with Tokens and Strings arrays"),
+		Entry("strings and numbers keys", `{"strings": ["Hello", " world"], "numbers": [9707, 1879]}`,
+			"got 0 tokens and 2 strings"),
+		Entry("tokens without strings", `{"Tokens": [9707, 1879]}`, "got 2 tokens and 0 strings"),
+	)
+
+	It("should accept the format the dataset tool writes", func() {
+		genTokens, err := json.Marshal(api.Tokenized{Tokens: []uint32{9707, 1879}, Strings: []string{"Hello", " world"}})
+		Expect(err).NotTo(HaveOccurred())
+		path := createDB(string(genTokens))
+		for _, useInMemory := range []bool{false, true} {
+			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
+			responses, err := helper.getRandomResponse()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(responses).To(ConsistOf(api.Tokenized{Tokens: []uint32{9707, 1879}, Strings: []string{"Hello", " world"}}))
+			helper.closeDB()
+		}
+	})
+
+	It("should accept an empty dataset", func() {
+		path := createDB()
+		for _, useInMemory := range []bool{false, true} {
+			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
+			helper.closeDB()
+		}
+	})
+
+	It("should report a record with arrays of different lengths when it is read", func() {
+		path := createDB(`{"Tokens": [9707, 1879], "Strings": ["Hello", " world"]}`,
+			`{"Tokens": [9707], "Strings": ["Hello", " world"]}`)
+		for _, useInMemory := range []bool{false, true} {
+			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
+			// "02" is the hex form of the second record's prompt hash, []byte{2}
+			_, err := helper.getResponsesForPrompt("02")
+			Expect(err).To(MatchError(ContainSubstring("got 1 tokens and 2 strings")))
+			helper.closeDB()
+		}
+	})
+})
+
 var _ = Describe("download custom dataset from HF", Ordered, func() {
 	// currently there is only one dataset which is too large
 	// once we will create a small sample dataset - restore this test
