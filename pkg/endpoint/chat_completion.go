@@ -145,8 +145,8 @@ func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.E
 	return validateRequest(c)
 }
 
-// validateNamedToolChoice rejects a tool_choice that names a function when
-// tools is omitted, empty, or does not contain it, as vLLM's request validation does.
+// validateNamedToolChoice applies vLLM's chat completions check on a named
+// tool_choice. It is shared by every route that calls validate, including /v1/messages.
 func validateNamedToolChoice(tools []api.Tool, toolChoice api.ToolChoice) *api.Error {
 	function := toolChoice.GetFunction()
 	if function == nil {
