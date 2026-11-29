@@ -84,7 +84,7 @@ func (s *SimContext) LoadLoraAdaptor(body []byte) *api.Error {
 	}
 
 	if req.LoraName == "" {
-		return loraRequestError("Both 'lora_name' and 'lora_path' must be provided.")
+		return loraRequestError("'lora_name' needs to be provided to load a LoRA adapter.")
 	}
 	if slices.Contains(s.Config().ServedModelNames, req.LoraName) {
 		return loraRequestError(fmt.Sprintf("The lora adapter '%s' conflicts with a served base model.", req.LoraName))
