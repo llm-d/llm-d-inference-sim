@@ -326,6 +326,29 @@ var _ = Describe("simulateResponseProcessing", func() {
 })
 
 var _ = Describe("processRequest", func() {
+	It("skips prefill for a queued request that finishes with cache_threshold", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		sim.queueCapacity = 1
+
+		req := newTextCompletionsRequestWithChoices("threshold", 1)
+		req.SetCacheThresholdFinishReason(true)
+		_, _, respChan, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.addRequestToQueue(<-sim.newRequests.Channel)
+
+		reqCtx := sim.dequeue()
+		Expect(reqCtx).NotTo(BeNil())
+		sim.processRequest(reqCtx)
+
+		var response *endpoint.ResponseInfo
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.RespCtx.FinishReason()).NotTo(BeNil())
+		Expect(*response.RespCtx.FinishReason()).To(Equal(common.CacheThresholdFinishReason))
+		Expect(bus.RequestDequeued.Channel).To(HaveLen(1))
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
+	})
+
 	It("drops a request abandoned while queued without running it", func() {
 		sim := newHandleRequestTestSim(context.Background(), 1,
 			"--lora-modules", `{"name":"lora1","path":"/path/to/lora1"}`, "--max-loras", "1")

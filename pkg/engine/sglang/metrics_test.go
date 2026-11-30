@@ -219,7 +219,7 @@ var _ = Describe("Metrics adapter", func() {
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			Eventually(metrics.GaugeValue(adapter.queuedRequests)).Should(Equal(float64(2)))
 
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			Eventually(metrics.GaugeValue(adapter.queuedRequests)).Should(Equal(float64(1)))
 			Expect(histogramCount(registry, SGLangQueueTimeMetricName, "")()).To(BeZero())
 
@@ -495,7 +495,7 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(metrics.GaugeValue(adapter.runningRequests)).Should(Equal(float64(5)))
 
 			adapter.OnRequestQueued(metrics.RequestQueued{})
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			adapter.OnRequestRunning(metrics.RequestRunning{})
 			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
 			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
@@ -571,7 +571,7 @@ var _ = Describe("Metrics adapter", func() {
 				RunningRequests: &common.FakeMetricWithFunction{FixedValue: 5},
 			})
 
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
 			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
 

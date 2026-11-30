@@ -128,7 +128,7 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			Eventually(metrics.GaugeValue(adapter.waitingRequests)).Should(Equal(float64(2)))
 
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			Eventually(metrics.GaugeValue(adapter.waitingRequests)).Should(Equal(float64(1)))
 		})
 
@@ -192,7 +192,7 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 		It("observes queue time with the e2e latency of each finished request", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			adapter.OnRequestSucceeded(metrics.RequestSucceeded{GenTokensPerChoice: []int{1}, FinishReason: "stop", QueueTime: 0})
 			adapter.OnRequestFailed(metrics.RequestFailed{QueueTime: 0.2})
 

@@ -239,9 +239,7 @@ type RequestQueued struct {
 
 // RequestDequeued fires when a request is pulled from the waiting queue.
 // Drives num_requests_waiting (-1).
-type RequestDequeued struct {
-	QueueTime float64 // seconds
-}
+type RequestDequeued struct{}
 
 // RequestRunning fires when a worker begins processing a request, before
 // prefill. Drives num_requests_running (+1) and the LoRA waiting->running move.

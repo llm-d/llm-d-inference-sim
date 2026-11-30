@@ -98,7 +98,8 @@ is narrower still: a request that generated a single token, or that stopped for 
 `stop`, `length` or `tool_calls`, reports no time per output token, as it reports none upstream.
 
 `sglang:queue_time_seconds` records one observation when a request starts prefill. A free worker
-records a zero wait. A request dropped or rejected before prefill contributes no observation.
+records a zero wait. Requests dropped or rejected before prefill contribute no observation. Requests
+that finish early with `cache_threshold` also skip prefill, even if they spent time in the queue.
 
 A request that fails is counted as a finished one, as SGLang counts an aborted request:
 `sglang:num_requests_total`, `sglang:e2e_request_latency_seconds`, the prompt and generation token
