@@ -289,7 +289,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	choices := make([]api.ChatRespChoice, len(tokens))
 	for i, t := range tokens {
 		choiceCtx := respCtxPerChoice[i]
-		baseChoice := api.CreateBaseResponseChoice(i, choiceCtx.FinishReason())
+		baseChoice := api.CreateBaseResponseChoice(i, respBuilder.finishReason(choiceCtx, choiceCtx.FinishReason()))
 
 		message := api.Message{Role: api.RoleAssistant}
 		allTokens := t.Strings
@@ -342,6 +342,17 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	resp := api.CreateChatCompletionsResponse(baseResp, choices)
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	return resp
+}
+
+// finishReason returns the finish reason the engine reports for finishReason,
+// which differs from it only for a choice that ends in tool calls.
+func (respBuilder *chatComplHTTPRespBuilder) finishReason(respCtx endpoint.ResponseContext, finishReason *string) *string {
+	if finishReason == nil || *finishReason != common.ToolsFinishReason {
+		return finishReason
+	}
+	named := respCtx.RequestContext().Request().GetToolChoice().OfFunctionToolChoice != nil
+	reason := respBuilder.transport.ChatToolCallsFinishReason(named)
+	return &reason
 }
 
 // buildSyntheticAudio constructs a ChatAudio value carrying the silent WAV payload.
@@ -459,7 +470,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createContentChunk(respCtx endpoint
 	chunk := api.CreateChatCompletionsRespChunk(baseChunk,
 		[]api.ChatRespChunkChoice{
 			respBuilder.transport.DecorateChatChunkChoice(api.CreateChatRespChunkChoice(
-				api.CreateBaseResponseChoice(choiceIdx, finishReason), api.Message{}))})
+				api.CreateBaseResponseChoice(choiceIdx, respBuilder.finishReason(respCtx, finishReason)), api.Message{}))})
 
 	if len(role) > 0 {
 		chunk.Choices[0].Delta.Role = role
@@ -606,6 +617,18 @@ func functionCallOutputItem(tc api.ToolCall, status string) api.FunctionCallOutp
 	}
 }
 
+func responsesUsage(usage *api.Usage) *api.ResponsesUsage {
+	result := &api.ResponsesUsage{
+		InputTokens:  usage.PromptTokens,
+		OutputTokens: usage.CompletionTokens,
+		TotalTokens:  usage.TotalTokens,
+	}
+	if usage.PromptTokensDetails != nil {
+		result.InputTokensDetails.CachedTokens = usage.PromptTokensDetails.CachedTokens
+	}
+	return result
+}
+
 func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
@@ -644,11 +667,7 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		time.Now().Unix(),
 		respCtx.Instructions(),
 		output,
-		&api.ResponsesUsage{
-			InputTokens:  usage.PromptTokens,
-			OutputTokens: usage.CompletionTokens,
-			TotalTokens:  usage.TotalTokens,
-		},
+		responsesUsage(usage),
 		respCtx.DoRemoteDecode(),
 	)
 	resp.ECTransferParams = respCtx.ECTransferParams()
@@ -713,11 +732,7 @@ func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 		respCtx.CreationTime(),
 		respCtx.Instructions(),
 		output,
-		&api.ResponsesUsage{
-			InputTokens:  usage.PromptTokens,
-			OutputTokens: usage.CompletionTokens,
-			TotalTokens:  usage.TotalTokens,
-		},
+		responsesUsage(usage),
 		respCtx.DoRemoteDecode(),
 	)
 	resp.ECTransferParams = respCtx.ECTransferParams()
@@ -974,7 +989,7 @@ func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseCon
 			Model: model, Answers: b.request.DecisionAnswers(),
 			Usage: api.OpenAIDecisionUsage{
 				DecisionUsage:      api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens},
-				InputTokensDetails: api.DecisionInputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
+				InputTokensDetails: api.InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
 				TotalTokens:        usage.TotalTokens,
 			},
 		}

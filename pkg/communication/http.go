@@ -242,11 +242,14 @@ func (c *Communication) handleRender(req endpoint.RenderableRequest, respBuilder
 			return
 		}
 	}
+	// an empty model means the served model; the Messages routes reject it in ValidateBody
 	var modelErr *api.Error
-	if acceptLoRA {
-		modelErr = c.runtime.ValidateModel(req.GetModel())
-	} else {
-		modelErr = c.runtime.ValidateBaseModel(req.GetModel(), "render")
+	if model := req.GetModel(); model != "" {
+		if acceptLoRA {
+			modelErr = c.runtime.ValidateModel(model)
+		} else {
+			modelErr = c.runtime.ValidateBaseModel(model, "render")
+		}
 	}
 	if modelErr != nil {
 		c.sendError(ctx, modelErr, false)
@@ -254,6 +257,10 @@ func (c *Communication) handleRender(req endpoint.RenderableRequest, respBuilder
 	}
 	tokens, features, err := req.Render(c.runtime.GetTokenizer(), resolvedMMPayload)
 	if err != nil {
+		if badRequest := endpoint.RenderBadRequest(err); badRequest != nil {
+			c.sendError(ctx, badRequest, false)
+			return
+		}
 		c.logger.Error(err, "render failed")
 		errToSend := api.NewError("Render failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
 		c.sendError(ctx, &errToSend, false)
@@ -418,6 +425,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 			abort()
 		}
 	}()
+	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(path)) && setsEmptyModel(ctx.Request.Body()) {
+		errToSend := api.NewError("The model `` does not exist.", fasthttp.StatusNotFound, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
 		c.sendError(ctx, err, errInjected)
@@ -541,6 +553,15 @@ func errorRoute(path string) api.ErrorRoute {
 	}
 }
 
+// setsEmptyModel reports whether body sets "model" to the empty string, as
+// opposed to leaving it out or setting it to null.
+func setsEmptyModel(body []byte) bool {
+	var m struct {
+		Model *string `json:"model"`
+	}
+	return json.Unmarshal(body, &m) == nil && m.Model != nil && *m.Model == ""
+}
+
 // streamState holds per-choice streaming state, sized once at the start of
 // the stream from the known number of choices, plus stream-global flags
 // tracking whether the first response and the initial chunk have been seen.
@@ -633,6 +654,9 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 			// Capture per-choice respCtx so the final usage chunk can aggregate
 			// across all sub-requests and send separate finish reason for each choice.
 			if state.respCtxPerChoice[choiceIdx] == nil {
+				// All choices in a stream must carry the same creation timestamp,
+				// including the context used to construct the final usage chunk.
+				response.RespCtx.SetCreationTime(respCtx.CreationTime())
 				state.respCtxPerChoice[choiceIdx] = response.RespCtx
 			}
 			// Every choice emits a Created status as its first message. Emit the initial
@@ -861,9 +885,15 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Check that the request has only one input to tokenize
-	if req.Prompt != "" && req.Messages != nil {
+	// Check that the request has exactly one input to tokenize
+	if req.Prompt != nil && req.Messages != nil {
 		err := api.NewError("both prompt and messages fields in tokenize request",
+			fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &err, false)
+		return
+	}
+	if req.Prompt == nil && req.Messages == nil {
+		err := api.NewError("tokenize request must have either prompt or messages",
 			fasthttp.StatusBadRequest, nil)
 		c.sendError(ctx, &err, false)
 		return
@@ -876,23 +906,25 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	var tokens []uint32
-	var tokenStrs []string
-
-	if req.Prompt != "" {
-		tokens, tokenStrs, err = c.runtime.GetTokenizer().RenderText(req.Prompt)
-	} else {
-		// has messages
-		tokens, tokenStrs, _, err = c.runtime.GetTokenizer().RenderMessages(req.Messages, api.RenderTools{}, "")
-	}
-
+	tokens, tokenStrs, err := c.runtime.GetTokenizer().Tokenize(*req)
 	if err != nil {
+		if badRequest := endpoint.RenderBadRequest(err); badRequest != nil {
+			c.sendError(ctx, badRequest, false)
+			return
+		}
 		c.logger.Error(err, "failed to tokenize")
 		errToSend := api.NewError("Failed to tokenize, "+err.Error(), fasthttp.StatusInternalServerError, nil)
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
 
+	// vLLM and SGLang send empty lists, not null
+	if tokens == nil {
+		tokens = []uint32{}
+	}
+	if tokenStrs == nil {
+		tokenStrs = []string{}
+	}
 	resp := api.TokenizeResponse{
 		Count:       len(tokens),
 		Tokens:      tokens,
@@ -913,16 +945,14 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
 	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
+		c.sendError(ctx, err, false)
 	}
 }
 
 func (c *Communication) HandleUnloadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Unload lora request received")
 	if err := c.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
+		c.sendError(ctx, err, false)
 	}
 }
 
@@ -1018,17 +1048,13 @@ func (c *Communication) HandleSleep(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleWakeUp(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Wake up request received")
 
-	var wakeUpKVCache bool
-	tags := ctx.QueryArgs().Peek("tags")
-	if tags != nil {
-		if string(tags) == "kv_cache" {
-			wakeUpKVCache = true
-		}
-	} else {
-		wakeUpKVCache = true
+	values := ctx.QueryArgs().PeekMulti("tags")
+	tags := make([]string, 0, len(values))
+	for _, tag := range values {
+		tags = append(tags, string(tag))
 	}
 
-	c.runtime.WakeUp(wakeUpKVCache)
+	c.runtime.WakeUp(tags)
 
 	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
 }

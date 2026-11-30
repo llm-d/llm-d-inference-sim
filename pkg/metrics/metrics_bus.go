@@ -238,7 +238,7 @@ type RequestQueued struct {
 }
 
 // RequestDequeued fires when a request is pulled from the waiting queue.
-// Drives num_requests_waiting (-1) and request_queue_time_seconds.
+// Drives num_requests_waiting (-1) and sglang:queue_time_seconds.
 type RequestDequeued struct {
 	QueueTime float64 // seconds
 }
@@ -288,28 +288,40 @@ type DecodeEnded struct {
 }
 
 // RequestSucceeded is the terminal event for a request that produced a
-// response. Drives all token, success, and both request-level latency
-// histograms, plus num_requests_running (-1) and LoRA running-set removal.
+// response. Drives all token, success, and request-level latency histograms
+// (e2e, inference and, as in vLLM, queue time), plus num_requests_running (-1)
+// and LoRA running-set removal.
 type RequestSucceeded struct {
 	PromptTokens int
 	// CachedPromptTokens is the part of PromptTokens served from the prefix
 	// cache, zero when the KV cache is disabled.
 	CachedPromptTokens int
+	// DoRemotePrefill is true when a remote prefill instance computed the
+	// prompt, so the tokens beyond CachedPromptTokens were transferred.
+	DoRemotePrefill    bool
 	GenerationTokens   int
 	GenTokensPerChoice []int
 	MaxTokens          *int64 // limit the request ran with: max_tokens capped by the context window, or what is left of it
 	FinishReason       string
 	E2ELatency         float64 // seconds
 	InferenceTime      float64 // seconds
+	QueueTime          float64 // seconds in the waiting queue, 0 for a request a free worker took right away
 	IsStreaming        bool
 }
 
-// RequestFailed is the terminal event for a request that errored out. Same
-// running-counter, LoRA, and latency bookkeeping as RequestSucceeded, but
-// no token or success counter increments.
+// RequestFailed is the terminal event for a request that errored out after it
+// started. Same running-counter, LoRA, and latency bookkeeping as
+// RequestSucceeded. PromptTokens is the full prompt, CachedPromptTokens and
+// GenerationTokens are zero for a request that failed before generation, and
+// the cached prompt tokens and tokens generated so far for an aborted one.
 type RequestFailed struct {
-	E2ELatency    float64 // seconds
-	InferenceTime float64 // seconds
+	PromptTokens       int
+	CachedPromptTokens int
+	GenerationTokens   int
+	E2ELatency         float64 // seconds
+	InferenceTime      float64 // seconds
+	QueueTime          float64 // seconds
+	IsStreaming        bool
 }
 
 // KVCacheUsageChanged fires when block-cache utilization changes.

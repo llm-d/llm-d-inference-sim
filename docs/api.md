@@ -18,9 +18,9 @@ In addition, a set of the vLLM HTTP endpoints are supported. The render and dere
 |---|---|
 | /v1/messages            | Anthropic Messages API, converted to the chat completions format internally |
 | /inference/v1/generate  | vLLM-specific generation endpoint |
-| /v1/load_lora_adapter   | Simulates the dynamic registration of a LoRA adapter |
-| /v1/unload_lora_adapter | Simulates the dynamic unloading and unregistration of a LoRA adapter |
-| /tokenize               | Tokenizes input text and returns token information. An optional `model`, when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`. With `return_token_strs`, `token_strs` is the simulator's own split of the text: it lines up with `tokens` one to one only with the simulated tokenizer, not with `--render-url` |
+| /v1/load_lora_adapter   | Simulates the dynamic registration of a LoRA adapter. As in vLLM, a request without `lora_name` or `lora_path`, or whose `lora_name` is a served model name, is rejected with `400 Bad Request` |
+| /v1/unload_lora_adapter | Simulates the dynamic unloading and unregistration of a LoRA adapter. As in vLLM, an adapter that is not loaded is rejected with `404 Not Found`, and a request without `lora_name` with `400 Bad Request` |
+| /tokenize               | Tokenizes input text and returns token information. An optional `model`, when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`. A request with neither `prompt` nor `messages` is rejected with `400 Bad Request`. With `return_token_strs`, the vLLM engine returns `token_strs`. With the simulated tokenizer, `token_strs` is the simulator's split of the text. With `--render-url`, [Tokenization](tokenization.md#huggingface-mode-real-models) says where `tokens` and `token_strs` come from. A `400 Bad Request` from the render service is returned as a `400` with the render service's message. |
 | /v1/completions/render       | Returns the token IDs for a `/v1/completions` request body without generating a response |
 | /v1/chat/completions/render  | Returns the token IDs (and multimodal features when applicable) for a `/v1/chat/completions` request body without generating a response |
 | /v1/responses/render         | Returns the token IDs (and multimodal features when applicable) for a `/v1/responses` request body without generating a response; stateless — `previous_response_id` is rejected. Disabled by `--enable-legacy-render` |
@@ -29,11 +29,13 @@ In addition, a set of the vLLM HTTP endpoints are supported. The render and dere
 | /v1/completions/derender       | Converts generation results carrying raw token IDs into a `/v1/completions` response (the inverse of `/v1/completions/render`) |
 | /v1/chat/completions/derender  | Converts a generation result carrying raw token IDs into a `/v1/chat/completions` response (the inverse of `/v1/chat/completions/render`) |
 | /sleep                  | Puts the simulator into sleep mode. Requires both the `enable-sleep-mode` flag and the `VLLM_SERVER_DEV_MODE=1` environment variable; otherwise the request is accepted (HTTP 200) but ignored. |
-| /wake_up                | Wakes up the simulator from sleep mode. Accepts an optional `?tags=kv_cache` query parameter; when set (or when no `tags` parameter is provided), the KV cache is re-activated on wake-up. Any other `tags` value wakes up the simulator without re-activating the KV cache. |
+| /wake_up                | Wakes up the simulator from sleep mode. Accepts optional `tags` query parameters, `weights` and `kv_cache`, each waking that part only; without `tags`, everything wakes up. A call naming a tag that is not asleep changes nothing. The KV cache is re-activated when `kv_cache` wakes up, and the simulator stays asleep until both have woken up. |
 | /is_sleeping            | Checks if the simulator is currently in sleep mode |
 | /metrics                | Exposes Prometheus metrics (see [Metrics Guide](metrics.md)) |
 | /health                 | Standard health check endpoint |
 | /health/ready           | Ensure the GPU is "actually working" before allowing the system to send it live traffic |
+
+With `--render-url`, a `400 Bad Request` from the render service on the render endpoints and `/v1/messages/count_tokens` is returned as a `400` with the render service's message.
 
 ### `/admin/config`
 

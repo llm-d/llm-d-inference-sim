@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
 )
@@ -86,6 +87,18 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 // matched_stop.
 func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice {
 	return choice
+}
+
+// EmptyModelNotFound is false: vLLM serves an empty model as the served model.
+func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
+
+// ChatToolCallsFinishReason is stop for a call to the function named in
+// tool_choice, as in vLLM's resolve_finish_reason, and tool_calls otherwise.
+func (Engine) ChatToolCallsFinishReason(named bool) string {
+	if named {
+		return common.StopFinishReason
+	}
+	return common.ToolsFinishReason
 }
 
 // DecorateTextChoice adds no fields: vLLM has no equivalent of sglang's

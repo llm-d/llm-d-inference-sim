@@ -87,6 +87,11 @@ type RequestContext interface {
 	// Queued reports whether the request went through the waiting queue, and
 	// so holds a LoRA waiting reference to release when it runs or is dropped.
 	Queued() bool
+	// SetQueueTime records the seconds the request spent in the waiting queue.
+	SetQueueTime(seconds float64)
+	// QueueTime returns the seconds the request spent in the waiting queue, 0
+	// for a request a free worker took right away.
+	QueueTime() float64
 	ResponseChannel() common.Channel[*ResponseInfo]
 	tokenizedPromptForEcho() (*api.Tokenized, error)
 	encode() ([]uint32, []string, *api.RenderMMFeatures, error)
@@ -104,6 +109,7 @@ type baseRequestContext struct {
 	doneFn          func()
 	started         bool
 	queued          bool
+	queueTime       float64
 }
 
 func newBaseRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo], choiceIdx int, doneFn func()) baseRequestContext {
@@ -147,6 +153,14 @@ func (b *baseRequestContext) Queued() bool {
 	return b.queued
 }
 
+func (b *baseRequestContext) SetQueueTime(seconds float64) {
+	b.queueTime = seconds
+}
+
+func (b *baseRequestContext) QueueTime() float64 {
+	return b.queueTime
+}
+
 // start records the request as started, once it passed the checks that reject
 // it before it runs.
 func (b *baseRequestContext) start() {
@@ -154,10 +168,10 @@ func (b *baseRequestContext) start() {
 	b.started = true
 }
 
-// renderBadRequest returns the render service's error for a request it rejected
+// RenderBadRequest returns the render service's error for a request it rejected
 // with 400, since vLLM gives the client that same answer. Any other render failure
 // points at the render setup, so the caller reports it as a server error.
-func renderBadRequest(err error) *api.Error {
+func RenderBadRequest(err error) *api.Error {
 	var statusErr *tokenizer.RenderStatusError
 	if !errors.As(err, &statusErr) || statusErr.StatusCode != fasthttp.StatusBadRequest {
 		return nil
@@ -177,7 +191,7 @@ func (b *baseRequestContext) tokenize() *api.Error {
 		// the prompt is still not tokenized - tokenize now
 		tokens, textTokens, mmFeatures, err := b.encode()
 		if err != nil {
-			if badRequest := renderBadRequest(err); badRequest != nil {
+			if badRequest := RenderBadRequest(err); badRequest != nil {
 				return badRequest
 			}
 			b.logger.Error(err, "failed to tokenize")

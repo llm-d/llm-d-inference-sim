@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
 
@@ -134,6 +135,16 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	choice.MatchedStop = matchedStopNull
 	return choice
 }
+
+// EmptyModelNotFound is true for the Responses API, whose model check in
+// sglang skips only a missing or null model.
+func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {
+	return route == api.ErrorRouteResponses
+}
+
+// ChatToolCallsFinishReason is tool_calls whether or not tool_choice names
+// the function: sglang treats a named tool_choice like required.
+func (Engine) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
 
 // DecorateTextChoice sets matched_stop to null, the same way DecorateChatChoice
 // does for chat completions.

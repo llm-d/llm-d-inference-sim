@@ -10,7 +10,7 @@ Structure of requests/responses
 - `/v1/chat/completions`
     - **request**
         - stream
-        - model
+        - model (optional; defaults to the served model name)
         - modalities (array of strings: `"text"`, `"audio"`)
         - messages
             - role
@@ -114,7 +114,7 @@ Structure of requests/responses
 - `/v1/completions`
     - **request**
         - stream
-        - model
+        - model (optional; defaults to the served model name)
         - prompt
         - max_tokens
         - min_tokens
@@ -215,7 +215,7 @@ Structure of requests/responses
 - `/v1/messages`
     - **request**
         - stream
-        - model
+        - model (required)
         - messages (required)
             - role (`user`, `assistant` or `system`)
             - content (string or array of content blocks)
@@ -345,7 +345,7 @@ Structure of requests/responses
 - `/v1/responses`
     - **request**
         - stream
-        - model
+        - model (optional; defaults to the served model name; under sglang, an empty string is an unknown model)
         - input (array of input items)
             - type (`message`, `function_call`, or `function_call_output`)
             - role (`user`, `system`, `developer`) — for `message`
@@ -401,7 +401,10 @@ Structure of requests/responses
             - type
         - usage
           - input_tokens
+          - input_tokens_details.cached_tokens (prompt tokens served by the prefix cache)
+          - input_tokens_details.cache_write_tokens (zero in the simulator)
           - output_tokens
+          - output_tokens_details.reasoning_tokens (zero for simulated output)
           - total_tokens
         - kv_transfer_params (final response/event only; absent from the initial `response.created`/`response.in_progress` events)
           - do_remote_decode
@@ -418,12 +421,12 @@ Structure of requests/responses
             - nixl_agent_metadata_b64
             - metadata (placeholder metadata of the item, e.g. `image_grid_thw`; see [Render endpoints](#render-endpoints))
 
-    Tool turns: when `tools` are present and `tool_choice` is not `none`, the simulator emits exactly one `function_call` output item (non-streaming) or the equivalent SSE event sequence (streaming; see below). On the first tool turn, omitted or `auto` `tool_choice` is forced to call a tool 100% of the time (unlike the real Responses API). If `input` already contains any `function_call_output`, tool-calling stays off for the rest of that conversation — including a later, unrelated user turn that still carries prior tool history — and the simulator returns a normal assistant `message` instead. `allowed_tools` / `custom` `tool_choice` values are accepted on the wire but are not enforced (same limitation as chat completions). Parallel / multi tool calls are not supported.
+    Tool turns: when `tools` are present and `tool_choice` is not `none`, the simulator emits exactly one `function_call` output item (non-streaming) or the equivalent SSE event sequence (streaming; see below). On the first tool turn, omitted or `auto` `tool_choice` is forced to call a tool 100% of the time (unlike the real Responses API). If `input` already contains any `function_call_output`, tool-calling stays off for the rest of that conversation — including a later, unrelated user turn that still carries prior tool history — and the simulator returns a normal assistant `message` instead. `allowed_tools` / `custom` `tool_choice` values are accepted on the wire but are not enforced (same limitation as chat completions). A named function that `tools` does not contain, and `required` without `tools`, get `400 Bad Request` with vLLM's message. Parallel / multi tool calls are not supported.
 
 - `/inference/v1/generate`
     - **request**
         - stream
-        - model
+        - model (optional; defaults to the served model name)
         - token_ids
         - sampling_params
             - max_tokens
@@ -627,6 +630,8 @@ For full details on the expected API behavior and specification, please refer to
 
 `/v1/completions/render`, `/v1/chat/completions/render`, `/v1/responses/render`, and `/v1/messages/render` mirror vLLM's `/render` behavior; they return the tokenized form of a request without running generation. They are useful for debugging tokenization, pre-computing prompt token counts, and exercising multimodal feature handling. The render and derender endpoints are served by the vLLM engine only; the SGLang engine does not have them. `/v1/messages/count_tokens` is served by both.
 
+On the chat, completions and responses render endpoints, a missing or empty `model` means the served model. `/v1/messages/render` and `/v1/messages/count_tokens` require a model, as `/v1/messages` does.
+
 `/v1/messages/render` and `/v1/messages/count_tokens` convert the request to chat-completions messages, the same conversion the `/v1/messages` generation path uses, and render those messages, as vLLM does. `tools` are forwarded to the render service in chat-completions form (`input_schema` becomes `parameters`, with its key order preserved and `"type":"object"` added when the schema has no `type`), and `tool_choice` is mapped as vLLM maps it: `auto` to `"auto"`, `any` to `"required"`, `none` to `"none"`, and `tool` to a named function. With `--enable-legacy-render` the `/v1/messages/render` route is not registered at all, matching vLLM versions that predate the endpoint.
 
 `/v1/responses/render` is stateless: `previous_response_id` is rejected with `400 Bad Request`. The simulator renders a Responses request by converting its `input` items to chat-completions messages — the same conversion the `/v1/responses` generation path uses — and rendering those messages. For a real model this means the upstream render service is asked to render a `/v1/chat/completions` request, so the returned token IDs are those of the chat-rendered prompt and do not necessarily match what a real vLLM `/v1/responses/render` produces for the same body. With `--enable-legacy-render` the route is not registered at all, matching vLLM versions that predate the endpoint.
@@ -656,7 +661,7 @@ Both endpoints are synchronous and stateless. `usage` is computed from the reque
 
 Detokenization depends on the active tokenizer (selected automatically based on `--model`):
 
-- **HuggingFace tokenizer** (real model): token IDs are decoded through the upstream vLLM render service's `/v1/completions/derender` endpoint at `--render-url`. The upstream must be a vLLM version that serves the derender endpoints.
+- **HuggingFace tokenizer** (real model): token IDs are decoded through the upstream vLLM render service's `/v1/completions/derender` endpoint at `--render-url`. The upstream must be a vLLM version that serves the derender endpoints, such as `v0.34.0`, the version the render image is pinned to.
 - **Simulated tokenizer** (dummy model): token IDs are pseudo-hashes, so the simulator keeps a bounded in-memory reverse mapping of the IDs it has produced (through render, generation, or tokenization) and decodes by lookup; when full, the least recently encoded IDs are evicted. Only IDs produced by the same simulator instance round-trip to their original text; unknown or evicted IDs are rendered as `<unk_ID>` placeholders.
 
 ## Decision APIs
