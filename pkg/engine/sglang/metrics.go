@@ -361,7 +361,7 @@ func (m *sglangMetricsAdapter) OnPrefillEnded(ev metrics.PrefillEnded) {
 		return
 	}
 	common.WriteToChannel(m.ttftChan,
-		histObserve(ev.PrefillDuration, ev.IsStreaming), m.logger)
+		histObserve(ev.TimeToFirstToken, ev.IsStreaming), m.logger)
 }
 
 func (m *sglangMetricsAdapter) OnDecodeStarted(metrics.DecodeStarted) {
