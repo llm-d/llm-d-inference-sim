@@ -151,7 +151,12 @@ func (r *ResponsesRenderRequest) ValidateBody() *api.Error {
 			fasthttp.StatusBadRequest, nil)
 		return &serverErr
 	}
-	return r.ResponsesRequest.ValidateBody()
+	if err := r.ResponsesRequest.ValidateBody(); err != nil {
+		return err
+	}
+	// vLLM's render route parses a full ResponsesRequest, so its tool_choice
+	// check runs before rendering in either tokenizer mode.
+	return validateResponsesToolChoice(r.Tools, r.ToolChoice)
 }
 
 // Render tokenizes the request for /v1/responses/render and returns the tokens
