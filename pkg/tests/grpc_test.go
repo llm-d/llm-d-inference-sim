@@ -32,7 +32,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var _ = Describe("gRPC", withVLLM(func() {
+var _ = Describe("gRPC", withEngine(vllmEngine, func() {
 
 	It("get model info", func() {
 		ctx := context.TODO()

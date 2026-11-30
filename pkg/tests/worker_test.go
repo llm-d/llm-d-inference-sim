@@ -34,7 +34,7 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-var _ = Describe("Simulator requests scheduling", Ordered, withVLLM(func() {
+var _ = Describe("Simulator requests scheduling", Ordered, withEngine(vllmEngine, func() {
 	Context("Requests for already loaded loras should be handled first", func() {
 		DescribeTable("Should process in correct order simultaneous requests to two loras", func(maxNumSeq string) {
 			ctx := context.TODO()

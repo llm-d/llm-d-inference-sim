@@ -173,12 +173,14 @@ var suiteEngine = func() string {
 // engines without threading the name through its arguments.
 var currentEngine = suiteEngine
 
-// withVLLM pins a vLLM-only container without leaking its selection to other specs.
-func withVLLM(body func()) func() {
+const vllmEngine = "vllm"
+
+// withEngine pins a container without leaking its selection to other specs.
+func withEngine(name string, body func()) func() {
 	return func() {
 		ginkgo.BeforeEach(func() {
 			previous := currentEngine
-			currentEngine = "vllm"
+			currentEngine = name
 			ginkgo.DeferCleanup(func() { currentEngine = previous })
 		})
 		body()
@@ -193,13 +195,7 @@ func withVLLM(body func()) func() {
 func forEachEngine(body func()) func() {
 	return func() {
 		for _, name := range engine.Names() {
-			ginkgo.Context("engine "+name, func() {
-				ginkgo.BeforeEach(func() {
-					currentEngine = name
-					ginkgo.DeferCleanup(func() { currentEngine = suiteEngine })
-				})
-				body()
-			})
+			ginkgo.Context("engine "+name, withEngine(name, body))
 		}
 	}
 }
@@ -268,7 +264,7 @@ func expectMatchedStop(choice map[string]any) {
 // each engine's flags.go). A new engine's row belongs here along with it, which
 // is what every spec using fieldFlag then runs under.
 var engineFlags = map[string]map[string]string{
-	"vllm": {
+	vllmEngine: {
 		common.FieldContextWindow: "--max-model-len",
 		common.FieldConcurrency:   "--max-num-seqs",
 		common.FieldQueueLength:   "--max-waiting-queue-length",

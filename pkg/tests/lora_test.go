@@ -35,7 +35,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-var _ = Describe("LoRAs", withVLLM(func() {
+var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 	Context("LoRAs config and load", func() {
 		It("Should config, load and unload LoRAs correctly", func() {
 			ctx := context.TODO()

@@ -34,7 +34,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("gRPC Metrics", Ordered, withVLLM(func() {
+var _ = Describe("gRPC Metrics", Ordered, withEngine(vllmEngine, func() {
 
 	It("should send correct running and waiting requests metrics via gRPC", func() {
 		// Three requests, only two can run in parallel, we expect

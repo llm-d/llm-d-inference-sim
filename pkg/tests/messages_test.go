@@ -143,8 +143,8 @@ var anthropicGetTimeTool = map[string]any{
 // /v1/messages. Each engine's full status-to-type mapping is covered in its own
 // package; this is the single value the specs below need.
 var messagesBadRequestType = map[string]string{
-	"vllm":   "BadRequestError",
-	"sglang": "invalid_request_error",
+	vllmEngine: "BadRequestError",
+	"sglang":   "invalid_request_error",
 }
 
 var _ = Describe("Simulator for /v1/messages (Anthropic Messages API)", forEachEngine(func() {
@@ -583,7 +583,7 @@ var _ = Describe("Simulator for /v1/messages (Anthropic Messages API)", forEachE
 // The render endpoints are vLLM's: sglang serves none of them, so these specs
 // name no other engine. Errors on /v1/messages/render are framed like the other
 // render endpoints, which vLLM serves from its render router.
-var _ = Describe("Messages API render", withVLLM(func() {
+var _ = Describe("Messages API render", withEngine(vllmEngine, func() {
 	var (
 		ctx    = context.TODO()
 		model  = common.TestModelName
@@ -683,7 +683,7 @@ var _ = Describe("Messages API render", withVLLM(func() {
 
 // Encoder-only mode is vLLM's own, so the Messages API specs that turn it on
 // name no other engine.
-var _ = Describe("Messages API in encoder-only mode", withVLLM(func() {
+var _ = Describe("Messages API in encoder-only mode", withEngine(vllmEngine, func() {
 	var client *http.Client
 
 	BeforeEach(func() {
@@ -734,7 +734,7 @@ var _ = Describe("Messages API in encoder-only mode", withVLLM(func() {
 // LoRA adapters are vLLM's own, so the Messages API specs that load one name no
 // other engine. vLLM validates the model of /v1/messages/render and
 // /v1/messages/count_tokens against the base model and the loaded adapters.
-var _ = Describe("Messages API with LoRA adapters", withVLLM(func() {
+var _ = Describe("Messages API with LoRA adapters", withEngine(vllmEngine, func() {
 	const loraName = "lora3"
 
 	var client *http.Client

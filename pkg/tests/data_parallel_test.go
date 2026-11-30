@@ -95,7 +95,7 @@ var _ = Describe("Data Parallel", func() {
 
 		clients, err := startDataParallelServers(ctx, []string{
 			"cmd",
-			"--engine", "vllm",
+			"--engine", vllmEngine,
 			"--model", model,
 			"--mode", common.ModeRandom,
 			"--data-parallel-size", "3",

@@ -33,7 +33,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("Simulator", withVLLM(func() {
+var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 
 	Context("generate API", func() {
 		DescribeTable("Should return correct response to /inference/v1/generate",
