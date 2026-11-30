@@ -19,6 +19,7 @@ package vllm
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
@@ -40,6 +41,9 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 	for _, lora := range cfg.Lora.LoraModules {
 		if lora.Name == "" {
 			return errors.New("empty LoRA name")
+		}
+		if slices.Contains(cfg.ServedModelNames, lora.Name) {
+			return fmt.Errorf("LoRA '%s' conflicts with a served model name", lora.Name)
 		}
 		if lora.BaseModelName != "" && lora.BaseModelName != cfg.Model {
 			return fmt.Errorf("unknown base model '%s' for LoRA '%s'", lora.BaseModelName, lora.Name)

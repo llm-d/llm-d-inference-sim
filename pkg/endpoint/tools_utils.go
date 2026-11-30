@@ -212,26 +212,13 @@ func createToolCalls(
 	}
 
 	// A specific function is forced.
+	// Request validation rejects a named function that tools does not contain.
 	if functionChoice := toolChoice.GetFunction(); functionChoice != nil {
-		requiredFuncName := functionChoice.Name
-		var targetTool *api.Tool
-
-		// Find the specified tool in the list of available tools.
-		for i, tool := range tools {
-			if tool.Function.Name == requiredFuncName {
-				targetTool = &tools[i]
-				break
+		for i := range tools {
+			if tools[i].Function.Name == functionChoice.Name {
+				return generateCalls(tools[i:i+1], 1)
 			}
 		}
-
-		if targetTool == nil {
-			return nil, 0, fmt.Errorf("tool with name '%s' requested in tool_choice but not found in the tools list", requiredFuncName)
-		}
-
-		specificTools := []api.Tool{*targetTool}
-
-		// Generate arguments for the specific tool.
-		return generateCalls(specificTools, len(specificTools))
 	}
 
 	// Default behavior for "auto" or "required".

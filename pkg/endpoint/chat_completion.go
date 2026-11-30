@@ -105,6 +105,19 @@ func (c *ChatCompletionsRequest) Render(tk tokenizer.Tokenizer, mmPayload string
 }
 
 func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.Error {
+	if err := c.validate(toolsValidator); err != nil {
+		return err
+	}
+	if c.ToolChoice.OfAuto.Or("") == toolChoiceRequired && len(c.Tools) == 0 {
+		param := "tool_choice"
+		err := api.NewError("When using `tool_choice`, `tools` must be set.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	return nil
+}
+
+// validate holds the checks /v1/messages shares with /v1/chat/completions.
+func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.Error {
 	if err := c.ValidateBody(); err != nil {
 		return err
 	}
@@ -125,8 +138,33 @@ func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.E
 	if err := validateResponseFormat(c.responseFormat, toolsValidator); err != nil {
 		return err
 	}
+	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
+		return err
+	}
 
 	return validateRequest(c)
+}
+
+// validateNamedToolChoice applies vLLM's chat completions check on a named
+// tool_choice. It is shared by every route that calls validate, including /v1/messages.
+func validateNamedToolChoice(tools []api.Tool, toolChoice api.ToolChoice) *api.Error {
+	function := toolChoice.GetFunction()
+	if function == nil {
+		return nil
+	}
+	param := "tool_choice"
+	if len(tools) == 0 {
+		err := api.NewError("When using `tool_choice`, `tools` must be set.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	for _, tool := range tools {
+		if tool.Function.Name == function.Name {
+			return nil
+		}
+	}
+	err := api.NewError("The tool `"+function.Name+"` specified in `tool_choice` does not match any of the specified `tools`",
+		fasthttp.StatusBadRequest, &param)
+	return &err
 }
 
 func (c *ChatCompletionsRequest) BuildRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo],
@@ -220,10 +258,14 @@ func (c *chatCompletionReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatur
 
 func (c *chatCompletionReqCtx) createToolCalls() ([]api.ToolCall, int, string, error) {
 	req := c.Request()
-	if !isToolChoiceNone(req.GetToolChoice()) &&
-		req.GetTools() != nil {
+	tools, toolChoice := req.GetTools(), req.GetToolChoice()
+	// vLLM reads an empty tools array as an omitted one, unless tool_choice names a tool.
+	if len(tools) == 0 && toolChoice.GetFunction() == nil {
+		tools = nil
+	}
+	if !isToolChoiceNone(toolChoice) && tools != nil {
 		toolCalls, completionTokens, err :=
-			createToolCalls(req.GetTools(), req.GetToolChoice(), &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
+			createToolCalls(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
 		finishReason := common.ToolsFinishReason
 		return toolCalls, completionTokens, finishReason, err
 	}

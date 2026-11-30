@@ -915,16 +915,14 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
 	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
+		c.sendError(ctx, err, false)
 	}
 }
 
 func (c *Communication) HandleUnloadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Unload lora request received")
 	if err := c.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
+		c.sendError(ctx, err, false)
 	}
 }
 
@@ -1020,17 +1018,13 @@ func (c *Communication) HandleSleep(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleWakeUp(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Wake up request received")
 
-	var wakeUpKVCache bool
-	tags := ctx.QueryArgs().Peek("tags")
-	if tags != nil {
-		if string(tags) == "kv_cache" {
-			wakeUpKVCache = true
-		}
-	} else {
-		wakeUpKVCache = true
+	values := ctx.QueryArgs().PeekMulti("tags")
+	tags := make([]string, 0, len(values))
+	for _, tag := range values {
+		tags = append(tags, string(tag))
 	}
 
-	c.runtime.WakeUp(wakeUpKVCache)
+	c.runtime.WakeUp(tags)
 
 	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
 }
