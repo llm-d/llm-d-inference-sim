@@ -117,10 +117,18 @@ var _ = Describe("Chat completions raw tools", func() {
 		Entry("empty tools, auto", `,"tools":[],"tool_choice":"auto"`, BeNil()),
 		Entry("empty tools, none", `,"tools":[],"tool_choice":"none"`, BeNil()),
 		Entry("no tools, auto", `,"tool_choice":"auto"`, BeNil()),
-		Entry("empty tools, a named tool is still looked up",
-			`,"tools":[],"tool_choice":{"type":"function","function":{"name":"f"}}`,
-			MatchError(ContainSubstring("not found in the tools list"))),
 	)
+
+	It("looks up a named tool against empty tools when building tool calls", func() {
+		var req ChatCompletionsRequest
+		Expect(req.Unmarshal([]byte(`{"model":"m",` + messages +
+			`,"tools":[],"tool_choice":{"type":"function","function":{"name":"f"}}}`))).To(Succeed())
+		runtime := &fakeRuntime{config: common.NewConfig(), random: common.NewRandom(1, 0)}
+		reqCtx := req.BuildRequestContext(runtime, common.Channel[*ResponseInfo]{}, 0, func() {})
+		toolCalls, _, _, err := reqCtx.createToolCalls()
+		Expect(err).To(MatchError(ContainSubstring("not found in the tools list")))
+		Expect(toolCalls).To(BeNil())
+	})
 
 	DescribeTable("rejects tool_choice required without tools",
 		func(fields string) {
