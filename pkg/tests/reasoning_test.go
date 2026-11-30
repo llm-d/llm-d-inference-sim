@@ -95,12 +95,14 @@ var _ = Describe("chat completion reasoning simulation", func() {
 		content := map[int]string{}
 		seenContent := map[int]bool{}
 		var usage int
+		var created int64
 		for scanner.Scan() {
 			line := scanner.Text()
 			if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
 				continue
 			}
 			var frame struct {
+				Created int64 `json:"created"`
 				Choices []struct {
 					Index int `json:"index"`
 					Delta struct {
@@ -113,6 +115,11 @@ var _ = Describe("chat completion reasoning simulation", func() {
 				} `json:"usage"`
 			}
 			Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame)).To(Succeed())
+			if created == 0 {
+				Expect(frame.Created).To(BeNumerically(">", 0))
+				created = frame.Created
+			}
+			Expect(frame.Created).To(Equal(created))
 			if frame.Usage != nil {
 				usage = frame.Usage.CompletionTokens
 			}
@@ -272,9 +279,8 @@ var _ = Describe("chat completion reasoning controls", func() {
 		Entry("sglang", "sglang", api.ReasoningContentField, api.ReasoningField),
 	)
 
-	// A reasoning prefix would land in front of a JSON value and break it, but a
-	// plain-text answer can carry one -- including response_format: text, which
-	// used to be treated as structured.
+	// Plain text can carry a reasoning prefix. The json_object, json_schema and
+	// structural_tag formats constrain the generated content.
 	DescribeTable("suppresses reasoning only for structured response formats",
 		func(responseFormat string, wantReasoning bool) {
 			client := startEchoWithReasoning(50)
@@ -294,6 +300,8 @@ var _ = Describe("chat completion reasoning controls", func() {
 		Entry("json_object", `{"type":"json_object"}`, false),
 		Entry("json_schema", `{"type":"json_schema","json_schema":{"name":"r","schema":`+
 			`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}}`, false),
+		Entry("structural_tag", `{"type":"structural_tag","structures":[{"begin":"<tool>","schema":`+
+			`{"type":"object","properties":{"text":{"type":"string"}}},"end":"</tool>"}],"triggers":["<tool>"]}`, false),
 	)
 
 	// A tool call choice carries no reasoning: the message is the call itself, and

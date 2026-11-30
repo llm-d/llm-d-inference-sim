@@ -62,10 +62,9 @@ func (c *ChatCompletionsRequest) reasoningShare(configured int) int {
 	return configured
 }
 
-// responseFormatAllowsReasoning reports whether this request's response may
-// carry a reasoning prefix. Only a plain-text answer can: json_object,
-// json_schema and structural_tag all constrain the output to a JSON value, and a
-// reasoning prefix would land in front of that value and break it.
+// responseFormatAllowsReasoning permits a reasoning prefix for plain-text
+// answers. The json_object, json_schema and structural_tag formats constrain
+// the generated content, so the full output is kept in content.
 func (c *ChatCompletionsRequest) responseFormatAllowsReasoning() bool {
 	if c.responseFormat == nil {
 		return true
