@@ -48,7 +48,7 @@ type requestBuilder interface {
 
 // RenderableRequest is implemented by the request types reachable from the
 // /v1/{chat/,}completions/render, /v1/responses/render, /v1/messages/render,
-// and /v1/messages/count_tokens endpoints (ChatCompletionsRequest,
+// and /v1/messages/count_tokens endpoints (ChatCompletionsRenderRequest,
 // TextCompletionsParsedRequest, ResponsesRenderRequest, and MessagesRequest).
 // It lets the HTTP layer parse + render
 // without going through the worker pipeline.
