@@ -113,12 +113,11 @@ var _ = Describe("sglang engine", func() {
 					sglang.SGLangGenerationTokensTotalMetricName, isStreaming, common.TestModelName)))
 			}
 
-			// The token-length histograms record one observation per request, and
-			// the inter-token latency one per generated token beyond the first.
-			// sglang:queue_time_seconds is absent: a free worker takes a request
-			// without it ever entering the waiting queue, so nothing was queued
-			// here. Its observation is covered by the adapter's own suite.
+			// Both requests started on a free worker and contributed a zero wait.
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_sum{model_name="%s"} 0`,
+				sglang.SGLangQueueTimeMetricName, common.TestModelName)))
 			for _, metric := range []string{
+				sglang.SGLangQueueTimeMetricName,
 				sglang.SGLangPromptTokensHistMetricName,
 				sglang.SGLangUncachedPromptTokensHistMetricName,
 				sglang.SGLangGenerationTokensHistMetricName,

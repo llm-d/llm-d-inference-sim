@@ -332,13 +332,11 @@ func (m *sglangMetricsAdapter) OnRequestQueued(metrics.RequestQueued) {
 
 // request dequeued
 // - update number of queued requests
-// - update queue time histogram
-func (m *sglangMetricsAdapter) OnRequestDequeued(ev metrics.RequestDequeued) {
+func (m *sglangMetricsAdapter) OnRequestDequeued(metrics.RequestDequeued) {
 	if m.fake.Load() != nil {
 		return
 	}
 	common.WriteToChannel(m.queueReqChan, metrics.GaugeAdd(-1), m.logger)
-	common.WriteToChannel(m.queueTimeChan, metrics.Observation(ev.QueueTime), m.logger)
 }
 
 // request running
@@ -350,8 +348,11 @@ func (m *sglangMetricsAdapter) OnRequestRunning(metrics.RequestRunning) {
 	common.WriteToChannel(m.runReqChan, metrics.GaugeAdd(1), m.logger)
 }
 
-func (m *sglangMetricsAdapter) OnPrefillStarted(metrics.PrefillStarted) {
-	// State marker.
+func (m *sglangMetricsAdapter) OnPrefillStarted(ev metrics.PrefillStarted) {
+	if m.fake.Load() != nil {
+		return
+	}
+	common.WriteToChannel(m.queueTimeChan, metrics.Observation(ev.QueueTime), m.logger)
 }
 
 // prefill step ended
@@ -484,7 +485,7 @@ func (m *sglangMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 
 	m.runReqChan = common.NewChannel[metrics.GaugeUpdate]("sglang", maxNumberOfRunningRequests, ctx.Done())
 	m.queueReqChan = common.NewChannel[metrics.GaugeUpdate]("sglang", maxNumberOfWaitingRequests, ctx.Done())
-	m.queueTimeChan = common.NewChannel[metrics.HistogramUpdate]("sglang", maxNumberOfWaitingRequests, ctx.Done())
+	m.queueTimeChan = common.NewChannel[metrics.HistogramUpdate]("sglang", maxNumberOfRunningRequests, ctx.Done())
 	m.ttftChan = common.NewChannel[streamHistogramUpdate]("sglang", maxNumberOfRunningRequests, ctx.Done())
 	m.interTokenLatencyChan = common.NewChannel[metrics.HistogramUpdate]("sglang", maxNumberOfTokens, ctx.Done())
 	m.reqTpotChan = common.NewChannel[streamHistogramUpdate]("sglang", maxNumberOfRunningRequests, ctx.Done())

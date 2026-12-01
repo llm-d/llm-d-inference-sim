@@ -249,7 +249,26 @@ var _ = Describe("simulateResponseProcessing", func() {
 		cancel()
 		Eventually(completed).Should(Receive(Equal(processingResult{sent: 0, completed: false})))
 		Expect(respChan.Channel).To(BeEmpty())
+		Expect(bus.PrefillStarted.Channel).To(HaveLen(1))
 		Expect(bus.PrefillEnded.Channel).To(BeEmpty())
+	})
+
+	It("does not start prefill for a response abandoned after request validation", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		_, _, _, topErr, _ := sim.HandleRequest(ctx, newTextCompletionsRequestWithChoices("abandoned", 1))
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		DeferCleanup(reqCtx.SignalDone)
+		respCtx, err := reqCtx.HandleRequest()
+		Expect(err).To(BeNil())
+
+		cancel()
+		_, completed := sim.simulateResponseProcessing(respCtx)
+		Expect(completed).To(BeFalse())
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
 	})
 
 	It("stops waiting for the next token once the response is abandoned", func() {
@@ -307,6 +326,29 @@ var _ = Describe("simulateResponseProcessing", func() {
 })
 
 var _ = Describe("processRequest", func() {
+	It("skips prefill for a queued request that finishes with cache_threshold", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		sim.queueCapacity = 1
+
+		req := newTextCompletionsRequestWithChoices("threshold", 1)
+		req.SetCacheThresholdFinishReason(true)
+		_, _, respChan, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.addRequestToQueue(<-sim.newRequests.Channel)
+
+		reqCtx := sim.dequeue()
+		Expect(reqCtx).NotTo(BeNil())
+		sim.processRequest(reqCtx)
+
+		var response *endpoint.ResponseInfo
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.RespCtx.FinishReason()).NotTo(BeNil())
+		Expect(*response.RespCtx.FinishReason()).To(Equal(common.CacheThresholdFinishReason))
+		Expect(bus.RequestDequeued.Channel).To(HaveLen(1))
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
+	})
+
 	It("drops a request abandoned while queued without running it", func() {
 		sim := newHandleRequestTestSim(context.Background(), 1,
 			"--lora-modules", `{"name":"lora1","path":"/path/to/lora1"}`, "--max-loras", "1")
@@ -328,6 +370,7 @@ var _ = Describe("processRequest", func() {
 		Expect(sim.Context.nRunningReqs.Load()).To(BeZero())
 		Expect(bus.RequestQueued.Channel).To(HaveLen(1))
 		Expect(bus.RequestDequeued.Channel).To(HaveLen(1))
+		Expect(bus.PrefillStarted.Channel).To(BeEmpty())
 		Expect(bus.RequestRunning.Channel).To(BeEmpty())
 		Expect(bus.RequestFailed.Channel).To(BeEmpty())
 		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())
