@@ -31,6 +31,9 @@ import (
 type CustomDataset struct {
 	DefaultDataset
 	sqliteHelper *sqliteHelper
+	// ValidateContent makes Init parse the gen_tokens of every record, so a malformed
+	// record fails startup instead of the requests that read it
+	ValidateContent bool
 }
 
 func (d *CustomDataset) Init(ctx context.Context, logger logr.Logger, random *common.Random,
@@ -43,6 +46,7 @@ func (d *CustomDataset) Init(ctx context.Context, logger logr.Logger, random *co
 	}
 
 	d.sqliteHelper = newSqliteHelper(tableName, logger)
+	d.sqliteHelper.validateContent = d.ValidateContent
 	d.logger.V(logging.INFO).Info("Using dataset from", "path", path)
 	return d.sqliteHelper.connectToDB(path, useInMemory)
 }

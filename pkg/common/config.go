@@ -430,6 +430,8 @@ type DatasetConfig struct {
 	DatasetURL string `yaml:"dataset-url" json:"dataset-url"`
 	// DatasetInMemory defines whether to load the entire dataset into memory for faster access.
 	DatasetInMemory bool `yaml:"dataset-in-memory" json:"dataset-in-memory"`
+	// DatasetValidateContent defines whether to parse the gen_tokens of every record at startup.
+	DatasetValidateContent bool `yaml:"dataset-validate-content" json:"dataset-validate-content"`
 	// DatasetTableName defines custom SQLite dataset table name
 	DatasetTableName string `yaml:"dataset-table-name" json:"dataset-table-name"`
 }

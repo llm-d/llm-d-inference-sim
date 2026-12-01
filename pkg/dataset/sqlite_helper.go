@@ -57,6 +57,8 @@ type sqliteHelper struct {
 	tableName string
 	// memDBName is the memdb database holding the in-memory copy, empty for a file-based database
 	memDBName string
+	// validateContent makes verifyDB parse the gen_tokens of every record
+	validateContent bool
 }
 
 func newSqliteHelper(tableName string, logger logr.Logger) *sqliteHelper {
@@ -321,13 +323,36 @@ func (s *sqliteHelper) verifyDB() error {
 		}
 	}
 
-	// read the first record (no where clause, not random, limit one), so a dataset whose
-	// gen_tokens has another format fails here and not on every request
-	if _, err := s.query(s.buildQuery("", false, true)); err != nil {
-		return err
+	if s.validateContent {
+		return s.validateRecords()
 	}
-
 	return nil
+}
+
+// validateRecords parses the gen_tokens of every record, so a malformed record fails
+// startup whatever its position in the table
+func (s *sqliteHelper) validateRecords() error {
+	rows, err := s.db.Query("SELECT " + idCol + ", " + genTokensCol + " FROM " + s.tableName + ";")
+	if err != nil {
+		return fmt.Errorf("failed to query records: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			s.logger.Error(cerr, "failed to close rows after validating records")
+		}
+	}()
+
+	for rows.Next() {
+		var id int64
+		var responseJSON string
+		if err := rows.Scan(&id, &responseJSON); err != nil {
+			return fmt.Errorf("failed to scan row: %w", err)
+		}
+		if _, err := parseGenTokens(responseJSON); err != nil {
+			return fmt.Errorf("record with %s %d: %w", idCol, id, err)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *sqliteHelper) getRecordsCount() (int, error) {
@@ -369,18 +394,26 @@ func unmarshalAllRecords(rows *sql.Rows) ([]api.Tokenized, error) {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 
-		var tokens api.Tokenized
-		if err := json.Unmarshal([]byte(responseJSON), &tokens); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal tokens JSON, %s must be an object with Tokens and Strings arrays: %w",
-				genTokensCol, err)
-		}
-		if len(tokens.Tokens) != len(tokens.Strings) {
-			return nil, fmt.Errorf("%s must have Tokens and Strings arrays of the same length, got %d tokens and %d strings",
-				genTokensCol, len(tokens.Tokens), len(tokens.Strings))
+		tokens, err := parseGenTokens(responseJSON)
+		if err != nil {
+			return nil, err
 		}
 		responses = append(responses, tokens)
 	}
 	return responses, nil
+}
+
+func parseGenTokens(responseJSON string) (api.Tokenized, error) {
+	var tokens api.Tokenized
+	if err := json.Unmarshal([]byte(responseJSON), &tokens); err != nil {
+		return tokens, fmt.Errorf("failed to unmarshal tokens JSON, %s must be an object with Tokens and Strings arrays: %w",
+			genTokensCol, err)
+	}
+	if len(tokens.Tokens) != len(tokens.Strings) {
+		return tokens, fmt.Errorf("%s must have Tokens and Strings arrays of the same length, got %d tokens and %d strings",
+			genTokensCol, len(tokens.Tokens), len(tokens.Strings))
+	}
+	return tokens, nil
 }
 
 func (s *sqliteHelper) buildQuery(where string, isRand bool, isLimitOne bool) string {

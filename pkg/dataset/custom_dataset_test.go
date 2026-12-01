@@ -572,9 +572,10 @@ var _ = Describe("gen_tokens format", func() {
 		return path
 	}
 
-	DescribeTable("should reject a dataset whose gen_tokens has another format",
+	DescribeTable("should reject a dataset whose gen_tokens has another format when content validation is on",
 		func(genTokens string, message string) {
 			path := createDB(genTokens)
+			helper.validateContent = true
 			for _, useInMemory := range []bool{false, true} {
 				err := helper.connectToDB(path, useInMemory)
 				Expect(err).To(MatchError(ContainSubstring("failed to verify database")))
@@ -592,6 +593,7 @@ var _ = Describe("gen_tokens format", func() {
 		genTokens, err := json.Marshal(api.Tokenized{Tokens: []uint32{9707, 1879}, Strings: []string{"Hello", " world"}})
 		Expect(err).NotTo(HaveOccurred())
 		path := createDB(string(genTokens))
+		helper.validateContent = true
 		for _, useInMemory := range []bool{false, true} {
 			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
 			responses, err := helper.getRandomResponse()
@@ -603,8 +605,44 @@ var _ = Describe("gen_tokens format", func() {
 
 	It("should accept an empty dataset", func() {
 		path := createDB()
+		helper.validateContent = true
 		for _, useInMemory := range []bool{false, true} {
 			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
+			helper.closeDB()
+		}
+	})
+
+	const validRecord = `{"Tokens": [9707, 1879], "Strings": ["Hello", " world"]}`
+	const malformedRecord = `["Hello", " world"]`
+
+	DescribeTable("should reject a malformed record whatever its position when content validation is on",
+		func(path func() string, badID string) {
+			helper.validateContent = true
+			for _, useInMemory := range []bool{false, true} {
+				err := helper.connectToDB(path(), useInMemory)
+				Expect(err).To(MatchError(ContainSubstring("record with id " + badID + ":")))
+				helper.closeDB()
+			}
+		},
+		Entry("in the first row", func() string { return createDB(malformedRecord, validRecord) }, "1"),
+		Entry("in the second row", func() string { return createDB(validRecord, malformedRecord) }, "2"),
+	)
+
+	DescribeTable("should start with a malformed record whatever its position when content validation is off",
+		func(path func() string) {
+			for _, useInMemory := range []bool{false, true} {
+				Expect(helper.connectToDB(path(), useInMemory)).To(Succeed())
+				helper.closeDB()
+			}
+		},
+		Entry("in the first row", func() string { return createDB(malformedRecord, validRecord) }),
+		Entry("in the second row", func() string { return createDB(validRecord, malformedRecord) }),
+	)
+
+	It("should accept the example dataset when content validation is on", func() {
+		helper.validateContent = true
+		for _, useInMemory := range []bool{false, true} {
+			Expect(helper.connectToDB(validDBPath, useInMemory)).To(Succeed())
 			helper.closeDB()
 		}
 	})

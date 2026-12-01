@@ -137,7 +137,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
   - If not set, hardcoded preset responses will be used.
   - If set but the file does not exist the `dataset-url` will be used to download the database to the path specified by `dataset-path`.
   - Responses are retrieved from the dataset by the hash of the conversation history, with a fallback to a random dataset response, constrained by the maximum output tokens and EoS token handling, if no matching history is found.
-  - The SQLite database file must have the format that the [dataset tool](dataset_tool.md#dataset-structure) creates.
+  - The SQLite database file must have the format that the [dataset tool](dataset_tool.md#dataset-structure) creates. [pkg/dataset/.llm-d/test.valid.sqlite3](../pkg/dataset/.llm-d/test.valid.sqlite3) is a small example.
 - `dataset-url`: Optional URL for downloading the SQLite database file used for response generation.
   - This parameter is only used if the `dataset-path` is also set and the file does not exist at that path.
   - If the file needs to be downloaded, it will be saved to the location specified by `dataset-path`.
@@ -145,6 +145,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
   - A request error or non-200 HTTP response leaves the destination absent, so startup can retry the download.
 - `dataset-in-memory`: If true, the entire dataset will be loaded into memory for faster access. This may require significant memory depending on the size of the dataset. Default is false.
 - `dataset-table-name`: Table name for custom dataset, optional, default is 'llmd'
+- `dataset-validate-content`: If true, the `gen_tokens` of every record is checked at startup, and a malformed record stops the simulator from starting. This reads the whole table, so startup takes longer on a large dataset. If false, a malformed record fails only the requests that read it. Default is false.
 
 ### Tokenizer
 - `render-url`: URL of the vLLM render service used for tokenization. Required when the model is a real HuggingFace model; omit for simulated/dummy models. Default is `http://localhost:8082`.

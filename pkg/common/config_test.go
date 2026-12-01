@@ -638,11 +638,13 @@ model: test-model
 dataset:
   dataset-path: /tmp/data.db
   dataset-in-memory: true
+  dataset-validate-content: true
 `))
 		Expect(err).To(Succeed())
 
 		Expect(c.Dataset.DatasetPath).To(Equal("/tmp/data.db"))
 		Expect(c.Dataset.DatasetInMemory).To(BeTrue())
+		Expect(c.Dataset.DatasetValidateContent).To(BeTrue())
 	})
 
 	It("populates Dataset from legacy flat top-level keys", func() {
