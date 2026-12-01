@@ -28,6 +28,7 @@ jobs:
           image-name: llm-d-inference-sim-dev
           registry: ghcr.io/llm-d
           github-token: ${{ secrets.GHCR_TOKEN }}
+          registry-user: ${{ secrets.GHCR_USER }}
           prerelease: "true"
 
       - name: Build and push dev zmq listener image
@@ -37,6 +38,7 @@ jobs:
           image-name: zmq-listener-dev
           registry: ghcr.io/llm-d
           github-token: ${{ secrets.GHCR_TOKEN }}
+          registry-user: ${{ secrets.GHCR_USER }}
           prerelease: "true"
           dockerfile: Dockerfile.zmq
 
@@ -78,6 +80,7 @@ jobs:
           image-name: ${{ steps.version.outputs.project_name }}
           registry: ghcr.io/llm-d
           github-token: ${{ secrets.GHCR_TOKEN }}
+          registry-user: ${{ secrets.GHCR_USER }}
           prerelease: ${{ steps.tag.outputs.prerelease }}
 
       - name: Build and push zmq listener image
@@ -87,6 +90,7 @@ jobs:
           image-name: ${{ steps.version.outputs.zmq_project_name }}
           registry: ghcr.io/llm-d
           github-token: ${{ secrets.GHCR_TOKEN }}
+          registry-user: ${{ secrets.GHCR_USER }}
           prerelease: ${{ steps.tag.outputs.prerelease }}
           dockerfile: Dockerfile.zmq
 
