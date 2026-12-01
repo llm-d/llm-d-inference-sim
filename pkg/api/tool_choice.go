@@ -30,6 +30,15 @@ import (
 // the union type.
 type ToolChoice struct {
 	openai.ChatCompletionToolChoiceOptionUnionParam
+	// flatFunction is set when a named function came in the Responses API
+	// shape, which chat completions rejects
+	flatFunction bool
+}
+
+// IsFlatFunction reports whether a named function came in the Responses API
+// shape {"type":"function","name":"..."} instead of the chat completions shape.
+func (t ToolChoice) IsFlatFunction() bool {
+	return t.flatFunction
 }
 
 // MarshalJSON forwards the marshalling process to the embedded
@@ -89,6 +98,7 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 			return errors.New("tool_choice function requires a name")
 		}
 		*t = NewToolChoiceFunction(name)
+		t.flatFunction = flat.Function == nil
 	case "custom":
 		var customChoice openai.ChatCompletionNamedToolChoiceCustomParam
 		if err := customChoice.UnmarshalJSON(data); err != nil {

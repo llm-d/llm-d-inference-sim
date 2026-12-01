@@ -48,7 +48,7 @@ type requestBuilder interface {
 
 // RenderableRequest is implemented by the request types reachable from the
 // /v1/{chat/,}completions/render, /v1/responses/render, /v1/messages/render,
-// and /v1/messages/count_tokens endpoints (ChatCompletionsRequest,
+// and /v1/messages/count_tokens endpoints (ChatCompletionsRenderRequest,
 // TextCompletionsParsedRequest, ResponsesRenderRequest, and MessagesRequest).
 // It lets the HTTP layer parse + render
 // without going through the worker pipeline.
@@ -62,6 +62,12 @@ type RenderableRequest interface {
 	// mm_features produced by the tokenizer. mmPayload is passed to
 	// Tokenizer.RenderMessages.
 	Render(t tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error)
+}
+
+// RenderedValidator is a RenderableRequest with checks that need the rendered
+// tokens.
+type RenderedValidator interface {
+	ValidateRendered(tokens [][]uint32, maxModelLen int) *api.Error
 }
 
 type Request interface {
@@ -227,16 +233,20 @@ func (b *baseRequestContext) tokenize() *api.Error {
 // which can only be checked once the prompt is tokenized
 func (b *baseRequestContext) validateTokenizedRequest() (string, int) {
 	req := b.Request()
-	promptTokens := getNumberOfPromptTokens(req)
-	maxModelLen := b.runtime.Config().MaxModelLen
+	return validatePromptLength(req, getNumberOfPromptTokens(req), b.runtime.Config().MaxModelLen)
+}
 
+func validatePromptLength(req api.Request, promptTokens int, maxModelLen int) (string, int) {
 	if !common.ValidateContextWindow(promptTokens, maxModelLen) {
 		message := fmt.Sprintf("This model's maximum context length is %d tokens. However, you requested %d tokens in the messages. Please reduce the length of the messages",
 			maxModelLen, promptTokens)
 		return message, fasthttp.StatusBadRequest
 	}
 
-	effectiveMaxTokens, _ := api.ResponseMaxLen(req, maxModelLen)
+	effectiveMaxTokens := maxModelLen - promptTokens
+	if maxTokens := req.GetMaxCompletionTokens(); maxTokens != nil && int(*maxTokens) < effectiveMaxTokens {
+		effectiveMaxTokens = int(*maxTokens)
+	}
 	if minTokens := req.GetMinTokens(); minTokens != nil && *minTokens > int64(effectiveMaxTokens) {
 		message := fmt.Sprintf("min_tokens must be less than or equal to max_tokens=%d, got %d.",
 			effectiveMaxTokens, *minTokens)

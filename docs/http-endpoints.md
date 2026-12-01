@@ -42,7 +42,7 @@ Structure of requests/responses
             - name
             - parameters
             - description
-        - tool_choice
+        - tool_choice (`none`, `auto`, `required`, or `{"type":"function","function":{"name":"..."}}` naming one of `tools`; other strings and other shapes, such as the Responses API `{"type":"function","name":"..."}`, `custom` and `allowed_tools`, are rejected with `400 Bad Request`)
         - logprobs
         - top_logprobs
         - stream_options
@@ -291,7 +291,7 @@ Structure of requests/responses
         - token_ids (array of token ids; for token-id prompts the input ids are returned verbatim)
         - features (omitted; multimodal features are only produced by the chat and responses render endpoints)
 - `/v1/chat/completions/render`
-    - **request** — same shape as `/v1/chat/completions`; only `model` and `messages` are inspected
+    - **request** — same shape as `/v1/chat/completions`. `tool_choice` (against `tools`), `n`, `max_tokens`/`max_completion_tokens` and `min_tokens` are checked as on `/v1/chat/completions`, before the request is rendered or sent to the render service, so an invalid value gets the same `400 Bad Request` with either tokenizer. After rendering, the prompt length is checked against `--max-model-len` and `min_tokens` against the tokens left for the response, as on `/v1/chat/completions`. Of the other fields, only `model` and `messages` are inspected
         - model
         - messages (same structure as `/v1/chat/completions`, including `image_url`, `audio_url`, `input_audio`, and `video_url` content blocks)
     - **response** — single JSON object
@@ -304,7 +304,7 @@ Structure of requests/responses
             - kwargs_data (map keyed by modality to an array of strings, one per multimodal item; content is tokenizer-dependent — see [Render endpoints](#render-endpoints))
             - mm_metadata (map keyed by modality to an array of strings, one per multimodal item; passed through from the upstream renderer, `null` from the simulated tokenizer)
 - `/v1/responses/render`
-    - **request** — same shape as `/v1/responses`; only `model`, `instructions`, and `input` are inspected. The endpoint is stateless: `previous_response_id` is rejected with `400 Bad Request` (a caller is expected to rehydrate the chain into `input`). The route is not registered when `--enable-legacy-render` is set, so requests get `404 Not Found`, matching vLLM versions that predate the endpoint.
+    - **request** — same shape as `/v1/responses`. `tool_choice` is checked against `tools` as on `/v1/responses`, before the request is rendered or sent to the render service. Of the other fields, only `model`, `instructions`, and `input` are inspected. The endpoint is stateless: `previous_response_id` is rejected with `400 Bad Request` (a caller is expected to rehydrate the chain into `input`). The route is not registered when `--enable-legacy-render` is set, so requests get `404 Not Found`, matching vLLM versions that predate the endpoint.
         - model
         - instructions
         - input (same structure as `/v1/responses`; a bare string is treated as a single user message)
@@ -418,7 +418,7 @@ Structure of requests/responses
             - nixl_agent_metadata_b64
             - metadata (placeholder metadata of the item, e.g. `image_grid_thw`; see [Render endpoints](#render-endpoints))
 
-    Tool turns: when `tools` are present and `tool_choice` is not `none`, the simulator emits exactly one `function_call` output item (non-streaming) or the equivalent SSE event sequence (streaming; see below). On the first tool turn, omitted or `auto` `tool_choice` is forced to call a tool 100% of the time (unlike the real Responses API). If `input` already contains any `function_call_output`, tool-calling stays off for the rest of that conversation — including a later, unrelated user turn that still carries prior tool history — and the simulator returns a normal assistant `message` instead. `allowed_tools` / `custom` `tool_choice` values are accepted on the wire but are not enforced (same limitation as chat completions). A named function that `tools` does not contain, and `required` without `tools`, get `400 Bad Request` with vLLM's message. Parallel / multi tool calls are not supported.
+    Tool turns: when `tools` are present and `tool_choice` is not `none`, the simulator emits exactly one `function_call` output item (non-streaming) or the equivalent SSE event sequence (streaming; see below). On the first tool turn, omitted or `auto` `tool_choice` is forced to call a tool 100% of the time (unlike the real Responses API). If `input` already contains any `function_call_output`, tool-calling stays off for the rest of that conversation — including a later, unrelated user turn that still carries prior tool history — and the simulator returns a normal assistant `message` instead. `allowed_tools` / `custom` `tool_choice` values are accepted on the wire but are not enforced. A named function that `tools` does not contain, and `required` without `tools`, get `400 Bad Request` with vLLM's message. Parallel / multi tool calls are not supported.
 
 - `/inference/v1/generate`
     - **request**

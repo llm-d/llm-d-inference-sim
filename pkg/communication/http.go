@@ -188,7 +188,7 @@ func (c *Communication) handleDecision(ctx *fasthttp.RequestCtx, protocol endpoi
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render
 func (c *Communication) HandleChatCompletionsRender(ctx *fasthttp.RequestCtx) {
-	c.handleRender(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{}, false, true, ctx)
+	c.handleRender(&endpoint.ChatCompletionsRenderRequest{}, &chatComplHTTPRespBuilder{}, false, true, ctx)
 }
 
 // HandleTextCompletionsRender http handler for /v1/completions/render
@@ -260,6 +260,12 @@ func (c *Communication) handleRender(req endpoint.RenderableRequest, respBuilder
 		errToSend := api.NewError("Render failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
 		c.sendError(ctx, &errToSend, false)
 		return
+	}
+	if validator, ok := req.(endpoint.RenderedValidator); ok {
+		if err := validator.ValidateRendered(tokens, c.runtime.Config().MaxModelLen); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
 	}
 	respBody, err := json.Marshal(respBuilder.createRenderResponse(tokens, features))
 	if err != nil {

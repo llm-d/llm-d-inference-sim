@@ -32,12 +32,12 @@ var _ = Describe("Responses tool_choice validation", func() {
 	const weatherTool = `"tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{}}}]`
 
 	DescribeTable("rejects with 400",
-		func(fields string, wantMsg string) {
+		func(path string, fields string, wantMsg string) {
 			client, err := startServer(context.TODO(), common.ModeRandom)
 			Expect(err).NotTo(HaveOccurred())
 
 			reqBody := fmt.Sprintf(`{"model":%q,"input":%q,%s}`, common.TestModelName, testUserMessage, fields)
-			resp, err := client.Post("http://localhost/v1/responses", "application/json", strings.NewReader(reqBody))
+			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
 			Expect(err).NotTo(HaveOccurred())
 			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
@@ -47,10 +47,15 @@ var _ = Describe("Responses tool_choice validation", func() {
 			Expect(string(body)).To(ContainSubstring(wantMsg))
 			Expect(string(body)).To(ContainSubstring(`"param":"tool_choice"`))
 		},
-		Entry("a named tool that is not in tools, streaming",
+		Entry("a named tool that is not in tools, streaming", "/v1/responses",
 			weatherTool+`,"tool_choice":{"type":"function","name":"get_time"},"stream":true`,
 			"Tool choice 'function' not found in 'tools' parameter."),
-		Entry("required without tools", `"tool_choice":"required"`,
+		Entry("required without tools", "/v1/responses", `"tool_choice":"required"`,
+			"Tool choice 'required' must be specified with 'tools' parameter."),
+		Entry("a named tool that is not in tools, on render", "/v1/responses/render",
+			weatherTool+`,"tool_choice":{"type":"function","name":"get_time"}`,
+			"Tool choice 'function' not found in 'tools' parameter."),
+		Entry("required without tools, on render", "/v1/responses/render", `"tool_choice":"required"`,
 			"Tool choice 'required' must be specified with 'tools' parameter."),
 	)
 })

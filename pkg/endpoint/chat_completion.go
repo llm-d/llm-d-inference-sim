@@ -105,19 +105,98 @@ func (c *ChatCompletionsRequest) Render(tk tokenizer.Tokenizer, mmPayload string
 }
 
 func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.Error {
-	if err := c.validate(toolsValidator); err != nil {
+	if err := c.validateBodyAndTools(toolsValidator); err != nil {
 		return err
 	}
-	if c.ToolChoice.OfAuto.Or("") == toolChoiceRequired && len(c.Tools) == 0 {
-		param := "tool_choice"
+	if err := c.validateToolChoice(); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
+		return err
+	}
+	return validateRequest(c)
+}
+
+// validateToolChoice applies the checks of vLLM's chat completions tool_choice
+// that validateNamedToolChoice, which /v1/messages shares, does not.
+func (c *ChatCompletionsRequest) validateToolChoice() *api.Error {
+	// vLLM's chat completions tool_choice accepts only "none", "auto", "required"
+	// or {"type":"function","function":{"name":"..."}}; the Responses API shapes
+	// (custom, allowed_tools and the flat named function) have no "function" object
+	otherShape := c.ToolChoice.OfCustomToolChoice != nil || c.ToolChoice.OfAllowedTools != nil ||
+		c.ToolChoice.IsFlatFunction()
+	choice := c.ToolChoice.OfAuto
+	unknownString := choice.Valid() && choice.Value != toolChoiceNone && choice.Value != toolChoiceAuto &&
+		choice.Value != toolChoiceRequired
+	param := "tool_choice"
+	if len(c.Tools) == 0 && (otherShape || unknownString || choice.Or("") == toolChoiceRequired) {
 		err := api.NewError("When using `tool_choice`, `tools` must be set.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	if unknownString {
+		err := api.NewError("Invalid value for `tool_choice`: "+choice.Value+"! "+
+			"Only named tools, \"none\", \"auto\" or \"required\" are supported.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	if otherShape {
+		param = "tool_choice.function"
+		err := api.NewError("Invalid value for `function`: `None` in `tool_choice`! "+
+			"Correct usage: `{\"type\": \"function\", \"function\": {\"name\": \"my_function\"}}`",
+			fasthttp.StatusBadRequest, &param)
 		return &err
 	}
 	return nil
 }
 
+// ChatCompletionsRenderRequest is the request type for /v1/chat/completions/render.
+// vLLM parses its body as a chat completions request and builds its sampling
+// params, so the tool_choice and sampling checks of generation apply here too.
+type ChatCompletionsRenderRequest struct {
+	ChatCompletionsRequest
+}
+
+// ValidateBody runs these checks before the request is rendered or sent to the
+// render service, so both tokenizers give the same answer.
+func (r *ChatCompletionsRenderRequest) ValidateBody() *api.Error {
+	if err := r.ChatCompletionsRequest.ValidateBody(); err != nil {
+		return err
+	}
+	if err := r.validateToolChoice(); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(r.Tools, r.ToolChoice); err != nil {
+		return err
+	}
+	return validateSamplingParams(&r.ChatCompletionsRequest)
+}
+
+// ValidateRendered runs the checks of /v1/chat/completions that need the
+// prompt length, which vLLM's render route makes once the prompt is rendered.
+func (r *ChatCompletionsRenderRequest) ValidateRendered(tokens [][]uint32, maxModelLen int) *api.Error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	if msg, code := validatePromptLength(&r.ChatCompletionsRequest, len(tokens[0]), maxModelLen); msg != "" {
+		err := api.NewError(msg, code, nil)
+		return &err
+	}
+	return nil
+}
+
+var _ RenderableRequest = (*ChatCompletionsRenderRequest)(nil)
+
 // validate holds the checks /v1/messages shares with /v1/chat/completions.
 func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.Error {
+	if err := c.validateBodyAndTools(toolsValidator); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
+		return err
+	}
+	return validateRequest(c)
+}
+
+func (c *ChatCompletionsRequest) validateBodyAndTools(toolsValidator *ToolsValidator) *api.Error {
 	if err := c.ValidateBody(); err != nil {
 		return err
 	}
@@ -135,14 +214,7 @@ func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.E
 			return &serverErr
 		}
 	}
-	if err := validateResponseFormat(c.responseFormat, toolsValidator); err != nil {
-		return err
-	}
-	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
-		return err
-	}
-
-	return validateRequest(c)
+	return validateResponseFormat(c.responseFormat, toolsValidator)
 }
 
 // validateNamedToolChoice applies vLLM's chat completions check on a named
