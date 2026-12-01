@@ -654,7 +654,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createContentChunk(respCtx endpoint
 		chunk.Choices[0].Logprobs = respBuilder.createLogprobs(tokens.Strings, respCtx, startPos)
 	}
 
-	return &jsonDataChunk{data: &chunk}
+	return &jsonDataChunk{data: chunk}
 }
 
 func (respBuilder *chatComplHTTPRespBuilder) createFirstChunk(respCtx endpoint.ResponseContext, choiceIdx int) sseChunk {
