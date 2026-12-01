@@ -65,6 +65,10 @@ var _ = Describe("Chat completions tool_choice checks", func() {
 	const custom = `"tool_choice":{"type":"custom","custom":{"name":"get_weather"}}`
 	const invalidFunction = "Invalid value for `function`: `None` in `tool_choice`!"
 	const toolsNotSet = "When using `tool_choice`, `tools` must be set."
+	const flatFunction = `"tool_choice":{"type":"function","name":"get_weather"}`
+	const unknownString = `"tool_choice":"banana"`
+	const invalidString = "Invalid value for `tool_choice`: banana!"
+	const minTokensAboveMax = "min_tokens must be less than or equal to max_tokens=4, got 8."
 
 	DescribeTable("are rejected with 400",
 		func(path string, fields string, wantErr string) {
@@ -86,5 +90,12 @@ var _ = Describe("Chat completions tool_choice checks", func() {
 		Entry("custom with tools omitted", "/v1/chat/completions", custom, toolsNotSet),
 		Entry("custom with tools on render", "/v1/chat/completions/render", chatTools+","+custom, invalidFunction),
 		Entry("required with tools omitted on render", "/v1/chat/completions/render", `"tool_choice":"required"`, toolsNotSet),
+		Entry("an unknown string", "/v1/chat/completions", chatTools+","+unknownString, invalidString),
+		Entry("an unknown string on render", "/v1/chat/completions/render", chatTools+","+unknownString, invalidString),
+		Entry("the flat function shape", "/v1/chat/completions", chatTools+","+flatFunction, invalidFunction),
+		Entry("the flat function shape on render", "/v1/chat/completions/render", chatTools+","+flatFunction, invalidFunction),
+		Entry("min_tokens above max_tokens", "/v1/chat/completions", `"max_tokens":4,"min_tokens":8`, minTokensAboveMax),
+		Entry("min_tokens above max_tokens on render", "/v1/chat/completions/render", `"max_tokens":4,"min_tokens":8`,
+			minTokensAboveMax),
 	)
 })

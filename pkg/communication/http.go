@@ -261,6 +261,12 @@ func (c *Communication) handleRender(req endpoint.RenderableRequest, respBuilder
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
+	if validator, ok := req.(endpoint.RenderedValidator); ok {
+		if err := validator.ValidateRendered(tokens, c.runtime.Config().MaxModelLen); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+	}
 	respBody, err := json.Marshal(respBuilder.createRenderResponse(tokens, features))
 	if err != nil {
 		c.logger.Error(err, "render response marshal failed")

@@ -42,7 +42,7 @@ Structure of requests/responses
             - name
             - parameters
             - description
-        - tool_choice (`none`, `auto`, `required`, or `{"type":"function","function":{"name":"..."}}` naming one of `tools`; other shapes, such as the Responses API `custom` and `allowed_tools`, are rejected with `400 Bad Request`)
+        - tool_choice (`none`, `auto`, `required`, or `{"type":"function","function":{"name":"..."}}` naming one of `tools`; other strings and other shapes, such as the Responses API `{"type":"function","name":"..."}`, `custom` and `allowed_tools`, are rejected with `400 Bad Request`)
         - logprobs
         - top_logprobs
         - stream_options
@@ -291,7 +291,7 @@ Structure of requests/responses
         - token_ids (array of token ids; for token-id prompts the input ids are returned verbatim)
         - features (omitted; multimodal features are only produced by the chat and responses render endpoints)
 - `/v1/chat/completions/render`
-    - **request** — same shape as `/v1/chat/completions`. `tool_choice` (against `tools`), `n`, `max_tokens`/`max_completion_tokens` and `min_tokens` are checked as on `/v1/chat/completions`, before the request is rendered or sent to the render service, so an invalid value gets the same `400 Bad Request` with either tokenizer. Of the other fields, only `model` and `messages` are inspected
+    - **request** — same shape as `/v1/chat/completions`. `tool_choice` (against `tools`), `n`, `max_tokens`/`max_completion_tokens` and `min_tokens` are checked as on `/v1/chat/completions`, before the request is rendered or sent to the render service, so an invalid value gets the same `400 Bad Request` with either tokenizer. After rendering, the prompt length is checked against `--max-model-len` and `min_tokens` against the tokens left for the response, as on `/v1/chat/completions`. Of the other fields, only `model` and `messages` are inspected
         - model
         - messages (same structure as `/v1/chat/completions`, including `image_url`, `audio_url`, `input_audio`, and `video_url` content blocks)
     - **response** — single JSON object
