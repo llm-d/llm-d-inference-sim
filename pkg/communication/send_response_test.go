@@ -703,3 +703,94 @@ var _ = Describe("handleHTTP abort", func() {
 		Eventually(sim.OpenRequests).Should(BeZero())
 	})
 })
+
+var _ = Describe("sendStream continuous usage stats", func() {
+	type streamedChunk struct {
+		Usage   *api.Usage `json:"usage"`
+		Choices []struct {
+			Index int    `json:"index"`
+			Text  string `json:"text"`
+			Delta *struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+
+	stream := func(body string, newReq func() endpoint.Request, builder responseBuilder) []streamedChunk {
+		ctx := context.Background()
+		sim := newRunningSim(ctx)
+
+		req := newReq()
+		Expect(req.Unmarshal([]byte(body))).To(Succeed())
+		req.SetRequestID("continuous-usage")
+		numChoices, isStream, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+		Expect(topErr).To(BeNil())
+		Expect(isStream).To(BeTrue())
+		first := <-respChan.Channel
+
+		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+		httpCtx := &fasthttp.RequestCtx{}
+		c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+
+		out, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+		var chunks []streamedChunk
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+				continue
+			}
+			var chunk streamedChunk
+			Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk)).To(Succeed())
+			chunks = append(chunks, chunk)
+		}
+		Expect(chunks).NotTo(BeEmpty())
+		return chunks
+	}
+
+	const textBody = `{"model":%q,"prompt":"hello there my friend","n":2,"stream":true,` +
+		`"stream_options":{"include_usage":true,"continuous_usage_stats":%t}}`
+	const chatBody = `{"model":%q,"messages":[{"role":"user","content":"hello there my friend"}],"n":2,"stream":true,` +
+		`"stream_options":{"include_usage":true,"continuous_usage_stats":%t}}`
+	newTextReq := func() endpoint.Request { return &endpoint.TextCompletionsParsedRequest{} }
+	newChatReq := func() endpoint.Request { return &endpoint.ChatCompletionsRequest{} }
+
+	DescribeTable("puts the usage so far for its choice in every chunk",
+		func(body string, newReq func() endpoint.Request, builder responseBuilder) {
+			chunks := stream(fmt.Sprintf(body, common.TestModelName, true), newReq, builder)
+
+			// The trailing usage chunk carries no choices and the aggregated usage.
+			final := chunks[len(chunks)-1]
+			Expect(final.Choices).To(BeEmpty())
+			Expect(final.Usage).NotTo(BeNil())
+
+			streamed := make([]int, 2)
+			for _, chunk := range chunks[:len(chunks)-1] {
+				Expect(chunk.Choices).To(HaveLen(1))
+				Expect(chunk.Usage).NotTo(BeNil())
+				choice := chunk.Choices[0]
+				if choice.Text != "" || (choice.Delta != nil && choice.Delta.Content != "") {
+					streamed[choice.Index]++
+				}
+				Expect(chunk.Usage.PromptTokens).To(Equal(final.Usage.PromptTokens))
+				Expect(chunk.Usage.CompletionTokens).To(Equal(streamed[choice.Index]))
+				Expect(chunk.Usage.TotalTokens).To(Equal(chunk.Usage.PromptTokens + chunk.Usage.CompletionTokens))
+			}
+			Expect(streamed[0]).To(BeNumerically(">", 0))
+			Expect(streamed[0] + streamed[1]).To(Equal(final.Usage.CompletionTokens))
+		},
+		Entry("for text completions", textBody, newTextReq, &textComplHTTPRespBuilder{transport: fakeTransport{}}),
+		Entry("for chat completions", chatBody, newChatReq, &chatComplHTTPRespBuilder{transport: fakeTransport{}}),
+	)
+
+	DescribeTable("leaves usage out of the chunks when continuous_usage_stats is false",
+		func(body string, newReq func() endpoint.Request, builder responseBuilder) {
+			chunks := stream(fmt.Sprintf(body, common.TestModelName, false), newReq, builder)
+			for _, chunk := range chunks[:len(chunks)-1] {
+				Expect(chunk.Usage).To(BeNil())
+			}
+			Expect(chunks[len(chunks)-1].Usage).NotTo(BeNil())
+		},
+		Entry("for text completions", textBody, newTextReq, &textComplHTTPRespBuilder{transport: fakeTransport{}}),
+		Entry("for chat completions", chatBody, newChatReq, &chatComplHTTPRespBuilder{transport: fakeTransport{}}),
+	)
+})

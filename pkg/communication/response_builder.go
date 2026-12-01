@@ -410,7 +410,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 		}
 	}
 
-	return &jsonDataChunk{data: &chunk}
+	return &jsonDataChunk{data: chunk}
 }
 
 func (respBuilder *chatComplHTTPRespBuilder) createFirstChunk(respCtx endpoint.ResponseContext, choiceIdx int) sseChunk {

@@ -555,6 +555,10 @@ type streamState struct {
 	lastToolCall     []*api.ToolCall
 	toolCallIndex    []int
 	respCtxPerChoice []endpoint.ResponseContext
+	// continuousUsage is true when the request asked for usage in every chunk
+	continuousUsage bool
+	// completionTokens counts the tokens streamed so far per choice
+	completionTokens []int
 }
 
 // newStreamState allocates per-choice slices for numChoices choices. The
@@ -571,7 +575,36 @@ func newStreamState(numChoices int) streamState {
 		lastToolCall:     make([]*api.ToolCall, numChoices),
 		toolCallIndex:    make([]int, numChoices),
 		respCtxPerChoice: make([]endpoint.ResponseContext, numChoices),
+		completionTokens: make([]int, numChoices),
 	}
+}
+
+// withUsage attaches the usage accumulated so far for the given choice to a
+// streamed chunk when the request set stream_options.continuous_usage_stats,
+// as vLLM does. Other chunks are returned unchanged.
+func (s *streamState) withUsage(chunk sseChunk, choiceIdx int) sseChunk {
+	if !s.continuousUsage || chunk == nil || s.respCtxPerChoice[choiceIdx] == nil {
+		return chunk
+	}
+	dataChunk, ok := chunk.(*jsonDataChunk)
+	if !ok {
+		return chunk
+	}
+	promptTokens := s.respCtxPerChoice[choiceIdx].UsageData().PromptTokens
+	usage := &api.Usage{
+		PromptTokens:     promptTokens,
+		CompletionTokens: s.completionTokens[choiceIdx],
+		TotalTokens:      promptTokens + s.completionTokens[choiceIdx],
+	}
+	switch data := dataChunk.data.(type) {
+	case *api.ChatCompletionsRespChunk:
+		data.Usage = usage
+	case *api.TextCompletionsResponse:
+		data.Usage = usage
+	case *api.GenerateStreamResponse:
+		data.Usage = usage
+	}
+	return chunk
 }
 
 // sendOrFail writes chunk to w, logging a chunk-send failure on err. A nil
@@ -630,6 +663,7 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 			if state.first {
 				respCtx = response.RespCtx
 				respCtx.SetCreationTime(time.Now().Unix())
+				state.continuousUsage = respCtx.RequestContext().Request().IncludeContinuousUsage()
 				state.first = false
 			}
 
@@ -692,11 +726,13 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 	if response.Tokens != nil {
 		// In chat completion the first chunk contains the role.
 		if state.firstTokens[choiceIdx] {
-			if !c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed") {
+			if !c.sendOrFail(w, state.withUsage(respBuilder.createFirstChunk(respCtx, choiceIdx), choiceIdx),
+				"Sending first stream chunk failed") {
 				return false
 			}
 			state.firstTokens[choiceIdx] = false
 		}
+		state.completionTokens[choiceIdx] += response.Tokens.Length()
 		if response.ToolCall != nil {
 			if state.lastToolCall[choiceIdx] != response.ToolCall {
 				state.toolCallIndex[choiceIdx] = 0
@@ -705,7 +741,7 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 			}
 			// Choices can end with different finish reasons, so pass this choice's own.
 			if err := c.sendStreamedTools(respCtx, response.RespCtx.FinishReason(), respBuilder, w, response.Tokens.Strings, response.ToolCall,
-				state.toolCallIndex[choiceIdx], choiceIdx, lastTokensChunk); err != nil {
+				state.toolCallIndex[choiceIdx], choiceIdx, lastTokensChunk, state); err != nil {
 				c.chunkSendFailed("Sending tools chunk failed", err)
 				return false
 			}
@@ -717,14 +753,14 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 		if lastTokensChunk && respBuilder.sendFinishReasonWithTokens() {
 			finishReason = respCtx.FinishReason()
 		}
-		return c.sendOrFail(w, respBuilder.createChunk(respCtx, response.Tokens, nil, "", finishReason, choiceIdx),
+		return c.sendOrFail(w, state.withUsage(respBuilder.createChunk(respCtx, response.Tokens, nil, "", finishReason, choiceIdx), choiceIdx),
 			"Sending stream chunk failed")
 	}
 
 	// Choices can end with different finish reasons, so check this choice's own.
 	if finishReason := response.RespCtx.FinishReason(); finishReason != nil && *finishReason == common.CacheThresholdFinishReason {
 		// No tokens to stream but we still need to emit a finish chunk for cache_threshold.
-		return c.sendOrFail(w, respBuilder.createChunk(respCtx, nil, nil, "", finishReason, choiceIdx),
+		return c.sendOrFail(w, state.withUsage(respBuilder.createChunk(respCtx, nil, nil, "", finishReason, choiceIdx), choiceIdx),
 			"Sending finish chunk failed")
 	}
 
@@ -738,7 +774,7 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 func (c *Communication) finalizeStream(w *bufio.Writer, respBuilder responseBuilder,
 	state *streamState, respContext endpoint.ResponseContext) {
 	for i, rc := range state.respCtxPerChoice {
-		if !c.sendOrFail(w, respBuilder.createLastChunk(respContext, *rc.FinishReason(), i),
+		if !c.sendOrFail(w, state.withUsage(respBuilder.createLastChunk(respContext, *rc.FinishReason(), i), i),
 			"Sending last stream chunk failed") {
 			return
 		}
@@ -756,7 +792,7 @@ func (c *Communication) chunkSendFailed(msg string, err error) {
 }
 
 func (c *Communication) sendStreamedTools(respCtx endpoint.ResponseContext, finishReason *string, respBuilder responseBuilder,
-	w *bufio.Writer, tokens []string, tc *api.ToolCall, index int, choiceIdx int, lastTokensChunk bool) error {
+	w *bufio.Writer, tokens []string, tc *api.ToolCall, index int, choiceIdx int, lastTokensChunk bool, state *streamState) error {
 	tokensStr := strings.Join(tokens, "")
 
 	toolChunkInsert := api.NewToolCallStreamDelta(tc, tokensStr, index == 0)
@@ -767,7 +803,7 @@ func (c *Communication) sendStreamedTools(respCtx endpoint.ResponseContext, fini
 		*finishReason == common.CacheThresholdFinishReason) {
 		finishReasonToSend = finishReason
 	}
-	return c.sendChunk(w, respBuilder.createChunk(respCtx, nil, toolChunkInsert, "", finishReasonToSend, choiceIdx))
+	return c.sendChunk(w, state.withUsage(respBuilder.createChunk(respCtx, nil, toolChunkInsert, "", finishReasonToSend, choiceIdx), choiceIdx))
 }
 
 func (c *Communication) sendChunk(w *bufio.Writer, chunk sseChunk) error {
