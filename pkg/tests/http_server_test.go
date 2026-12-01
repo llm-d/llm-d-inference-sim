@@ -159,7 +159,7 @@ var _ = Describe("Server", forEachEngine(func() {
 		})
 
 		It("Should return the render service's token strings for messages", func() {
-			if currentEngine != "vllm" {
+			if currentEngine != vllmEngine {
 				Skip("sglang's /tokenize has no return_token_strs")
 			}
 			ctx := context.TODO()
@@ -211,7 +211,7 @@ var _ = Describe("Server", forEachEngine(func() {
 				}
 				Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
 				// sglang's /tokenize has no return_token_strs
-				if expectStrs && currentEngine == "vllm" {
+				if expectStrs && currentEngine == vllmEngine {
 					Expect(tokenizeResp.TokenStrs).NotTo(BeNil())
 					Expect(tokenizeResp.TokenStrs).To(HaveLen(tokenizeResp.Count))
 				} else {
@@ -233,7 +233,7 @@ var _ = Describe("Server", forEachEngine(func() {
 		)
 
 		It("Should return the prompt's token strings in order", func() {
-			if currentEngine != "vllm" {
+			if currentEngine != vllmEngine {
 				Skip("sglang's /tokenize has no return_token_strs")
 			}
 			client, err := startServer(context.TODO(), common.ModeRandom)
@@ -556,7 +556,7 @@ func expectMMPayloadOmitted(body []byte) {
 }
 
 // The render and derender endpoints are vLLM's: sglang serves none of them, so these specs name no other engine.
-var _ = Describe("Server render endpoints", func() {
+var _ = Describe("Server render endpoints", withEngine(vllmEngine, func() {
 	post := func(client *http.Client, endpoint, reqBody string) (int, []byte) {
 		resp, err := client.Post("http://localhost"+endpoint, "application/json", strings.NewReader(reqBody))
 		Expect(err).NotTo(HaveOccurred())
@@ -1004,11 +1004,11 @@ var _ = Describe("Server render endpoints", func() {
 		Entry("is the served model on /v1/responses/render", "/v1/responses/render", `"input":"hi"`, http.StatusOK),
 		Entry("is rejected on /v1/messages/render", "/v1/messages/render", renderMessages+`,"max_tokens":1`, http.StatusBadRequest),
 	)
-})
+}))
 
 // Sleep mode is vLLM's own: it owns the /sleep, /wake_up, and /is_sleeping
 // routes, so these specs name no other engine.
-var _ = Describe("Server sleep mode", Ordered, func() {
+var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 	It("Should respond to /is_sleeping", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeRandom)
@@ -1181,7 +1181,7 @@ var _ = Describe("Server sleep mode", Ordered, func() {
 			g.Expect(metricsData).To(MatchRegexp(`vllm:prefix_cache_hits_total\{[^}]*\} [1-9]`))
 		})
 	})
-})
+}))
 
 // This entry point exercises decision routing without the suite's HF renderer.
 func TestDecisionAPI(t *testing.T) {
@@ -1199,9 +1199,9 @@ func TestDecisionAPI(t *testing.T) {
 		{"/v1/systemone", systemOneBody, "state"},
 		{"/v1/decisions", decisionsBody, "input"},
 	} {
-		t.Run("vllm"+tc.path, func(t *testing.T) {
+		t.Run(vllmEngine+tc.path, func(t *testing.T) {
 			g := NewWithT(t)
-			sim, client := startDecisionTestServer(t, "vllm")
+			sim, client := startDecisionTestServer(t, vllmEngine)
 			post := func(body string) (*http.Response, []byte, map[string]any) {
 				t.Helper()
 				return postDecisionRequest(t, client, tc.path, body, nil)
@@ -1272,7 +1272,7 @@ func TestDecisionAPI(t *testing.T) {
 	}
 
 	t.Run("request compatibility", func(t *testing.T) {
-		sim, client := startDecisionTestServer(t, "vllm")
+		sim, client := startDecisionTestServer(t, vllmEngine)
 		for _, tc := range []struct {
 			name, path, field, value string
 			status                   int
@@ -1319,7 +1319,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("System One uses shared request ID settings", func(t *testing.T) {
 		g := NewWithT(t)
-		_, client := startDecisionTestServer(t, "vllm", "--enable-request-id-headers=false")
+		_, client := startDecisionTestServer(t, vllmEngine, "--enable-request-id-headers=false")
 		body := `{"request_id":"body-id","state":"x","questions":{"q":{"type":"noul"}}}`
 		resp, _, result := postDecisionRequest(t, client, "/v1/systemone", body,
 			map[string]string{communication.RequestIDHeader: "header-id"})
@@ -1344,7 +1344,7 @@ func TestDecisionAPI(t *testing.T) {
 	t.Run("sums cached tokens across warmed questions", func(t *testing.T) {
 		g := NewWithT(t)
 		t.Setenv("POD_IP", "127.0.0.1")
-		sim, client := startDecisionTestServer(t, "vllm", "--enable-kvcache", "--block-size", "8", "--zmq-endpoint", "")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--enable-kvcache", "--block-size", "8", "--zmq-endpoint", "")
 		body := `{"model":"` + common.TestModelName + `","input":"` + strings.Repeat("word ", 32) + `","questions":[
 			{"type":"predicate","instructions":"first question"},{"type":"predicate","instructions":"second question"}]}`
 		var parsed struct {
@@ -1375,7 +1375,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("queue and running counts", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm")
+		sim, client := startDecisionTestServer(t, vllmEngine)
 		g.Expect(sim.Context.ApplyConfigUpdate([]byte(`{"time-to-first-token":"100ms"}`))).To(Succeed())
 		finished := make(chan error, 1)
 		go func() {
@@ -1393,7 +1393,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("queue rejection drains sibling questions", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm", "--max-waiting-queue-length", "0")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--max-waiting-queue-length", "0")
 		resp, _, _ := postDecisionRequest(t, client, "/v1/systemone", systemOneBody, nil)
 		g.Expect(resp.StatusCode).To(Equal(http.StatusTooManyRequests))
 		g.Eventually(sim.OpenRequests).WithTimeout(time.Second).Should(BeZero())
@@ -1401,7 +1401,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("large shared inputs reach queue admission without expansion limits", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm", "--max-waiting-queue-length", "0")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--max-waiting-queue-length", "0")
 		for _, tc := range []struct {
 			path, inputField, question string
 			count                      int
@@ -1480,7 +1480,7 @@ func TestTokenizeRenderError(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			t.Cleanup(render.Close)
-			sim, client := startDecisionTestServer(t, "vllm")
+			sim, client := startDecisionTestServer(t, vllmEngine)
 			hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
 				time.Second, time.Second)
 			g.Expect(err).NotTo(HaveOccurred())
@@ -1537,7 +1537,7 @@ func TestRenderEndpointsRenderError(t *testing.T) {
 					_, _ = w.Write([]byte(tc.body))
 				}))
 				t.Cleanup(render.Close)
-				sim, client := startDecisionTestServer(t, "vllm")
+				sim, client := startDecisionTestServer(t, vllmEngine)
 				hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
 					time.Second, time.Second)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -1628,13 +1628,13 @@ var _ = Describe("Request model", forEachEngine(func() {
 
 	DescribeTable("missing, null or empty is the served model",
 		func(extraArgs []string, wantModel string) {
-			if slices.Contains(extraArgs, "--strict") && currentEngine != "vllm" {
+			if slices.Contains(extraArgs, "--strict") && currentEngine != vllmEngine {
 				Skip("--strict is a vLLM flag")
 			}
 			client, err := startServerWithArgs(context.TODO(), append(serverArgs, extraArgs...))
 			Expect(err).NotTo(HaveOccurred())
 			for _, r := range requests {
-				if r.path == "/inference/v1/generate" && currentEngine != "vllm" {
+				if r.path == "/inference/v1/generate" && currentEngine != vllmEngine {
 					continue
 				}
 				// sglang answers 400 for a null model on these routes and does not
