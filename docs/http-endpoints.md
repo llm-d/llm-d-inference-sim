@@ -357,8 +357,9 @@ Structure of requests/responses
             - an empty `input` (`[]` or `""`) is rejected with `400 Bad Request`
         - instructions
         - max_output_tokens
-        - tools (array of function tools; flat Responses shape: `type`, `name`, `description`, `parameters`)
+        - tools (function tools with `type`, `name`, and `parameters`, plus optional `description` and `strict`. `--skip-tool-validation` allows omitted `parameters`.)
         - tool_choice (`none`, `auto`, `required`, `{"type":"function","name":"..."}`, or wire shapes `allowed_tools` / `custom` — the latter two are accepted but not enforced)
+        - parallel_tool_calls (a boolean echoed as response metadata. Omitted, null, and non-boolean values default to `true`.)
         - text
           - format
             - type (`text`, `json_object`, `json_schema`)
@@ -379,7 +380,10 @@ Structure of requests/responses
         - created_at
         - status (`completed`, `in_progress`)
         - instructions
-        - output (array of output items)
+        - parallel_tool_calls
+        - tool_choice (defaults to `none` with no tools and `auto` with tools)
+        - tools (function tools in Responses format, or `[]`)
+        - output (array of output items, `[]` in the initial streaming events)
             - type (`message` or `function_call`)
             - id
             - role (`assistant`) — for `message`
@@ -589,6 +593,8 @@ curl -N -X POST http://localhost:8000/v1/responses \
 ```
 
 The streaming response uses Server-Sent Events (SSE) and emits the following event types in order: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, one or more `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`.
+
+Text delta events carry token log probabilities when requested and an empty `logprobs` array by default. The text done event carries `logprobs: []`.
 
 When the turn is a tool call (`tools` present and `tool_choice` is not `none`, and `input` has no `function_call_output`), the stream instead emits: `response.created`, `response.in_progress`, `response.output_item.added` (item type `function_call`), one or more `response.function_call_arguments.delta`, `response.function_call_arguments.done`, `response.output_item.done`, `response.completed` (with a single `function_call` in `output`).
 

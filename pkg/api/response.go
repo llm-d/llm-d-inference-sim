@@ -22,6 +22,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/responses"
 	"github.com/valyala/fasthttp"
 )
 
@@ -619,6 +621,9 @@ func CreateGenerationResponse(base baseCompletionsResponse, tokens *Tokenized) *
 
 func CreateResponsesResponse(model string, requestID string, createdAt int64,
 	instructions *string, output []OutputItem, usage *ResponsesUsage, doRemoteDecode bool) *ResponsesResponse {
+	if output == nil {
+		output = []OutputItem{}
+	}
 	resp := &ResponsesResponse{
 		baseResponse: baseResponse{
 			ID:        ResponsesIDPrefix + requestID,
@@ -626,12 +631,15 @@ func CreateResponsesResponse(model string, requestID string, createdAt int64,
 			Object:    ResponsesObject,
 			RequestID: requestID,
 		},
-		CreatedAt:    createdAt,
-		Status:       ResponsesStatusCompleted,
-		Instructions: instructions,
-		Text:         &TextSettings{Format: &TextFormat{Type: ContentTypeText}},
-		Output:       output,
-		Usage:        usage,
+		CreatedAt:         createdAt,
+		Status:            ResponsesStatusCompleted,
+		Instructions:      instructions,
+		Text:              &TextSettings{Format: &TextFormat{Type: ContentTypeText}},
+		Output:            output,
+		Usage:             usage,
+		ParallelToolCalls: true,
+		ToolChoice:        (ToolChoice{}).responsesChoice(false),
+		Tools:             []responses.FunctionToolParam{},
 	}
 	if doRemoteDecode {
 		resp.KVParams = BuildPrefillKVTransferParams()
@@ -648,16 +656,36 @@ type OutputItem interface {
 
 type ResponsesResponse struct {
 	baseResponse
-	CreatedAt         int64                       `json:"created_at,omitempty"`
-	Status            string                      `json:"status,omitempty"`
-	Instructions      *string                     `json:"instructions,omitempty"`
-	Output            []OutputItem                `json:"output,omitempty"`
-	Text              *TextSettings               `json:"text,omitempty"`
-	Usage             *ResponsesUsage             `json:"usage,omitempty"`
-	IncompleteDetails *ResponsesIncompleteDetails `json:"incomplete_details,omitempty"`
-	Error             *Error                      `json:"error,omitempty"`
-	Store             *bool                       `json:"store,omitempty"`
-	ECTransferParams  map[string]ECTransferParams `json:"ec_transfer_params,omitempty"`
+	CreatedAt         int64                                      `json:"created_at,omitempty"`
+	Status            string                                     `json:"status,omitempty"`
+	Instructions      *string                                    `json:"instructions,omitempty"`
+	Output            []OutputItem                               `json:"output"`
+	Text              *TextSettings                              `json:"text,omitempty"`
+	Usage             *ResponsesUsage                            `json:"usage,omitempty"`
+	IncompleteDetails *ResponsesIncompleteDetails                `json:"incomplete_details,omitempty"`
+	Error             *Error                                     `json:"error,omitempty"`
+	Store             *bool                                      `json:"store,omitempty"`
+	ECTransferParams  map[string]ECTransferParams                `json:"ec_transfer_params,omitempty"`
+	ParallelToolCalls bool                                       `json:"parallel_tool_calls"`
+	ToolChoice        responses.ResponseNewParamsToolChoiceUnion `json:"tool_choice"`
+	Tools             []responses.FunctionToolParam              `json:"tools"`
+}
+
+// SetToolSettings renders the request's tool configuration in Responses API format.
+func (r *ResponsesResponse) SetToolSettings(req *ResponsesRequest) {
+	r.ParallelToolCalls = req.ParallelToolCalls == nil || *req.ParallelToolCalls
+	r.ToolChoice = req.ToolChoice.responsesChoice(len(req.Tools) > 0)
+	r.Tools = make([]responses.FunctionToolParam, len(req.Tools))
+	for i, tool := range req.Tools {
+		f := tool.Function
+		r.Tools[i] = responses.FunctionToolParam{Name: f.Name, Parameters: f.Parameters}
+		if f.Description != "" {
+			r.Tools[i].Description = param.NewOpt(f.Description)
+		}
+		if tool.responsesStrict != nil {
+			r.Tools[i].Strict = param.NewOpt(*tool.responsesStrict)
+		}
+	}
 }
 
 type MessageOutput struct {

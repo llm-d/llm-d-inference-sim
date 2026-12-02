@@ -35,6 +35,7 @@ type cachedPromptRespCtx struct {
 }
 
 func (r *cachedPromptRespCtx) UsageData() *api.Usage                             { return &r.usage }
+func (r *cachedPromptRespCtx) RequestContext() endpoint.RequestContext           { return nil }
 func (r *cachedPromptRespCtx) NumberCachedPromptTokens() int                     { return r.cached }
 func (r *cachedPromptRespCtx) FinishReason() *string                             { s := common.StopFinishReason; return &s }
 func (r *cachedPromptRespCtx) ToolCalls() []api.ToolCall                         { return nil }
