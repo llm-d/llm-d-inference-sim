@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
 
@@ -135,6 +136,16 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+// EmptyModelNotFound is true for the Responses API, whose model check in
+// sglang skips only a missing or null model.
+func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {
+	return route == api.ErrorRouteResponses
+}
+
+// ChatToolCallsFinishReason is tool_calls whether or not tool_choice names
+// the function: sglang treats a named tool_choice like required.
+func (Engine) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
+
 // DecorateTextChoice sets matched_stop to null, the same way DecorateChatChoice
 // does for chat completions.
 func (Engine) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice {
@@ -144,6 +155,18 @@ func (Engine) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice {
 
 // DecorateMessagesCountTokens adds no fields: sglang answers input_tokens alone.
 func (Engine) DecorateMessagesCountTokens(resp api.MessagesCountTokensResponse) api.MessagesCountTokensResponse {
+	return resp
+}
+
+// DecorateMessagesDeltaUsage adds no fields: sglang's message_delta usage has
+// output_tokens alone.
+func (Engine) DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, _ api.MessagesUsage) api.MessagesStreamUsage {
+	return usage
+}
+
+// DecorateTokenizeResponse adds no fields: sglang's /tokenize has no
+// return_token_strs.
+func (Engine) DecorateTokenizeResponse(resp api.TokenizeResponse, _ api.TokenizeRequest, _ []string) api.TokenizeResponse {
 	return resp
 }
 

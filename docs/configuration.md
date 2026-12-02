@@ -40,6 +40,7 @@ declares is the only one it answers to, on the command line and in a config file
 - `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints and the metrics subset, and rejects a configuration asking for LoRA adapters, the KV cache, fake metrics, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `model`: the currently 'loaded' model, mandatory. Can also be given as the first command-line argument instead of `--model`, as in `vllm serve <model>`; passing both is rejected. If you omit the model on the command line, a non-empty `SIM_MODEL` environment variable can supply the model; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `served-model-name`: model names exposed by the API (a list of space-separated strings)
+- `stream-interval`: number of tokens sent per streamed chunk; the first token is always sent alone. Must be >= 1, default is 1
 - `mode`: the simulator mode, optional, by default `random`
     - `echo`: returns the same text that was sent in the request
     - `random`: returns a sentence chosen at random from a set of pre-defined sentences or a given dataset
@@ -263,12 +264,15 @@ Command-line flag names are as listed below. In a YAML config file, these settin
     - `total-generation-tokens` - initial value for the `vllm:generation_tokens_total` counter (total number of generated tokens).
     - `prefix-cache-hits` - initial value for the `vllm:prefix_cache_hits_total` counter (in tokens).
     - `prefix-cache-queries` - initial value for the `vllm:prefix_cache_queries_total` counter (in tokens).
+    - `prompt-tokens-by-source` - number of prompt tokens per source for the `vllm:prompt_tokens_by_source_total` counter, key: source (`local_compute`, `local_cache_hit`, `external_kv_transfer`). A source left out is reported as 0.
+    - `prompt-tokens-cached` - initial value for the `vllm:prompt_tokens_cached_total` counter (in tokens).
+    - `num-preemptions` - initial value for the `vllm:num_preemptions_total` counter.
     <br>
     **Example:**<br>
       --fake-metrics '{"running-requests":"oscillate:0:10:5s","waiting-requests":30,"kv-cache-usage":0.4,"loras":[{"running":"lora4,lora2","waiting":"lora3","timestamp":1257894567},{"running":"lora4,lora3","waiting":"","timestamp":1257894569}]}'
 - `fake-metrics-refresh-interval`	- defines how often function-based fake metrics are recalculated, the default value is 100ms.
 
-Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total` or `loras`, label values not included in the new value are removed from `/metrics`. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
+Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total`, `prompt-tokens-by-source`, `loras`, or an SGLang metric split by `is_streaming`, the new value replaces the old one as a whole: label values not included in it are removed from both `/metrics` and `GET /admin/config`, except that `request-success-total` reports the finish reasons it always carries as 0, and `prompt-tokens-by-source` its three sources. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
 
 #### Ignored parameters
 The following command line parameters are ignored by the simulator:
@@ -292,9 +296,53 @@ Its names for the three settings each engine names itself are listed under
   for what is reported once it is on.
 
 SGLang's other metrics flags are not accepted: `--enable-mfu-metrics` and `--enable-metrics-for-all-schedulers`
-describe a runtime and a device topology the simulator does not model, `--extra-metric-labels` would add
-labels no simulated value fills, and the `--bucket-*` boundary overrides are replaced by SGLang's defaults,
-listed under [Metrics](metrics.md#sglang).
+describe a runtime and a device topology the simulator does not model, and `--extra-metric-labels`
+together with the `--bucket-*` boundary overrides are listed under [Metrics](metrics.md#sglang) as
+deliberately absent.
+
+#### Fake metrics
+
+- `running-requests` - `sglang:num_running_reqs`. A fixed number or a generator function, in the same
+  `fun:start:end:period` form the [vLLM section](#fake-metrics) describes.
+- `queue-requests` - `sglang:num_queue_reqs`, same shape.
+- `token-usage` - `sglang:token_usage`, same shape, between 0 and 1. The absolute token counts beside it,
+  `sglang:num_used_tokens`, `sglang:kv_used_tokens` and `sglang:kv_available_tokens`, are derived from it
+  and the cache's configured capacity.
+- `total-prompt-tokens`, `total-generation-tokens`, `num-requests-total` - `sglang:prompt_tokens_total`,
+  `sglang:generation_tokens_total` and `sglang:num_requests_total`. SGLang labels these by
+  `is_streaming`, so each takes both series as an object with the keys `streaming` and `non-streaming`.
+  Either key may be omitted, which leaves that series absent from a scrape rather than reporting a zero.
+- `cached-tokens`, `queried-tokens` - the prefix cache's cumulative tallies, in tokens. The first is
+  reported as `sglang:cached_tokens_total`, and the two together as `sglang:cache_hit_rate`, so they must
+  be specified together and the first may not exceed the second.
+
+Each histogram takes an array of bucket sample counts, in bucket order. The array may be shorter than the
+number of buckets, which leaves the trailing ones empty, and may not be longer. Every sample is observed
+at its bucket's upper boundary, so the histogram's `_sum` follows from which buckets are filled rather
+than being configurable on its own. The three SGLang labels by `is_streaming` take one array per series,
+under the same `streaming` / `non-streaming` keys as the counters:
+
+- `ttft-buckets-values` - `sglang:time_to_first_token_seconds`, split.
+- `request-tpot-buckets-values` - `sglang:request_time_per_output_token_seconds`, split.
+- `e2erl-buckets-values` - `sglang:e2e_request_latency_seconds`, split.
+- `itl-buckets-values` - `sglang:inter_token_latency_seconds`.
+- `queue-time-buckets-values` - `sglang:queue_time_seconds`.
+- `prompt-tokens-buckets-values` - `sglang:prompt_tokens_histogram`.
+- `uncached-prompt-tokens-buckets-values` - `sglang:uncached_prompt_tokens_histogram`.
+- `generation-tokens-buckets-values` - `sglang:generation_tokens_histogram`.
+
+The bucket boundaries are SGLang's own defaults, listed in [Metrics](metrics.md#sglang); the simulator
+does not accept the `--bucket-*` flags that override them. Unlike the vLLM engine, no token total is
+derived from a histogram: SGLang splits `prompt_tokens_total` by `is_streaming` but reports
+`prompt_tokens_histogram` without the label, so the totals are set on their own.
+
+The gauges describing the configuration are not fakeable and keep their real values: `sglang:context_len`,
+`sglang:page_size`, `sglang:num_pages` and `sglang:max_total_num_tokens`.
+
+**Example:**<br>
+```
+--fake-metrics '{"running-requests":"oscillate:0:10:5s","queue-requests":30,"token-usage":0.4,"cached-tokens":2000,"queried-tokens":8000,"num-requests-total":{"streaming":412,"non-streaming":1038},"queue-time-buckets-values":[0,2,3],"ttft-buckets-values":{"streaming":[5,3,2],"non-streaming":[0,0,1,4,10]}}'
+```
 
 #### Other settings
 

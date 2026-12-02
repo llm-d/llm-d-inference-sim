@@ -15,7 +15,10 @@ Currently supported are the following metrics:
 | vllm:request_params_max_tokens | Histogram of the max_tokens request parameter | 
 | vllm:request_prompt_tokens | Number of prefill tokens processed |
 | vllm:prompt_tokens_total	 | Total number of prompt tokens processed |
-| vllm:request_success_total | Count of successfully processed requests |
+| vllm:prompt_tokens_by_source_total | Number of prompt tokens by `source`: `local_cache_hit` for the tokens found in the prefix cache; the rest are `external_kv_transfer` for a request with `do_remote_prefill`, and `local_compute` otherwise |
+| vllm:prompt_tokens_cached_total | Number of prompt tokens that were not computed: `local_cache_hit` plus `external_kv_transfer` |
+| vllm:num_preemptions_total | Cumulative number of preemptions. 0 unless fake metrics set it, since the simulator does not preempt requests |
+| vllm:request_success_total | Count of successfully processed requests by `finished_reason`. A request that ended in tool calls counts as `stop`, the reason vLLM's engine finished it with |
 | vllm:request_generation_tokens | Number of generation tokens processed |
 | vllm:generation_tokens_total	 | Total number of generated tokens. |
 | vllm:request_max_num_generation_tokens | Maximum number of requested generation tokens. Currently same as `vllm:request_generation_tokens` since always only one choice is returned |
@@ -25,7 +28,7 @@ Currently supported are the following metrics:
 | vllm:request_prefill_time_seconds | Histogram of time spent in PREFILL phase for request |
 | vllm:request_decode_time_seconds | Histogram of time spent in DECODE phase for request |
 | vllm:request_time_per_output_token_seconds | Histogram of time_per_output_token_seconds per request |
-| vllm:time_to_first_token_seconds | Histogram of time to first token in seconds |
+| vllm:time_to_first_token_seconds | Histogram of time from request arrival to the first token in seconds, including the time spent in the queue |
 | vllm:time_per_output_token_seconds | Histogram of time per output token in seconds |
 | vllm:inter_token_latency_seconds | Histogram of inter-token latency in seconds |
 | vllm:lora_requests_info | Running stats on LoRA requests. Exposed only when LoRA modules are configured, and only after the first LoRA request |
@@ -35,11 +38,15 @@ Currently supported are the following metrics:
 | vllm:prefix_cache_queries_total | Prefix cache queries, in terms of number of queried tokens |
 | process_* | Standard process metrics such as `process_start_time_seconds`, as vLLM exports them |
 
+As in vLLM, `vllm:request_queue_time_seconds` is observed together with `vllm:e2e_request_latency_seconds` for every finished request, with 0 for a request that a free worker took right away, so the two counts match.
+
 A request is aborted when its response is no longer read: for a streamed HTTP response, at the first failed write to the client, for example after the client disconnected; for a gRPC `Generate` call, when the call is cancelled; and for the other sub-requests of a request (n > 1, a prompt array in `/v1/completions`, or several Decision API questions) when one of them fails. A non-streamed HTTP request runs to completion even if its client disconnects.
 
-A request aborted before a worker starts it is dropped when a worker picks it up. It never enters `vllm:num_requests_running` or the KV cache; if it was queued, it stays in `vllm:num_requests_waiting` until then and `vllm:request_queue_time_seconds` is its only observation.
+A request aborted before a worker starts it is dropped when a worker picks it up. It never enters `vllm:num_requests_running` or the KV cache; if it was queued, it stays in `vllm:num_requests_waiting` until then. None of its latencies are observed.
 
-Once a running request is aborted, it stops at once, also during its time-to-first-token, inter-token or image wait: it generates no further tokens, leaves `vllm:num_requests_running` and releases its KV cache blocks. It is counted like a failed request: `vllm:e2e_request_latency_seconds`, `vllm:request_inference_time_seconds` and the queue, prefill, time-to-first-token and inter-token latencies recorded before the abort are observed, while `vllm:request_success_total`, `vllm:prompt_tokens_total`, `vllm:generation_tokens_total`, `vllm:request_prompt_tokens`, `vllm:request_generation_tokens`, `vllm:request_params_max_tokens` and `vllm:request_max_num_generation_tokens` are not updated (`vllm:request_decode_time_seconds` and `vllm:request_time_per_output_token_seconds` are observed only when it is aborted during the image wait).
+A request rejected when a worker tokenizes its prompt, for example a prompt over `--max-model-len` or a `min_tokens` above the output token limit, gets its error response but otherwise counts the same way: it never enters `vllm:num_requests_running`, and none of its latencies are observed.
+
+Once a running request is aborted, it stops at once, also during its time-to-first-token, inter-token or image wait: it generates no further tokens, leaves `vllm:num_requests_running` and releases its KV cache blocks. It is counted like a failed request: `vllm:e2e_request_latency_seconds`, `vllm:request_inference_time_seconds` and the queue, prefill, time-to-first-token and inter-token latencies recorded before the abort are observed, while `vllm:request_success_total`, `vllm:prompt_tokens_total`, `vllm:prompt_tokens_by_source_total`, `vllm:prompt_tokens_cached_total`, `vllm:generation_tokens_total`, `vllm:request_prompt_tokens`, `vllm:request_generation_tokens`, `vllm:request_params_max_tokens` and `vllm:request_max_num_generation_tokens` are not updated (`vllm:request_decode_time_seconds` and `vllm:request_time_per_output_token_seconds` are observed only when it is aborted during the image wait).
 
 ## SGLang
 
@@ -48,6 +55,7 @@ Metrics are opt-in under this engine, as they are in SGLang: `/metrics` is serve
 an empty body.
 
 Currently supported are the following metrics:
+
 | Metric | Description |
 |---|---|
 | sglang:num_running_reqs | The number of running requests |
@@ -62,13 +70,22 @@ Currently supported are the following metrics:
 | sglang:generation_tokens_total | Number of generation tokens processed |
 | sglang:num_requests_total | Number of requests processed |
 | sglang:prompt_tokens_histogram | Histogram of prompt token length |
+| sglang:uncached_prompt_tokens_histogram | Histogram of uncached (compute) prompt token length |
 | sglang:generation_tokens_histogram | Histogram of generation token length |
+| sglang:token_usage | The token usage |
+| sglang:num_used_tokens | The number of used tokens |
+| sglang:kv_used_tokens | Number of actively used token slots in the KV cache pool |
+| sglang:kv_available_tokens | Number of free token slots in the KV cache pool |
+| sglang:max_total_num_tokens | Maximum total number of tokens in the KV cache pool |
+| sglang:page_size | KV cache page size in tokens |
+| sglang:num_pages | Number of KV cache pages |
+| sglang:cache_hit_rate | The prefix cache hit rate |
+| sglang:cached_tokens_total | Number of cached prompt tokens, labeled by `cache_source` |
 
 The bucket boundaries of the three request-latency histograms are the defaults of SGLang's
 `--bucket-time-to-first-token`, `--bucket-inter-token-latency`, and `--bucket-e2e-request-latency`; the
 simulator does not accept the flags that override them. `sglang:queue_time_seconds` and the token-length
-histograms take SGLang's fixed boundaries for them, so unlike the vLLM engine's token histograms they do
-not scale with `max-model-len`.
+histograms take SGLang's fixed boundaries for them, so unlike the vLLM engine's token histograms they do not scale with `max-model-len`.
 
 Every metric carries a `model_name` label, and the six per-request metrics are additionally split by
 `is_streaming`, as SGLang splits them. `engine_type` and the `tp_rank`/`pp_rank`/`moe_ep_rank` labels real
@@ -80,5 +97,53 @@ vLLM's `engine`.
 is narrower still: a request that generated a single token, or that stopped for any reason other than
 `stop`, `length` or `tool_calls`, reports no time per output token, as it reports none upstream.
 
-`sglang:queue_time_seconds` is observed when a request leaves the waiting queue, so it stays absent
-while a free worker is always available to take a request immediately.
+`sglang:queue_time_seconds` records one observation when a request starts prefill. A free worker
+records a zero wait. Requests dropped or rejected before prefill contribute no observation. Requests
+that finish early with `cache_threshold` also skip prefill, even if they spent time in the queue.
+
+A request that fails is counted as a finished one, as SGLang counts an aborted request:
+`sglang:num_requests_total`, `sglang:e2e_request_latency_seconds`, the prompt and generation token
+totals and the three token histograms all count it, with the tokens it processed before failing. A
+failed request reaches `sglang:time_to_first_token_seconds` and `sglang:request_time_per_output_token_seconds`
+only if it got that far.
+
+A request rejected when a worker tokenizes its prompt, for example a prompt longer than the context
+window or a `min_tokens` above the output token limit, gets its error response and counts in none of
+these metrics, as SGLang turns it away before it reaches the scheduler.
+
+`sglang:uncached_prompt_tokens_histogram` equals `sglang:prompt_tokens_histogram` while no KV cache is
+simulated, since no prompt token can be served from a prefix cache.
+
+### The KV-cache metrics
+
+This engine simulates no KV cache, so the metrics measuring one report an empty cache of the configured
+geometry: `token_usage`, `num_used_tokens`, `kv_used_tokens`, and `cache_hit_rate` read zero,
+`kv_available_tokens` reads the full capacity, and `cached_tokens_total` stays absent. The ones describing
+the cache rather than measuring it carry real values: `max_total_num_tokens` is `kv-cache-size` x
+`block-size`, `page_size` is `block-size`, and `num_pages` is `kv-cache-size`. The handlers behind the
+measurements are wired, so they begin reporting as soon as the engine gains a KV cache, without a change
+here. `cached_tokens_total` is labeled `cache_source="total"`, SGLang's own fallback label when it has no
+per-tier breakdown to report, which the simulator's single-tier block cache never will.
+
+### Fake metrics
+
+[Fake metrics](configuration.md#fake-metrics-1) replace every load metric of this surface: the request
+gauges, the token-usage gauges, the prefix-cache gauge and counter, the three token and request counters,
+and all eight histograms. The keys are this engine's own, since the fakeable set mirrors its own metrics,
+and the six metrics SGLang labels by `is_streaming` take both series, so a scrape can break down by the
+label the way a real one does.
+
+The gauges describing the configuration are reported from the configuration either way:
+`sglang:context_len`, `sglang:page_size`, `sglang:num_pages` and `sglang:max_total_num_tokens`. Fake
+metrics do not replace them, since they report the geometry the simulator was given rather than anything a
+request changes.
+
+A metric the configuration names nothing for reports nothing: real and fake metrics are never served
+together, so a scrape carries what the configuration sets and the gauges above, and no other series at
+all. For a histogram split by `is_streaming`, that holds per series.
+
+A faked histogram's samples are observed at their bucket's upper boundary, so its `_sum` follows from
+which buckets are filled rather than being configurable on its own. No total is derived from a histogram
+the way the vLLM engine derives its token counters: SGLang splits `sglang:prompt_tokens_total` by
+`is_streaming` but reports `sglang:prompt_tokens_histogram` without the label, so neither carries a
+per-series sum for the other, and the totals are set on their own.

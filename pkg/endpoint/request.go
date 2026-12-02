@@ -48,7 +48,7 @@ type requestBuilder interface {
 
 // RenderableRequest is implemented by the request types reachable from the
 // /v1/{chat/,}completions/render, /v1/responses/render, /v1/messages/render,
-// and /v1/messages/count_tokens endpoints (ChatCompletionsRequest,
+// and /v1/messages/count_tokens endpoints (ChatCompletionsRenderRequest,
 // TextCompletionsParsedRequest, ResponsesRenderRequest, and MessagesRequest).
 // It lets the HTTP layer parse + render
 // without going through the worker pipeline.
@@ -62,6 +62,12 @@ type RenderableRequest interface {
 	// mm_features produced by the tokenizer. mmPayload is passed to
 	// Tokenizer.RenderMessages.
 	Render(t tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error)
+}
+
+// RenderedValidator is a RenderableRequest with checks that need the rendered
+// tokens.
+type RenderedValidator interface {
+	ValidateRendered(tokens [][]uint32, maxModelLen int) *api.Error
 }
 
 type Request interface {
@@ -79,6 +85,19 @@ type RequestContext interface {
 	createToolCalls() ([]api.ToolCall, int, string, error)
 	createStructuredOutput() (*api.Tokenized, string, error)
 	HandleRequest() (ResponseContext, *api.Error)
+	// Started reports whether HandleRequest got past the checks that reject a
+	// request before it runs, and so recorded it as started.
+	Started() bool
+	// MarkQueued records that the request went through the waiting queue.
+	MarkQueued()
+	// Queued reports whether the request went through the waiting queue, and
+	// so holds a LoRA waiting reference to release when it runs or is dropped.
+	Queued() bool
+	// SetQueueTime records the seconds the request spent in the waiting queue.
+	SetQueueTime(seconds float64)
+	// QueueTime returns the seconds the request spent in the waiting queue, 0
+	// for a request a free worker took right away.
+	QueueTime() float64
 	ResponseChannel() common.Channel[*ResponseInfo]
 	tokenizedPromptForEcho() (*api.Tokenized, error)
 	encode() ([]uint32, []string, *api.RenderMMFeatures, error)
@@ -94,6 +113,9 @@ type baseRequestContext struct {
 	respChannel     common.Channel[*ResponseInfo]
 	idx             int
 	doneFn          func()
+	started         bool
+	queued          bool
+	queueTime       float64
 }
 
 func newBaseRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo], choiceIdx int, doneFn func()) baseRequestContext {
@@ -125,10 +147,37 @@ func (b *baseRequestContext) StartProcessingTime() time.Time {
 	return b.startProcessing
 }
 
-// renderBadRequest returns the render service's error for a request it rejected
+func (b *baseRequestContext) Started() bool {
+	return b.started
+}
+
+func (b *baseRequestContext) MarkQueued() {
+	b.queued = true
+}
+
+func (b *baseRequestContext) Queued() bool {
+	return b.queued
+}
+
+func (b *baseRequestContext) SetQueueTime(seconds float64) {
+	b.queueTime = seconds
+}
+
+func (b *baseRequestContext) QueueTime() float64 {
+	return b.queueTime
+}
+
+// start records the request as started, once it passed the checks that reject
+// it before it runs.
+func (b *baseRequestContext) start() {
+	b.runtime.RequestStarted(b.Request(), b.queued)
+	b.started = true
+}
+
+// RenderBadRequest returns the render service's error for a request it rejected
 // with 400, since vLLM gives the client that same answer. Any other render failure
 // points at the render setup, so the caller reports it as a server error.
-func renderBadRequest(err error) *api.Error {
+func RenderBadRequest(err error) *api.Error {
 	var statusErr *tokenizer.RenderStatusError
 	if !errors.As(err, &statusErr) || statusErr.StatusCode != fasthttp.StatusBadRequest {
 		return nil
@@ -148,7 +197,7 @@ func (b *baseRequestContext) tokenize() *api.Error {
 		// the prompt is still not tokenized - tokenize now
 		tokens, textTokens, mmFeatures, err := b.encode()
 		if err != nil {
-			if badRequest := renderBadRequest(err); badRequest != nil {
+			if badRequest := RenderBadRequest(err); badRequest != nil {
 				return badRequest
 			}
 			b.logger.Error(err, "failed to tokenize")
@@ -184,16 +233,20 @@ func (b *baseRequestContext) tokenize() *api.Error {
 // which can only be checked once the prompt is tokenized
 func (b *baseRequestContext) validateTokenizedRequest() (string, int) {
 	req := b.Request()
-	promptTokens := getNumberOfPromptTokens(req)
-	maxModelLen := b.runtime.Config().MaxModelLen
+	return validatePromptLength(req, getNumberOfPromptTokens(req), b.runtime.Config().MaxModelLen)
+}
 
+func validatePromptLength(req api.Request, promptTokens int, maxModelLen int) (string, int) {
 	if !common.ValidateContextWindow(promptTokens, maxModelLen) {
 		message := fmt.Sprintf("This model's maximum context length is %d tokens. However, you requested %d tokens in the messages. Please reduce the length of the messages",
 			maxModelLen, promptTokens)
 		return message, fasthttp.StatusBadRequest
 	}
 
-	effectiveMaxTokens, _ := api.ResponseMaxLen(req, maxModelLen)
+	effectiveMaxTokens := maxModelLen - promptTokens
+	if maxTokens := req.GetMaxCompletionTokens(); maxTokens != nil && int(*maxTokens) < effectiveMaxTokens {
+		effectiveMaxTokens = int(*maxTokens)
+	}
 	if minTokens := req.GetMinTokens(); minTokens != nil && *minTokens > int64(effectiveMaxTokens) {
 		message := fmt.Sprintf("min_tokens must be less than or equal to max_tokens=%d, got %d.",
 			effectiveMaxTokens, *minTokens)
@@ -207,8 +260,6 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 	req := reqCtx.Request()
 	dispModel := req.GetDisplayedModel()
 
-	reqCtx.runtime.RequestStarted(req)
-
 	if err := reqCtx.tokenize(); err != nil {
 		return nil, err
 	}
@@ -217,6 +268,8 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		oaiServerError := api.NewError(errMsg, errCode, nil)
 		return nil, &oaiServerError
 	}
+
+	reqCtx.start()
 
 	// A request below its cache hit threshold is not added to the KV cache, so it
 	// does not raise the hit rate of the other choices of its prompt.

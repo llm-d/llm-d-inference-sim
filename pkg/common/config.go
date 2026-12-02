@@ -119,6 +119,8 @@ type Configuration struct {
 	IP string
 	// Port defines on which port the simulator runs
 	Port int `yaml:"port" json:"port"`
+	// StreamInterval is the number of tokens sent per streamed chunk after the first token
+	StreamInterval int `yaml:"stream-interval" json:"stream-interval"`
 
 	// DisplayModelName defines the model name that will be shown in API responses
 	// If ServedModelNames are not set, it defaults to the value of Model
@@ -505,6 +507,7 @@ func NewConfig() *Configuration {
 		IP:                    os.Getenv(podIPEnv),
 		Port:                  DefaultPort,
 		MaxNumSeqs:            5,
+		StreamInterval:        1,
 		MaxWaitingQueueLength: 1000,
 		MaxModelLen:           1024,
 		Mode:                  ModeRandom,
@@ -783,6 +786,10 @@ func (c *Configuration) validate() error {
 
 	if c.MaxNumSeqs < 1 {
 		return errors.New("max num seqs cannot be less than 1")
+	}
+
+	if c.StreamInterval < 1 {
+		return errors.New("stream interval cannot be less than 1")
 	}
 
 	if c.MaxWaitingQueueLength < 0 {
@@ -1168,11 +1175,46 @@ func (c *Configuration) Update(body []byte) (*Configuration, *Configuration, boo
 	if err := json.Unmarshal(body, next); err != nil {
 		return nil, nil, false, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
+	if bodyHasFakeMetrics {
+		if next.FakeMetrics, err = replaceFakeMetricsFields(c.FakeMetrics, raw["fake-metrics"]); err != nil {
+			return nil, nil, false, err
+		}
+	}
 
 	if err := next.validate(); err != nil {
 		return nil, nil, false, err
 	}
 	return next, update, latencyChanged, nil
+}
+
+// replaceFakeMetricsFields returns a copy of current with each field partial
+// names replaced as a whole, so a labeled metric keeps only the label values
+// partial gives it. A field partial sets to null keeps its current value.
+func replaceFakeMetricsFields(current FakeMetrics, partial json.RawMessage) (FakeMetrics, error) {
+	data, err := json.Marshal(current)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal fake metrics: %w", err)
+	}
+	var fields, partialFields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics: %w", err)
+	}
+	if err := json.Unmarshal(partial, &partialFields); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics payload: %w", err)
+	}
+	for name, value := range partialFields {
+		if strings.TrimSpace(string(value)) != "null" {
+			fields[name] = value
+		}
+	}
+	if data, err = json.Marshal(fields); err != nil {
+		return nil, fmt.Errorf("failed to marshal fake metrics: %w", err)
+	}
+	replaced := current.New()
+	if err := json.Unmarshal(data, replaced); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics: %w", err)
+	}
+	return replaced, nil
 }
 
 // BodyRequestsFakeMetrics reports whether body is a JSON object that includes

@@ -18,15 +18,25 @@ package tests
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/http"
 	"testing"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	testcontainers "github.com/testcontainers/testcontainers-go"
 	"k8s.io/klog/v2"
 )
 
-var tokenizerMngr *tokenizer.TokenizerManager
+var (
+	tokenizerMngr *tokenizer.TokenizerManager
+	// hostImagesURL is the base URL from which the render container can fetch
+	// files under test/images.
+	hostImagesURL string
+	imagesServer  *http.Server
+)
 
 func TestSimulator(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -35,10 +45,28 @@ func TestSimulator(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	tokenizerMngr = tokenizer.NewTokenizerManager()
-	err := tokenizerMngr.Init(context.Background(), klog.Background())
+
+	// The render container fetches image URLs itself, so an image hosted
+	// outside the test run makes the tests depend on that host. Serve the test
+	// images from this process on every interface instead; the container
+	// reaches them through testcontainers' host alias (see startRenderContainer).
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	Expect(err).ShouldNot(HaveOccurred())
+	imagesServer = &http.Server{Handler: http.FileServer(http.Dir("../../test/images"))}
+	go func() {
+		_ = imagesServer.Serve(listener)
+	}()
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	Expect(ok).To(BeTrue())
+	hostImagesURL = fmt.Sprintf("http://%s:%d", testcontainers.HostInternal, tcpAddr.Port)
+
+	err = tokenizerMngr.Init(context.Background(), klog.Background())
 	Expect(err).ShouldNot(HaveOccurred())
 })
 
 var _ = AfterSuite(func() {
 	tokenizerMngr.Clean()
+	if imagesServer != nil {
+		Expect(imagesServer.Close()).To(Succeed())
+	}
 })

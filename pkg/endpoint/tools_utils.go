@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -188,7 +190,7 @@ func createToolCalls(
 				return nil, 0, err
 			}
 
-			tokens, strs, err := tokenizer.RenderText(string(argsJson))
+			tokens, strs, err := tokenizer.RenderOutputText(string(argsJson))
 			if err != nil {
 				return nil, 0, err
 			}
@@ -210,26 +212,13 @@ func createToolCalls(
 	}
 
 	// A specific function is forced.
+	// Request validation rejects a named function that tools does not contain.
 	if functionChoice := toolChoice.GetFunction(); functionChoice != nil {
-		requiredFuncName := functionChoice.Name
-		var targetTool *api.Tool
-
-		// Find the specified tool in the list of available tools.
-		for i, tool := range tools {
-			if tool.Function.Name == requiredFuncName {
-				targetTool = &tools[i]
-				break
+		for i := range tools {
+			if tools[i].Function.Name == functionChoice.Name {
+				return generateCalls(tools[i:i+1], 1)
 			}
 		}
-
-		if targetTool == nil {
-			return nil, 0, fmt.Errorf("tool with name '%s' requested in tool_choice but not found in the tools list", requiredFuncName)
-		}
-
-		specificTools := []api.Tool{*targetTool}
-
-		// Generate arguments for the specific tool.
-		return generateCalls(specificTools, len(specificTools))
 	}
 
 	// Default behavior for "auto" or "required".
@@ -266,7 +255,9 @@ func generateToolArguments(tool api.Tool, config *common.ToolCallConfig, random 
 
 	required := getRequiredAsMap(tool.Function.Parameters)
 
-	for param, property := range properties {
+	// Sorted so that a seeded run draws the same random value for each parameter.
+	for _, param := range slices.Sorted(maps.Keys(properties)) {
+		property := properties[param]
 		_, paramIsRequired := required[param]
 		if !paramIsRequired && !random.RandomBool(config.ToolCallNotRequiredParamProbability) {
 			continue
@@ -347,11 +338,24 @@ func createArgument(property any, config *common.ToolCallConfig, random *common.
 		}
 		minItems := config.MinToolCallArrayParamLength
 		maxItems := config.MaxToolCallArrayParamLength
-		if value, ok := propertyMap["minItems"]; ok {
-			minItems = int(value.(float64))
+		minValue, hasMin := propertyMap["minItems"]
+		if hasMin {
+			minItems = int(minValue.(float64))
 		}
-		if value, ok := propertyMap["maxItems"]; ok {
-			maxItems = int(value.(float64))
+		maxValue, hasMax := propertyMap["maxItems"]
+		if hasMax {
+			maxItems = int(maxValue.(float64))
+		}
+		if minItems < 0 || maxItems < 0 {
+			return nil, fmt.Errorf("minItems (%d) and maxItems (%d) must not be negative", minItems, maxItems)
+		}
+		// A bound the schema leaves out comes from the configuration and must
+		// not contradict the one the schema sets.
+		if hasMin && !hasMax && maxItems < minItems {
+			maxItems = minItems
+		}
+		if hasMax && !hasMin && minItems > maxItems {
+			minItems = maxItems
 		}
 		if minItems > maxItems {
 			return nil, fmt.Errorf("minItems (%d) is greater than maxItems(%d)", minItems, maxItems)
@@ -374,7 +378,9 @@ func createArgument(property any, config *common.ToolCallConfig, random *common.
 			return map[string]any{}, nil
 		}
 		object := make(map[string]interface{})
-		for fieldName, fieldProperties := range objectProperties {
+		// Sorted so that a seeded run draws the same random value for each field.
+		for _, fieldName := range slices.Sorted(maps.Keys(objectProperties)) {
+			fieldProperties := objectProperties[fieldName]
 			_, fieldIsRequired := required[fieldName]
 			if !fieldIsRequired && !random.RandomBool(config.ObjectToolCallNotRequiredParamProbability) {
 				continue

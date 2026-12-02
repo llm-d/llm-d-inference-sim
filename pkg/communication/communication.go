@@ -98,12 +98,28 @@ type Transport interface {
 	DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice
 	// DecorateChatChunkChoice is DecorateChatChoice's streaming-chunk counterpart.
 	DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice
+	// ChatToolCallsFinishReason returns the finish reason of a chat-completion
+	// choice that ends in tool calls; named reports whether tool_choice named
+	// the function to call.
+	ChatToolCallsFinishReason(named bool) string
+	// EmptyModelNotFound reports whether a request to a route of the given
+	// family that sets "model" to the empty string gets the unknown-model 404
+	// rather than the served model. A missing or null model is the served model.
+	EmptyModelNotFound(route api.ErrorRoute) bool
 	// DecorateTextChoice adds any fields this engine puts on a text-completion
 	// choice; both the full response and streamed chunks reuse this one type.
 	DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice
 	// DecorateMessagesCountTokens adds any fields this engine puts on a
 	// /v1/messages/count_tokens response beyond input_tokens.
 	DecorateMessagesCountTokens(resp api.MessagesCountTokensResponse) api.MessagesCountTokensResponse
+	// DecorateMessagesDeltaUsage adds any fields this engine puts on the usage
+	// of a streamed message_delta event beyond output_tokens; full is the
+	// request's complete Messages usage.
+	DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, full api.MessagesUsage) api.MessagesStreamUsage
+	// DecorateTokenizeResponse adds any fields this engine puts on a /tokenize
+	// response beyond count, tokens and max_model_len; tokenStrs are the
+	// prompt's token strings.
+	DecorateTokenizeResponse(resp api.TokenizeResponse, req api.TokenizeRequest, tokenStrs []string) api.TokenizeResponse
 }
 
 // Start starts the communication layer: the HTTP server (with the active

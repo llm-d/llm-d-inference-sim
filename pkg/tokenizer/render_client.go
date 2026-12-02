@@ -42,6 +42,16 @@ func (e *RenderStatusError) Error() string {
 	return fmt.Sprintf("vLLM render returned status %d: %s", e.StatusCode, e.Body)
 }
 
+// Below vLLM's default keep-alive timeout (VLLM_HTTP_TIMEOUT_KEEP_ALIVE, 5s), so pooled connections are closed by the
+// client before the server closes them under a request.
+const renderIdleConnTimeout = 4 * time.Second
+
+func newRenderTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.IdleConnTimeout = renderIdleConnTimeout
+	return t
+}
+
 type renderClient struct {
 	ctx       context.Context
 	logger    logr.Logger
@@ -58,7 +68,7 @@ func newRenderClient(ctx context.Context, logger logr.Logger, renderURL string, 
 		ctx:       ctx,
 		logger:    logger,
 		renderURL: url,
-		client:    &http.Client{},
+		client:    &http.Client{Transport: newRenderTransport()},
 		timeout:   timeout,
 		mmTimeout: mmTimeout,
 	}
@@ -108,6 +118,55 @@ func (rc *renderClient) derender(payload []byte) (string, error) {
 	return resp.Choices[0].Text, nil
 }
 
+// tokenize posts a /tokenize payload to the render service and returns its
+// token ids and, when requested, token strings.
+func (rc *renderClient) tokenize(payload []byte) ([]uint32, []string, error) {
+	respBody, err := rc.postRaw("/tokenize", payload, rc.timeout)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var resp api.TokenizeResponse
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return nil, nil, fmt.Errorf("unmarshal tokenize response: %w", err)
+	}
+	return resp.Tokens, resp.TokenStrs, nil
+}
+
+// version reads the render service's vLLM version from its /version endpoint.
+func (rc *renderClient) version() (string, error) {
+	reqCtx, cancel := context.WithTimeout(rc.ctx, rc.timeout)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rc.renderURL+"/version", nil)
+	if err != nil {
+		return "", fmt.Errorf("build request: %w", err)
+	}
+	httpResp, err := rc.client.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("get /version: %w", err)
+	}
+	defer httpResp.Body.Close() //nolint:errcheck
+
+	respBody, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read response: %w", err)
+	}
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		return "", &RenderStatusError{StatusCode: httpResp.StatusCode, Body: respBody}
+	}
+	var resp struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return "", fmt.Errorf("%w: %w", errVersionBody, err)
+	}
+	return resp.Version, nil
+}
+
+// errVersionBody is a /version answer whose body is not a version object.
+var errVersionBody = errors.New("unmarshal version response")
+
 // parseRenderResponse handles both array (completions) and object (chat/responses) response shapes.
 func (rc *renderClient) parseRenderResponse(body []byte) ([]uint32, *api.RenderMMFeatures, error) {
 	body = bytes.TrimSpace(body)
@@ -142,6 +201,9 @@ func (rc *renderClient) postRaw(path string, payload []byte, timeout time.Durati
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	// Render has no side effects. Marking the POST idempotent lets the transport resend it on a new connection when
+	// the server closed a reused one; a nil value sends no header.
+	httpReq.Header["Idempotency-Key"] = nil
 
 	httpResp, err := rc.client.Do(httpReq)
 	if err != nil {

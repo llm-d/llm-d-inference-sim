@@ -40,6 +40,21 @@ func ValidateN(req api.Request, maxN int) *api.Error {
 }
 
 func validateRequest(req api.Request) *api.Error {
+	if err := validateSamplingParams(req); err != nil {
+		return err
+	}
+
+	if req.IsDoRemoteDecode() && req.IsStream() {
+		err := api.NewError("Prefill does not support streaming", fasthttp.StatusBadRequest, nil)
+		return &err
+	}
+
+	return nil
+}
+
+// validateSamplingParams holds the checks vLLM makes when it builds the sampling
+// params, which its chat completions render route does as well.
+func validateSamplingParams(req api.Request) *api.Error {
 	if n := req.GetRawN(); n != nil && *n <= 0 {
 		err := api.NewError("n must be at least 1", fasthttp.StatusBadRequest, nil)
 		return &err
@@ -53,11 +68,6 @@ func validateRequest(req api.Request) *api.Error {
 	if minTokens := req.GetMinTokens(); minTokens != nil && *minTokens < 0 {
 		err := api.NewError(fmt.Sprintf("min_tokens must be greater than or equal to 0, got %d.", *minTokens),
 			fasthttp.StatusBadRequest, nil)
-		return &err
-	}
-
-	if req.IsDoRemoteDecode() && req.IsStream() {
-		err := api.NewError("Prefill does not support streaming", fasthttp.StatusBadRequest, nil)
 		return &err
 	}
 
