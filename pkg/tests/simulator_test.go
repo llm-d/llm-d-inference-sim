@@ -64,7 +64,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 							{
 								OfImageURL: &openai.ChatCompletionContentPartImageParam{
 									ImageURL: openai.ChatCompletionContentPartImageImageURLParam{
-										URL: "https://github.com/llm-d/llm-d-inference-sim/blob/main/test/images/llmd.png?raw=true",
+										URL: hostImagesURL + "/llmd.png",
 									},
 								},
 							},
