@@ -19,6 +19,7 @@ package vllm
 import (
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/spf13/pflag"
 
@@ -45,17 +46,20 @@ var loraLegacyFlatKeys = []string{"max-loras", "max-cpu-loras", "lora-modules"}
 // the two are convertible (struct tags are ignored for conversion, so this
 // is only a tag change, not a copy).
 type kvCacheYAML struct {
-	EnableKVCache           bool   `yaml:"enable-kvcache"`
-	KVCacheSize             int    `yaml:"kv-cache-size"`
-	KVCacheDType            string `yaml:"kv-cache-dtype"`
-	TokenBlockSize          int    `yaml:"block-size"`
-	HashSeed                string `yaml:"hash-seed"`
-	ZMQEndpoint             string `yaml:"zmq-endpoint"`
-	ZMQTopic                string `yaml:"zmq-topic"`
-	KVEventsReplayEndpoint  string `yaml:"kv-events-replay-endpoint"`
-	KVEventsReplayQueueSize int    `yaml:"kv-events-replay-queue-size"`
-	EventBatchSize          int    `yaml:"event-batch-size"`
-	UseVllmMapEventFormat   bool   `yaml:"use-vllm-map-event-format"`
+	EnableKVCache           bool          `yaml:"enable-kvcache"`
+	KVCacheSize             int           `yaml:"kv-cache-size"`
+	KVCacheDType            string        `yaml:"kv-cache-dtype"`
+	TokenBlockSize          int           `yaml:"block-size"`
+	HashSeed                string        `yaml:"hash-seed"`
+	ZMQEndpoint             string        `yaml:"zmq-endpoint"`
+	ZMQTopic                string        `yaml:"zmq-topic"`
+	KVEventsReplayEndpoint  string        `yaml:"kv-events-replay-endpoint"`
+	KVEventsReplayQueueSize int           `yaml:"kv-events-replay-queue-size"`
+	EventBatchSize          int           `yaml:"event-batch-size"`
+	UseVllmMapEventFormat   bool          `yaml:"use-vllm-map-event-format"`
+	KVEventFlushInterval    time.Duration `yaml:"kv-event-flush-interval"`
+	KVEventDelay            time.Duration `yaml:"kv-event-delay"`
+	KVEventDropRate         float64       `yaml:"kv-event-drop-rate"`
 }
 
 // kvCacheLegacyFlatKeys are the top-level YAML keys accepted in place of a
@@ -64,6 +68,7 @@ var kvCacheLegacyFlatKeys = []string{
 	"enable-kvcache", "kv-cache-size", "kv-cache-dtype", "block-size", "hash-seed",
 	"zmq-endpoint", "zmq-topic", "kv-events-replay-endpoint", "kv-events-replay-queue-size",
 	"event-batch-size", "use-vllm-map-event-format",
+	"kv-event-flush-interval", "kv-event-delay", "kv-event-drop-rate",
 }
 
 // BindFlags registers the vLLM-specific CLI flags on f and builds the config
@@ -151,6 +156,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.IntVar(&cfg.KVCache.EventBatchSize, "event-batch-size", cfg.KVCache.EventBatchSize, "Maximum number of kv-cache events to be sent together")
 	common.AddToggle(f, &cfg.KVCache.UseVllmMapEventFormat,
 		"use-vllm-map-event-format", "Encode KV cache events as msgpack maps with named fields (vLLM PR #42892 format) instead of positional arrays", "Encode KV cache events as positional arrays")
+	f.DurationVar(&cfg.KVCache.KVEventFlushInterval, "kv-event-flush-interval", cfg.KVCache.KVEventFlushInterval, "Maximum time to buffer KV-cache events before flushing a partial batch (0 flushes immediately per event)")
+	f.DurationVar(&cfg.KVCache.KVEventDelay, "kv-event-delay", cfg.KVCache.KVEventDelay, "Fixed delay added before publishing each KV-cache event batch over ZMQ")
+	f.Float64Var(&cfg.KVCache.KVEventDropRate, "kv-event-drop-rate", cfg.KVCache.KVEventDropRate, "Probability [0, 1] of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by --seed)")
 
 	common.AddToggle(f, &cfg.EnableSleepMode, "enable-sleep-mode", "Enable sleep mode", "Disable sleep mode")
 

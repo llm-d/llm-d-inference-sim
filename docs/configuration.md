@@ -218,6 +218,9 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 - `zmq-endpoint`: ZMQ address to publish events
 - `zmq-topic`: ZMQ topic to publish KV-cache events under. Empty (the default) uses the llm-d convention `kv@<pod-ip>:<serving-port>@<model>`. When set, the value replaces that topic verbatim, matching vLLM's static `KVEventsConfig.topic`, for subscribers that expect a fixed name. Note that a static topic is shared by every rank in a data-parallel deployment, unlike the default.
 - `event-batch-size`: the maximum number of kv-cache events to be sent together, defaults to 16
+- `kv-event-flush-interval`: maximum time to buffer KV-cache events before flushing a partial batch (`0` flushes immediately per event), defaults to `1s`
+- `kv-event-delay`: fixed delay added before publishing each KV-cache event batch over ZMQ, defaults to `0s`
+- `kv-event-drop-rate`: probability `[0, 1]` of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by `--seed`), defaults to `0`
 - `use-vllm-map-event-format`: when `true`, encodes KV cache events as msgpack maps with named fields, matching the format introduced in vLLM PR #42892. When `false` (the default), events are encoded as positional msgpack arrays (legacy format). Use `true` when the event consumer is the llm-d `VLLMAdapter` parsing the new named-field schema.
 - `kv-events-replay-endpoint`: ZMQ ROUTER address to bind for receiving KV events replay requests. Empty (default) disables the replay listener. Example: `tcp://*:5558`. A client that stops draining its socket without closing the connection stalls replay for every other connected client too, not just its own — see [KV events replay](kv-cache.md#kv-events-replay).
 - `kv-events-replay-queue-size`: the max number of event batches held in the replay queue; oldest dropped when full. Defaults to 1024.

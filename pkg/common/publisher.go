@@ -129,28 +129,46 @@ func NewPublisher(ctx context.Context, endpoint string) (*Publisher, error) {
 	}, nil
 }
 
-// PublishEvent marshals batch, assigns the next sequence number, and sends
-// [topic, seq, payload] over ZMQ. Returns the assigned sequence number and
-// the marshaled payload so callers can store it without re-encoding.
-func (p *Publisher) PublishEvent(ctx context.Context, topic string, batch interface{}) (uint64, []byte, error) {
-	logger := klog.FromContext(ctx).V(0)
-
+// PrepareEvent marshals batch and assigns the next monotonically increasing
+// sequence number without sending over ZMQ. Callers can pass the result to
+// SendEvent, or drop the live send while keeping the sequence advance.
+func (p *Publisher) PrepareEvent(batch interface{}) (uint64, []byte, error) {
 	payload, err := msgpack.Marshal(batch)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to marshal event batch: %w", err)
 	}
 
-	// sequence number for ordering
 	seq := atomic.AddUint64(&p.seqNum, 1)
+	return seq, payload, nil
+}
 
-	// send topic, sequence, payload
+// SendEvent sends a prepared [topic, seq, payload] message over ZMQ.
+func (p *Publisher) SendEvent(ctx context.Context, topic string, seq uint64, payload []byte) error {
+	logger := klog.FromContext(ctx).V(0)
+
 	msg := zmq4.NewMsgFrom([]byte(topic), EncodeSeq(seq), payload)
 
-	if err = p.socket.Send(msg); err != nil {
-		return 0, nil, fmt.Errorf("failed to send message to topic %s: %w", topic, err)
+	if err := p.socket.Send(msg); err != nil {
+		return fmt.Errorf("failed to send message to topic %s: %w", topic, err)
 	}
 
 	logger.V(logging.TRACE).Info("Published event batch", "topic", topic, "seq", seq)
+	return nil
+}
+
+// PublishEvent marshals batch, assigns the next sequence number, and sends
+// [topic, seq, payload] over ZMQ. Returns the assigned sequence number and
+// the marshaled payload so callers can store it without re-encoding.
+func (p *Publisher) PublishEvent(ctx context.Context, topic string, batch interface{}) (uint64, []byte, error) {
+	seq, payload, err := p.PrepareEvent(batch)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if err = p.SendEvent(ctx, topic, seq, payload); err != nil {
+		return 0, nil, err
+	}
+
 	return seq, payload, nil
 }
 
