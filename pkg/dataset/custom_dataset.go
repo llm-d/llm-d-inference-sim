@@ -31,13 +31,10 @@ import (
 type CustomDataset struct {
 	DefaultDataset
 	sqliteHelper *sqliteHelper
-	// ValidateContent makes Init parse the gen_tokens of every record, so a malformed
-	// record fails startup instead of the requests that read it
-	ValidateContent bool
 }
 
 func (d *CustomDataset) Init(ctx context.Context, logger logr.Logger, random *common.Random,
-	path string, tableName string, useInMemory bool, maxModelLen int, tokenizer tokenizer.Tokenizer) error {
+	path string, tableName string, useInMemory bool, validateContent bool, maxModelLen int, tokenizer tokenizer.Tokenizer) error {
 	if err := d.DefaultDataset.Init(ctx, logger, random, maxModelLen, tokenizer); err != nil {
 		return err
 	}
@@ -45,8 +42,9 @@ func (d *CustomDataset) Init(ctx context.Context, logger logr.Logger, random *co
 		return errors.New("no dataset path provided")
 	}
 
-	d.sqliteHelper = newSqliteHelper(tableName, logger)
-	d.sqliteHelper.validateContent = d.ValidateContent
+	// with validateContent, the gen_tokens of every record is parsed at startup, so a
+	// malformed record fails startup instead of the requests that read it
+	d.sqliteHelper = newSqliteHelper(tableName, validateContent, logger)
 	d.logger.V(logging.INFO).Info("Using dataset from", "path", path)
 	return d.sqliteHelper.connectToDB(path, useInMemory)
 }

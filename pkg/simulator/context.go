@@ -316,9 +316,9 @@ func (s *SimContext) initDataset(ctx context.Context) error {
 	}
 
 	// use dataset containing responses
-	custDataset := &dataset.CustomDataset{ValidateContent: s.Config().Dataset.DatasetValidateContent}
+	custDataset := &dataset.CustomDataset{}
 	err := custDataset.Init(ctx, s.logger, s.Random, s.Config().Dataset.DatasetPath, s.Config().Dataset.DatasetTableName,
-		s.Config().Dataset.DatasetInMemory, s.Config().MaxModelLen, s.Tokenizer)
+		s.Config().Dataset.DatasetInMemory, s.Config().Dataset.DatasetValidateContent, s.Config().MaxModelLen, s.Tokenizer)
 
 	if err == nil {
 		s.dataset = custDataset

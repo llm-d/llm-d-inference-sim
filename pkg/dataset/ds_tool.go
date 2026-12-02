@@ -68,7 +68,7 @@ func NewDatasetTool(ctx context.Context, config *DSToolConfiguration, logger log
 	return &DatasetTool{
 		config:    config,
 		tokenizer: t,
-		sqlHelper: newSqliteHelper(config.tableName, logger),
+		sqlHelper: newSqliteHelper(config.tableName, false, logger),
 		logger:    logger,
 	}, nil
 }

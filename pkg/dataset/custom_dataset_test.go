@@ -138,7 +138,7 @@ var _ = Describe("CustomDataset", Ordered, func() {
 	})
 
 	BeforeEach(func() {
-		sqliteHelper = newSqliteHelper("llmd", klog.Background())
+		sqliteHelper = newSqliteHelper("llmd", false, klog.Background())
 		dsDownloader = newDsDownloader(klog.Background())
 	})
 
@@ -180,7 +180,7 @@ var _ = Describe("CustomDataset", Ordered, func() {
 
 	It("should successfully init dataset", func() {
 		dataset := &CustomDataset{}
-		err := dataset.Init(context.Background(), klog.Background(), random, validDBPath, tableName, false, 1024, tokenizerMngr.RealTokenizer())
+		err := dataset.Init(context.Background(), klog.Background(), random, validDBPath, tableName, false, false, 1024, tokenizerMngr.RealTokenizer())
 		Expect(err).NotTo(HaveOccurred())
 
 		row := dataset.sqliteHelper.db.QueryRow(fmt.Sprintf("SELECT n_gen_tokens FROM llmd WHERE prompt_hash=X'%s';", validDB[0].hexa))
@@ -264,7 +264,7 @@ var _ = Describe("CustomDataset", Ordered, func() {
 		exactMaxToken := int64(4)
 
 		BeforeAll(func() {
-			err := dataset.Init(context.Background(), klog.Background(), random, validDBPath, tableName, false, 1024, tokenizerMngr.RealTokenizer())
+			err := dataset.Init(context.Background(), klog.Background(), random, validDBPath, tableName, false, false, 1024, tokenizerMngr.RealTokenizer())
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -405,12 +405,12 @@ var _ = Describe("custom dataset for multiple simulators", Ordered, func() {
 
 		random1 := common.NewRandom(time.Now().UnixNano(), 8081)
 		dataset1 := &CustomDataset{}
-		err := dataset1.Init(context.Background(), klog.Background(), random1, validDBPath, tableName, false, 1024, tokenizerMngr.TestTokenizer())
+		err := dataset1.Init(context.Background(), klog.Background(), random1, validDBPath, tableName, false, false, 1024, tokenizerMngr.TestTokenizer())
 		Expect(err).NotTo(HaveOccurred())
 
 		random2 := common.NewRandom(time.Now().UnixNano(), 8082)
 		dataset2 := &CustomDataset{}
-		err = dataset2.Init(context.Background(), klog.Background(), random2, validDBPath, tableName, false, 1024, tokenizerMngr.TestTokenizer())
+		err = dataset2.Init(context.Background(), klog.Background(), random2, validDBPath, tableName, false, false, 1024, tokenizerMngr.TestTokenizer())
 		Expect(err).NotTo(HaveOccurred())
 	})
 })
@@ -419,7 +419,7 @@ var _ = Describe("in-memory database", func() {
 	var helper *sqliteHelper
 
 	BeforeEach(func() {
-		helper = newSqliteHelper("llmd", klog.Background())
+		helper = newSqliteHelper("llmd", false, klog.Background())
 		Expect(helper.connectToDB(validDBPath, true)).To(Succeed())
 	})
 
@@ -479,7 +479,7 @@ var _ = Describe("prompt hash index", func() {
 	var helper *sqliteHelper
 
 	BeforeEach(func() {
-		helper = newSqliteHelper("llmd", klog.Background())
+		helper = newSqliteHelper("llmd", false, klog.Background())
 	})
 
 	AfterEach(func() {
@@ -550,7 +550,7 @@ var _ = Describe("gen_tokens format", func() {
 	var helper *sqliteHelper
 
 	BeforeEach(func() {
-		helper = newSqliteHelper("llmd", klog.Background())
+		helper = newSqliteHelper("llmd", false, klog.Background())
 	})
 
 	AfterEach(func() {
@@ -583,11 +583,24 @@ var _ = Describe("gen_tokens format", func() {
 				helper.closeDB()
 			}
 		},
-		Entry("an array of strings", `["Hello", " world"]`, "must be an object with Tokens and Strings arrays"),
+		Entry("an array of strings", `["Hello", " world"]`, "must be an object with exactly the keys Tokens and Strings"),
 		Entry("strings and numbers keys", `{"strings": ["Hello", " world"], "numbers": [9707, 1879]}`,
-			"got 0 tokens and 2 strings"),
-		Entry("tokens without strings", `{"Tokens": [9707, 1879]}`, "got 2 tokens and 0 strings"),
+			`unknown field "numbers"`),
+		Entry("empty strings and numbers keys", `{"numbers": [], "strings": []}`, `unknown field "numbers"`),
+		Entry("other keys", `{"aaa": [], "bbb": 12}`, `unknown field "aaa"`),
+		Entry("an empty object", `{}`, "Tokens or Strings is missing or null"),
+		Entry("tokens without strings", `{"Tokens": [9707, 1879]}`, "Tokens or Strings is missing or null"),
+		Entry("null strings", `{"Tokens": [], "Strings": null}`, "Tokens or Strings is missing or null"),
+		Entry("data after the object", `{"Tokens": [], "Strings": []} {}`, "data after the object"),
+		Entry("arrays of different lengths", `{"Tokens": [9707], "Strings": ["Hello", " world"]}`,
+			"got 1 tokens and 2 strings"),
 	)
+
+	It("should accept empty Tokens and Strings arrays", func() {
+		path := createDB(`{"Tokens": [], "Strings": []}`)
+		helper.validateContent = true
+		Expect(helper.connectToDB(path, false)).To(Succeed())
+	})
 
 	It("should accept the format the dataset tool writes", func() {
 		genTokens, err := json.Marshal(api.Tokenized{Tokens: []uint32{9707, 1879}, Strings: []string{"Hello", " world"}})
@@ -647,17 +660,21 @@ var _ = Describe("gen_tokens format", func() {
 		}
 	})
 
-	It("should report a record with arrays of different lengths when it is read", func() {
-		path := createDB(`{"Tokens": [9707, 1879], "Strings": ["Hello", " world"]}`,
-			`{"Tokens": [9707], "Strings": ["Hello", " world"]}`)
-		for _, useInMemory := range []bool{false, true} {
-			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
-			// "02" is the hex form of the second record's prompt hash, []byte{2}
-			_, err := helper.getResponsesForPrompt("02")
-			Expect(err).To(MatchError(ContainSubstring("got 1 tokens and 2 strings")))
-			helper.closeDB()
-		}
-	})
+	DescribeTable("should report a malformed record when it is read with content validation off",
+		func(genTokens string, message string) {
+			path := createDB(validRecord, genTokens)
+			for _, useInMemory := range []bool{false, true} {
+				Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
+				// "02" is the hex form of the second record's prompt hash, []byte{2}
+				_, err := helper.getResponsesForPrompt("02")
+				Expect(err).To(MatchError(ContainSubstring(message)))
+				helper.closeDB()
+			}
+		},
+		Entry("arrays of different lengths", `{"Tokens": [9707], "Strings": ["Hello", " world"]}`, "got 1 tokens and 2 strings"),
+		Entry("empty strings and numbers keys", `{"numbers": [], "strings": []}`, `unknown field "numbers"`),
+		Entry("other keys", `{"aaa": [], "bbb": 12}`, `unknown field "aaa"`),
+	)
 })
 
 var _ = Describe("download custom dataset from HF", Ordered, func() {
