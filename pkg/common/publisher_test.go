@@ -340,4 +340,47 @@ var _ = Describe("Publisher", func() {
 		Expect(receivedEvents).To(BeNumerically("<=", 4))
 
 	})
+
+	It("should advance sequence numbers via PrepareEvent even when SendEvent is skipped", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sub, endpoint := CreateSub(ctx, topic)
+		// nolint
+		defer sub.Close()
+
+		pub, err := NewPublisher(ctx, endpoint)
+		Expect(err).NotTo(HaveOccurred())
+		// nolint
+		defer pub.Close()
+
+		go func() {
+			time.Sleep(time.Second)
+
+			// Prepare seq 0 and send it.
+			seq0, payload0, err := pub.PrepareEvent("msg-0")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(seq0).To(Equal(uint64(0)))
+			Expect(pub.SendEvent(ctx, topic, seq0, payload0)).To(Succeed())
+
+			// Prepare seq 1 and drop it (skip SendEvent).
+			seq1, _, err := pub.PrepareEvent("msg-1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(seq1).To(Equal(uint64(1)))
+
+			// Prepare seq 2 and send it.
+			seq2, payload2, err := pub.PrepareEvent("msg-2")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(seq2).To(Equal(uint64(2)))
+			Expect(pub.SendEvent(ctx, topic, seq2, payload2)).To(Succeed())
+		}()
+
+		msg0, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(binary.BigEndian.Uint64(msg0.Frames[1])).To(Equal(uint64(0)))
+
+		msg2, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(binary.BigEndian.Uint64(msg2.Frames[1])).To(Equal(uint64(2)))
+	})
 })

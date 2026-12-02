@@ -1178,6 +1178,52 @@ kvcache:
 		Expect(config.KVCache.ZMQTopic).To(Equal("from-flag"))
 	})
 
+	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(time.Second))
+		Expect(config.KVCache.KVEventDelay).To(Equal(time.Duration(0)))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.0))
+	})
+
+	It("populates kv-event flush interval, delay, and drop rate from YAML and lets flags override them", func() {
+		yamlCfg := writeConfig(`
+model: test-model
+kvcache:
+  enable-kvcache: true
+  kv-event-flush-interval: 250ms
+  kv-event-delay: 50ms
+  kv-event-drop-rate: 0.25
+`)
+		config, err := createSimConfig([]string{"cmd", "--config", yamlCfg})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(250 * time.Millisecond))
+		Expect(config.KVCache.KVEventDelay).To(Equal(50 * time.Millisecond))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.25))
+
+		config, err = createSimConfig([]string{"cmd", "--config", yamlCfg,
+			"--kv-event-flush-interval", "0s",
+			"--kv-event-delay", "100ms",
+			"--kv-event-drop-rate", "0.5",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(time.Duration(0)))
+		Expect(config.KVCache.KVEventDelay).To(Equal(100 * time.Millisecond))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.5))
+	})
+
+	DescribeTable("rejects invalid kv-event flush interval, delay, and drop rate",
+		func(extraArgs ...string) {
+			args := append([]string{"cmd", "--model", "test-model", "--enable-kvcache"}, extraArgs...)
+			_, err := createSimConfig(args)
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("negative flush interval", "--kv-event-flush-interval", "-1ms"),
+		Entry("negative delay", "--kv-event-delay", "-1ms"),
+		Entry("negative drop rate", "--kv-event-drop-rate", "-0.1"),
+		Entry("drop rate above 1", "--kv-event-drop-rate", "1.1"),
+	)
+
 	It("errors when kv-cache settings mix the flat and nested layouts", func() {
 		_, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
 model: test-model

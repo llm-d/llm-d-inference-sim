@@ -18,6 +18,7 @@ package kvcache
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"sync"
 	"testing"
@@ -1261,6 +1262,260 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].Hashes).To(Equal([]uint64{3}))
 		Expect(storedEvents[1].ParentHash).To(HaveValue(Equal(uint64(2))))
 		Expect(storedEvents[1].CacheSalt).To(BeNil())
+	})
+
+	It("events / flushes immediately per event when kv-event-flush-interval is 0", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: 0,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically("<", 500*time.Millisecond))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / flushes partial batch after custom kv-event-flush-interval", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		flushInterval := 80 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: flushInterval,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		// Must flush much faster than the default 1s interval.
+		Expect(time.Since(start)).To(BeNumerically("<", 500*time.Millisecond))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / delays publishing by kv-event-delay", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		publishDelay := 150 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       1,
+				KVEventFlushInterval: 0,
+				KVEventDelay:         publishDelay,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically(">=", publishDelay))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / drops live frames deterministically by seed while advancing sequence numbers and populating replay", func() {
+		collectSeqs := func(seed int64, dropRate float64, totalEvents int) ([]uint64, int) {
+			ctx, cancel := context.WithCancel(context.Background())
+
+			config := &common.Configuration{
+				IP:    localhost,
+				Port:  1234,
+				Model: "model",
+				Seed:  seed,
+				KVCache: common.KVCacheConfig{
+					KVCacheSize:             64,
+					EventBatchSize:          1,
+					KVEventFlushInterval:    0,
+					KVEventDropRate:         dropRate,
+					KVEventsReplayEndpoint:  "tcp://127.0.0.1:0",
+					KVEventsReplayQueueSize: 64,
+				},
+			}
+
+			topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+			sub, endpoint := common.CreateSub(ctx, topic)
+			config.KVCache.ZMQEndpoint = endpoint
+			//nolint
+			defer sub.Close()
+
+			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+			Expect(err).NotTo(HaveOccurred())
+
+			wg := sync.WaitGroup{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				blockCache.start(ctx)
+			}()
+			defer func() {
+				cancel()
+				wg.Wait()
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+
+			for i := range totalEvents {
+				req := testRequest{
+					id:          fmt.Sprintf("req-%d", i),
+					blockHashes: []uint64{uint64(i + 1)},
+					tokens:      [][]uint32{{uint32(i + 1)}},
+				}
+				_, err := blockCache.startRequest(&req, req.blockHashes, req.tokens)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			// Wait until all events have been processed by the sender into the replay queue.
+			Eventually(func() int {
+				return blockCache.eventSender.replayer.queue.len()
+			}, 2*time.Second, 10*time.Millisecond).Should(Equal(totalEvents))
+
+			// Drain any live PUB frames received within a short window.
+			received := make([]uint64, 0)
+			recvDone := make(chan struct{})
+			go func() {
+				defer close(recvDone)
+				for {
+					msg, err := sub.Recv()
+					if err != nil {
+						return
+					}
+					Expect(msg.Frames).To(HaveLen(3))
+					received = append(received, binary.BigEndian.Uint64(msg.Frames[1]))
+				}
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+			_ = sub.Close()
+			<-recvDone
+
+			return received, blockCache.eventSender.replayer.queue.len()
+		}
+
+		// dropRate = 1.0 drops all live PUB frames while storing every batch in replay.
+		seqsAllDropped, replayCount := collectSeqs(42, 1.0, 5)
+		Expect(seqsAllDropped).To(BeEmpty())
+		Expect(replayCount).To(Equal(5))
+
+		// dropRate = 0.5 with a fixed seed produces identical non-contiguous sequence numbers.
+		seqsRun1, replayCount1 := collectSeqs(42, 0.5, 20)
+		seqsRun2, replayCount2 := collectSeqs(42, 0.5, 20)
+		Expect(replayCount1).To(Equal(20))
+		Expect(replayCount2).To(Equal(20))
+		Expect(seqsRun1).To(Equal(seqsRun2))
+		Expect(seqsRun1).ToNot(BeEmpty())
+		Expect(len(seqsRun1)).To(BeNumerically("<", 20))
+
+		// Verify at least one sequence gap (seq > prev + 1 or seq[0] > 0).
+		hasGap := seqsRun1[0] > 0
+		for i := 1; i < len(seqsRun1); i++ {
+			Expect(seqsRun1[i]).To(BeNumerically(">", seqsRun1[i-1]))
+			if seqsRun1[i] > seqsRun1[i-1]+1 {
+				hasGap = true
+			}
+		}
+		Expect(hasGap).To(BeTrue())
 	})
 })
 

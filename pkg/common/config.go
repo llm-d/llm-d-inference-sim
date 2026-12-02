@@ -357,6 +357,19 @@ type KVCacheConfig struct {
 	// UseVllmMapEventFormat encodes KV cache events as msgpack maps with named fields (vLLM PR #42892 format)
 	// instead of the legacy positional array format. Default is false (legacy array format).
 	UseVllmMapEventFormat bool `json:"use-vllm-map-event-format"`
+
+	// KVEventFlushInterval is the maximum time to buffer KV-cache events before
+	// flushing a partial batch. 0 flushes immediately per event. Defaults to 1s.
+	KVEventFlushInterval time.Duration `json:"kv-event-flush-interval"`
+
+	// KVEventDelay adds a fixed delay before publishing each KV-cache event batch
+	// over ZMQ. Defaults to 0s.
+	KVEventDelay time.Duration `json:"kv-event-delay"`
+
+	// KVEventDropRate is the probability [0, 1] of skipping a live ZMQ PUB send
+	// for an event batch while still advancing its sequence number (seeded by --seed).
+	// Defaults to 0.
+	KVEventDropRate float64 `json:"kv-event-drop-rate"`
 }
 
 // ToolCallConfig groups the tool-call generation parameters.
