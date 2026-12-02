@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	dockertypes "github.com/moby/moby/api/types/container"
 	crlog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	testcontainers "github.com/testcontainers/testcontainers-go"
@@ -49,6 +50,21 @@ func collectHostNetworkEnv() map[string]string {
 	for _, key := range hostNetworkEnvKeys {
 		if v := os.Getenv(key); v != "" {
 			env[key] = v
+		}
+	}
+	return env
+}
+
+// renderContainerEnv forwards the host's network configuration to the render
+// container and keeps requests to testcontainers' host alias, which the tests
+// use to serve images, out of any proxy configured on the host.
+func renderContainerEnv() map[string]string {
+	env := collectHostNetworkEnv()
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		if value := env[key]; value != "" {
+			env[key] = value + "," + testcontainers.HostInternal
+		} else {
+			env[key] = testcontainers.HostInternal
 		}
 	}
 	return env
@@ -136,7 +152,14 @@ func (tm *TokenizerManager) startRenderContainer(ctx context.Context, model stri
 		testcontainers.WithEntrypoint("vllm"),
 		testcontainers.WithCmd(append([]string{"launch", "render", model, "--port=8000"}, extraArgs...)...),
 		testcontainers.WithTmpfs(map[string]string{"/.cache": "rw"}),
-		testcontainers.WithEnv(collectHostNetworkEnv()),
+		testcontainers.WithEnv(renderContainerEnv()),
+		// The container reaches servers started by the test process, e.g. the
+		// image server a test sends as a URL, through this alias. host-gateway
+		// is a Docker special value that resolves to the host.
+		testcontainers.WithHostConfigModifier(func(hostConfig *dockertypes.HostConfig) {
+			hostConfig.ExtraHosts = append(hostConfig.ExtraHosts,
+				testcontainers.HostInternal+":host-gateway")
+		}),
 		testcontainers.WithWaitStrategy(
 			wait.ForHTTP("/health").
 				WithPort("8000/tcp").
