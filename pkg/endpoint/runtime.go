@@ -53,6 +53,10 @@ type Runtime interface {
 	// cache, and started is false.
 	KVCacheOnRequestStart(req api.Request, minHitRate float64) (stats metrics.PrefixCacheQueried, started bool,
 		serverError *api.Error)
+	// KVCacheOnTokenGenerated caches the blocks during the request generation,
+	// if enabled. Blocks are generated from the prompt and the output tokens
+	// already fed back as input.
+	KVCacheOnTokenGenerated(req api.Request, outputTokens []uint32)
 	// KVCacheOnRequestEnd records the request's completion in the KV cache, if enabled.
 	KVCacheOnRequestEnd(requestID string)
 	// Sleep transitions the simulator into sleep mode. Returns whether it
