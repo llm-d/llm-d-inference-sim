@@ -72,6 +72,9 @@ type Request interface {
 	SetModelLoraID(id int)
 	// IncludeUsage returns true if usage statistics should be include in the response
 	IncludeUsage() bool
+	// IncludeContinuousUsage returns true if every streamed chunk should carry
+	// the usage statistics accumulated so far
+	IncludeContinuousUsage() bool
 	// GetNumberOfCachedPromptTokens returns the number of tokens in the prompt that are
 	// in the local KV Cache
 	GetNumberOfCachedPromptTokens() int
@@ -209,6 +212,9 @@ type KVTransferParams struct {
 type StreamOptions struct {
 	// IncludeUsage is a boolean value, defines whether response contain usage statistics
 	IncludeUsage bool `json:"include_usage"`
+	// ContinuousUsageStats defines whether every streamed chunk contains usage
+	// statistics; it only takes effect together with IncludeUsage
+	ContinuousUsageStats bool `json:"continuous_usage_stats"`
 }
 
 // PromptInput is a single prompt as it arrived on the wire. Exactly one of
@@ -317,6 +323,10 @@ func (b *baseRequest) IncludeUsage() bool {
 	return true
 }
 
+func (b *baseRequest) IncludeContinuousUsage() bool {
+	return false
+}
+
 func (b *baseRequest) IsDoRemoteDecode() bool {
 	return b.KVParams != nil && b.KVParams.DoRemoteDecode
 }
@@ -407,6 +417,10 @@ func (b *baseRequest) SendImage() bool   { return false }
 
 func (b *baseCompletionsRequest) IncludeUsage() bool {
 	return !b.Stream || (b.StreamOptions != nil && b.StreamOptions.IncludeUsage)
+}
+
+func (b *baseCompletionsRequest) IncludeContinuousUsage() bool {
+	return b.Stream && b.StreamOptions != nil && b.StreamOptions.IncludeUsage && b.StreamOptions.ContinuousUsageStats
 }
 
 // GetN returns the number of completion choices to generate, defaulting to 1.
@@ -1200,6 +1214,10 @@ type GenerateContentPart struct {
 
 func (g *GenerateRequest) IncludeUsage() bool {
 	return !g.Stream || (g.StreamOptions != nil && g.StreamOptions.IncludeUsage)
+}
+
+func (g *GenerateRequest) IncludeContinuousUsage() bool {
+	return g.Stream && g.StreamOptions != nil && g.StreamOptions.IncludeUsage && g.StreamOptions.ContinuousUsageStats
 }
 
 type SamplingParams struct {
