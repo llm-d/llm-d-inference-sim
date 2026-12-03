@@ -716,7 +716,7 @@ var _ = Describe("KV cache", Ordered, func() {
 
 	})
 
-	Context("model-aware eviction", func() {
+	Context("LRU eviction", func() {
 		const lora1 = "lora1"
 		const lora2 = "lora2"
 
@@ -742,15 +742,6 @@ var _ = Describe("KV cache", Ordered, func() {
 			_, err = blockCache.startRequest(&seed, seed.blockHashes, seed.tokens)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(blockCache.finishRequest(seed.id)).To(Succeed())
-
-			order := func(hash uint64) uint64 {
-				o, exists := blockCache.unused.orderOf(blockKey{hash: hash, modelName: common.TestModelName})
-				Expect(exists).To(BeTrue())
-				return o
-			}
-			block1Order, block2Order, block3Order := order(1), order(2), order(3)
-			Expect(block1Order).To(BeNumerically(">", block2Order))
-			Expect(block2Order).To(BeNumerically(">", block3Order))
 
 			replacement := testRequest{
 				id:          "replacement",
@@ -882,7 +873,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			Expect(exists).To(BeTrue(), "the most recently used block should remain cached")
 		})
 
-		It("should evict unloaded lora blocks before loaded lora blocks", func() {
+		It("evicts older base-model blocks before newer LoRA blocks", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -896,10 +887,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			bCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// lora1 is loaded, lora2 is not
-			bCache.setModelLoaded(lora1)
-
-			reqL1 := testRequest{id: "reqL1", model: lora1, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
+			reqL1 := testRequest{id: "reqL1", model: common.TestModelName, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
 			reqL2 := testRequest{id: "reqL2", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
 
 			_, err = bCache.startRequest(&reqL1, reqL1.blockHashes, reqL1.tokens)
@@ -913,19 +901,19 @@ var _ = Describe("KV cache", Ordered, func() {
 			err = bCache.finishRequest(reqL2.id)
 			Expect(err).NotTo(HaveOccurred())
 
-			// add a new block - should evict from lora2 (unloaded) first
+			// The older base-model chain is evicted first, irrespective of model.
 			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{50}, tokens: [][]uint32{{50}}}
 			_, err = bCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
 			Expect(err).NotTo(HaveOccurred())
 
-			// lora2 block 30 or 40 should be evicted
-			verifySingleBlockEviction(bCache, lora2, reqL2.blockHashes)
-
-			// lora1 blocks should still exist
-			verifyAllBlocksRetained(bCache, lora1, reqL1.blockHashes)
+			// The deepest block of the older chain is the exact victim.
+			verifySingleBlockEviction(bCache, common.TestModelName, reqL1.blockHashes)
+			_, exists := bCache.getBlockInfo(blockKey{hash: 20, modelName: common.TestModelName})
+			Expect(exists).To(BeFalse())
+			verifyAllBlocksRetained(bCache, lora2, reqL2.blockHashes)
 		})
 
-		It("should fall back to oldest loaded-model block when no unloaded blocks exist", func() {
+		It("evicts the deepest block when all cached blocks belong to one LoRA", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -939,16 +927,14 @@ var _ = Describe("KV cache", Ordered, func() {
 			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			blockCache.setModelLoaded(lora1)
-
-			// fill cache with lora1 blocks only (all loaded)
+			// Fill the cache with one LoRA chain.
 			req1 := testRequest{id: "req1", model: lora1, blockHashes: []uint64{1, 2, 3}, tokens: [][]uint32{{1}, {2}, {3}}}
 			_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
 			Expect(err).NotTo(HaveOccurred())
 			err = blockCache.finishRequest(req1.id)
 			Expect(err).NotTo(HaveOccurred())
 
-			// add a new block - must evict from loaded model (only option)
+			// A new block evicts the deepest block in the completed chain.
 			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{99}, tokens: [][]uint32{{99}}}
 			_, err = blockCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
 			Expect(err).NotTo(HaveOccurred())
@@ -962,9 +948,11 @@ var _ = Describe("KV cache", Ordered, func() {
 				}
 			}
 			Expect(surviving).To(Equal(2), "expected exactly 1 eviction out of 3 blocks")
+			_, exists := blockCache.getBlockInfo(blockKey{hash: 3, modelName: lora1})
+			Expect(exists).To(BeFalse())
 		})
 
-		It("should prefer newly unloaded model blocks after setModelUnloaded", func() {
+		It("preserves active shared blocks and emits removal events in cross-model LRU order", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -974,40 +962,53 @@ var _ = Describe("KV cache", Ordered, func() {
 				Model:   common.TestModelName,
 				KVCache: common.KVCacheConfig{KVCacheSize: 4},
 			}
-
-			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+			bc, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// both loras loaded
-			blockCache.setModelLoaded(lora1)
-			blockCache.setModelLoaded(lora2)
+			older := testRequest{id: "older", blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
+			shared := testRequest{id: "shared", blockHashes: []uint64{10}, tokens: [][]uint32{{10}}}
+			newer := testRequest{id: "newer", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
+			for _, req := range []testRequest{older, shared, newer} {
+				_, err = bc.startRequest(&req, req.blockHashes, req.tokens)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(bc.finishRequest(older.id)).To(Succeed())
+			Expect(bc.finishRequest(newer.id)).To(Succeed())
 
-			reqL1 := testRequest{id: "reqL1", model: lora1, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
-			reqL2 := testRequest{id: "reqL2", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
+			// The event sender is not running in this test. Drain the two initial stores.
+			for i := 0; i < 2; i++ {
+				var event Event
+				Expect(bc.eventChan.Channel).To(Receive(&event))
+				Expect(event.Action).To(Equal(ActionStore))
+			}
+			Expect(bc.eventChan.Channel).NotTo(Receive())
 
-			_, err = blockCache.startRequest(&reqL1, reqL1.blockHashes, reqL1.tokens)
-			Expect(err).NotTo(HaveOccurred())
-			_, err = blockCache.startRequest(&reqL2, reqL2.blockHashes, reqL2.tokens)
-			Expect(err).NotTo(HaveOccurred())
-
-			err = blockCache.finishRequest(reqL1.id)
-			Expect(err).NotTo(HaveOccurred())
-			err = blockCache.finishRequest(reqL2.id)
-			Expect(err).NotTo(HaveOccurred())
-
-			// unload lora2 - its blocks become low-priority eviction candidates
-			blockCache.setModelUnloaded(lora2)
-
-			// force eviction
-			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{50}, tokens: [][]uint32{{50}}}
-			_, err = blockCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
+			replacement := testRequest{id: "replacement", model: lora1, blockHashes: []uint64{50, 60}, tokens: [][]uint32{{50}, {60}}}
+			_, err = bc.startRequest(&replacement, replacement.blockHashes, replacement.tokens)
 			Expect(err).NotTo(HaveOccurred())
 
-			// one of lora2 blocks (unloaded) should be evicted first
-			verifySingleBlockEviction(blockCache, lora2, reqL2.blockHashes)
+			for _, hash := range []uint64{20, 40} {
+				var event Event
+				Expect(bc.eventChan.Channel).To(Receive(&event))
+				Expect(event.Action).To(Equal(ActionRemove))
+				Expect(event.Hashes).To(Equal([]uint64{hash}))
+				Expect(event.Tokens).To(Equal([]uint32{uint32(hash)}))
+			}
+			var event Event
+			Expect(bc.eventChan.Channel).To(Receive(&event))
+			Expect(event.Action).To(Equal(ActionStore))
+			Expect(event.Hashes).To(Equal([]uint64{50, 60}))
+			Expect(bc.eventChan.Channel).NotTo(Receive())
 
-			// lora1 blocks should remain
-			verifyAllBlocksRetained(blockCache, lora1, reqL1.blockHashes)
+			refCount, exists := bc.getBlockInfo(blockKey{hash: 10, modelName: common.TestModelName})
+			Expect(exists).To(BeTrue())
+			Expect(refCount).To(Equal(1))
+			_, exists = bc.getBlockInfo(blockKey{hash: 30, modelName: lora2})
+			Expect(exists).To(BeTrue())
+			_, exists = bc.getBlockInfo(blockKey{hash: 20, modelName: common.TestModelName})
+			Expect(exists).To(BeFalse())
+			_, exists = bc.getBlockInfo(blockKey{hash: 40, modelName: lora2})
+			Expect(exists).To(BeFalse())
 		})
 	})
 

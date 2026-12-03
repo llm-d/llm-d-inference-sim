@@ -211,18 +211,11 @@ Replies for one client are sent from a dedicated goroutine, but this only isolat
 
 When the cache is full and a new block must be stored, the simulator evicts one **unused** block (a block whose last request has already completed). Active blocks — those belonging to a currently running request — are never evicted.
 
-Eviction priority:
-1. Oldest unused block belonging to an **unloaded LoRA adapter**
-2. Oldest unused block belonging to any model (base or loaded LoRA)
-
-This mirrors vLLM's behavior of preferring to keep blocks for loaded adapters resident.
+Unused blocks are evicted in least-recently-freed order across all models, matching vLLM's single free-block queue. When a request releases several blocks together, its deepest block is evicted first to preserve shared prefixes.
 
 ## LoRA awareness
 
-Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. When a LoRA adapter is loaded or unloaded, its blocks shift eviction priority accordingly:
-
-- **Loaded adapter**: its blocks are treated the same as base model blocks (lower eviction priority)
-- **Unloaded adapter**: its blocks become the first eviction candidates
+Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. Loading or unloading an adapter does not change its blocks' eviction priority.
 
 `BlockStored` events carry the adapter's ID and name in `lora_id` and `lora_name` when the request targets a LoRA adapter, allowing subscribers to associate blocks with the correct adapter.
 
