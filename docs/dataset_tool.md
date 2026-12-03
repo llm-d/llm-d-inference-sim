@@ -168,7 +168,7 @@ The SQLite version of this dataset is used by the simulator for efficient queryi
 | :--- | :--- | :--- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Primary Key. |
 | `prompt_hash` | `BLOB NOT NULL` | Hash identifier for the tokenized input. Input is tokenized and hashed.|
-| `gen_tokens` | `JSON NOT NULL` | JSON containing `strings` and `numbers` arrays. |
+| `gen_tokens` | `JSON NOT NULL` | JSON object with a `Tokens` array (token IDs) and a `Strings` array (token text) of the same length. |
 | `n_gen_tokens`| `INTEGER NOT NULL` | The count of generated tokens. |
 
 The tool also creates an index on `prompt_hash`, which the simulator uses for prompt lookups.
@@ -184,7 +184,7 @@ SELECT AVG(n_gen_tokens) FROM llmd;
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `prompt_hash` | `string` | A unique SHA-256 (or similar) hash of the input prompt. |
-| `gen_tokens` | `struct/json` | Contains response text in two formats, as numerical tokens and as strings: `strings` (token text) and `numbers` (token IDs). |
+| `gen_tokens` | `struct/json` | Contains response text in two formats, as numerical tokens and as strings: `Tokens` (token IDs) and `Strings` (token text). |
 | `n_gen_tokens`| `int` | The total number of tokens in the generated response. |
 | `input_text` | `string` | The text fed to the model (raw or chat-templated). |
 | `generated` | `string` | The plain response text. |
@@ -195,8 +195,8 @@ SELECT AVG(n_gen_tokens) FROM llmd;
   "prompt_hash": "OZ5Edy+9rw0CsSMabW2TwSxR78jJGYRVRWtz8SXRm6U=",
   "n_gen_tokens": 4,
   "gen_tokens": {
-    "strings": ["g", "pt", " a", "1"],
-    "numbers": [70, 417, 264, 16]
+    "Tokens": [70, 417, 264, 16],
+    "Strings": ["g", "pt", " a", "1"]
   },
   "input_text": "human q1",
   "generated": "gpt a1"

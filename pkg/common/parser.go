@@ -299,6 +299,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")
 	AddToggle(f, &config.Dataset.DatasetInMemory,
 		"dataset-in-memory", "Load the entire dataset into memory for faster access", "Read the dataset from disk on demand")
+	AddToggle(f, &config.Dataset.DatasetValidateContent,
+		"dataset-validate-content", "Check the gen_tokens of every dataset record at startup", "Skip the dataset record check at startup")
 	f.StringVar(&config.Dataset.DatasetTableName, "dataset-table-name", config.Dataset.DatasetTableName, "Table name for custom dataset, default is 'llmd'")
 
 	f.StringVar(&config.RenderURL, "render-url", config.RenderURL, "URL of the tokenizer render service; when unset the simulated tokenizer is used")

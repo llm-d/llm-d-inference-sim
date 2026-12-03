@@ -68,7 +68,7 @@ func NewDatasetTool(ctx context.Context, config *DSToolConfiguration, logger log
 	return &DatasetTool{
 		config:    config,
 		tokenizer: t,
-		sqlHelper: newSqliteHelper(config.tableName, logger),
+		sqlHelper: newSqliteHelper(config.tableName, false, logger),
 		logger:    logger,
 	}, nil
 }
@@ -91,22 +91,22 @@ func NewDatasetTool(ctx context.Context, config *DSToolConfiguration, logger log
 // [{"prompt_hash": "OZ5Edy+9rw0CsSMabW2TwSxR78jJGYRVRWtz8SXRm6U=",
 //
 //	 "n_gen_tokens": 4,
-//	 "gen_tokens": {"strings": ["g","pt"," a","1"], "numbers": [...]},
+//	 "gen_tokens": {"Tokens": [...], "Strings": ["g","pt"," a","1"]},
 //	 "input_text": "human q1",
 //	 "generated": "gpt a1"},
 //	{"prompt_hash": "8eh+o90xEiD3eJ7fYJxpr3i1J6H8qx1GYnKpen8Jktg=",
 //	 "n_gen_tokens": 4,
-//	 "gen_tokens": {"strings": ["g","pt"," a","1"], "numbers": [...]},
+//	 "gen_tokens": {"Tokens": [...], "Strings": ["g","pt"," a","1"]},
 //	 "input_text": "### user:\nhuman q1\n",
 //	 "generated": "gpt a1"},
 //	{"prompt_hash": "IA09arbBXHzUc87MBMHVHyrOL7tOHaAjQurbzggNJoY=",
 //	 "n_gen_tokens": 4,
-//	 "gen_tokens": {"strings": ["gp","t"," a","2"], "numbers": [...]},
+//	 "gen_tokens": {"Tokens": [...], "Strings": ["gp","t"," a","2"]},
 //	 "input_text": "human q2",
 //	 "generated": "gpt a2"},
 //	{"prompt_hash": "J+hRSEBht2WjJ2/4Mq+HfNCWf2VvxHaP11LnwJ7yHWE=",
 //	 "n_gen_tokens": 4,
-//	 "gen_tokens": {"strings": ["gp","t"," a","2"], "numbers": [...]},
+//	 "gen_tokens": {"Tokens": [...], "Strings": ["gp","t"," a","2"]},
 //	 "input_text": "### user:\nhuman q1\n### assistant:\ngpt a1\n### user:\nhuman q2\n",
 //	 "generated": "gpt a2"}]
 func (dt *DatasetTool) Run(ctx context.Context) error {

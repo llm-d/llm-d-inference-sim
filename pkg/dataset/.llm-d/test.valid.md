@@ -30,7 +30,7 @@ This dataset is available in two formats:
 | `input_text` | string | The prompt text (raw or chat-templated) |
 | `generated` | string | The response text from the assistant |
 | `n_gen_tokens` | integer | Total count of tokens in the generated response |
-| `gen_tokens` | object | Tokenized response containing `strings` (token text) and `numbers` (token IDs) |
+| `gen_tokens` | object | Tokenized response containing `Tokens` (token IDs) and `Strings` (token text), arrays of the same length |
 
 ### Data Example
 
@@ -39,8 +39,8 @@ This dataset is available in two formats:
   "prompt_hash": "OZ5Edy+9rw0CsSMabW2TwSxR78jJGYRVRWtz8SXRm6U=",
   "n_gen_tokens": 4,
   "gen_tokens": {
-    "strings": ["g", "pt", " a", "1"],
-    "numbers": [70, 417, 264, 16]
+    "Tokens": [70, 417, 264, 16],
+    "Strings": ["g", "pt", " a", "1"]
   },
   "input_text": "human q1",
   "generated": "gpt a1"

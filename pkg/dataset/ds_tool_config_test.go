@@ -57,7 +57,7 @@ func TestDSToolConfigurationOutput(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			tool := &DatasetTool{config: cfg, sqlHelper: newSqliteHelper(cfg.tableName, logr.Discard()), logger: logr.Discard()}
+			tool := &DatasetTool{config: cfg, sqlHelper: newSqliteHelper(cfg.tableName, false, logr.Discard()), logger: logr.Discard()}
 			if err := tool.storeToSQLite(context.Background(), nil); err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestDSToolStoreToSQLitePromptHashIndex(t *testing.T) {
 			cfg := NewDefaultDSToolConfiguration()
 			cfg.outputPath = t.TempDir()
 			cfg.tableName = tt.tableName
-			tool := &DatasetTool{config: cfg, sqlHelper: newSqliteHelper(cfg.tableName, logr.Discard()), logger: logr.Discard()}
+			tool := &DatasetTool{config: cfg, sqlHelper: newSqliteHelper(cfg.tableName, false, logr.Discard()), logger: logr.Discard()}
 			records := []outputRecord{{PromptHash: []byte{1}, NumGenTokens: 1, GenTokens: api.Tokenized{Strings: []string{"a"}, Tokens: []uint32{1}}}}
 			if err := tool.storeToSQLite(context.Background(), records); err != nil {
 				t.Fatal(err)
