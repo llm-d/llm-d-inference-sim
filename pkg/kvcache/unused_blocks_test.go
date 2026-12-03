@@ -17,31 +17,20 @@ limitations under the License.
 package kvcache
 
 import (
-	"time"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-// expectConsistent checks that the map and the per-model lists describe the same blocks, and that
-// every list is in eviction order.
 func expectConsistent(u *unusedBlocks) {
-	inLists := 0
-	for model, l := range u.byModel {
-		Expect(l.Len()).To(BeNumerically(">", 0), "model %s has an empty list", model)
-		var prev *unusedBlock
-		for elem := l.Front(); elem != nil; elem = elem.Next() {
-			block := elem.Value.(*unusedBlock)
-			Expect(block.key.modelName).To(Equal(model))
-			Expect(u.blocks[block.key]).To(BeIdenticalTo(elem))
-			if prev != nil {
-				Expect(prev.evictedBefore(block)).To(BeTrue(), "model %s is out of eviction order", model)
-			}
-			prev = block
-			inLists++
-		}
+	seen := make(map[blockKey]struct{})
+	for elem := u.queue.Front(); elem != nil; elem = elem.Next() {
+		key := elem.Value.(blockKey)
+		Expect(seen).NotTo(HaveKey(key))
+		seen[key] = struct{}{}
+		Expect(u.blocks[key]).To(BeIdenticalTo(elem))
 	}
-	Expect(inLists).To(Equal(u.len()))
+	Expect(u.queue.Len()).To(Equal(u.len()))
+	Expect(seen).To(HaveLen(u.len()))
 }
 
 func keys(model string, hashes ...uint64) []blockKey {
@@ -53,83 +42,64 @@ func keys(model string, hashes ...uint64) []blockKey {
 }
 
 var _ = Describe("unused blocks", func() {
-	now := time.Now()
-
-	It("evicts a request's deepest block first, and earlier requests before later ones", func() {
+	It("evicts across models in release order, deepest block first within each chain", func() {
 		u := newUnusedBlocks()
-		u.add(keys("m", 1, 2, 3), now)
-		u.add(keys("m", 4, 5), now.Add(time.Second))
+		u.add(keys("base", 1, 2, 3))
+		u.add(keys("lora1", 4, 5))
+		u.add(keys("base", 6))
+		u.add(keys("lora2", 7))
 		expectConsistent(u)
 
-		var evicted []uint64
-		for u.len() > 0 {
-			key, ok := u.evict(map[string]struct{}{"m": {}})
+		for _, want := range []blockKey{
+			{hash: 3, modelName: "base"}, {hash: 2, modelName: "base"},
+			{hash: 1, modelName: "base"}, {hash: 5, modelName: "lora1"},
+			{hash: 4, modelName: "lora1"}, {hash: 6, modelName: "base"},
+			{hash: 7, modelName: "lora2"},
+		} {
+			got, ok := u.evict()
 			Expect(ok).To(BeTrue())
-			evicted = append(evicted, key.hash)
+			Expect(got).To(Equal(want))
 			expectConsistent(u)
 		}
-		Expect(evicted).To(Equal([]uint64{3, 2, 1, 5, 4}))
+		Expect(u.len()).To(BeZero())
 	})
 
-	It("orders blocks freed at the same time by when they were added", func() {
+	It("removes reused blocks without confusing identical hashes of different models", func() {
 		u := newUnusedBlocks()
-		u.add(keys("m", 1, 2), now)
-		u.add(keys("m", 3), now)
-		order1, _ := u.orderOf(blockKey{hash: 1, modelName: "m"})
-		order3, _ := u.orderOf(blockKey{hash: 3, modelName: "m"})
-		Expect(order1).To(BeNumerically("<", order3))
-
-		key, _ := u.evict(nil)
-		Expect(key.hash).To(Equal(uint64(2)))
-		key, _ = u.evict(nil)
-		Expect(key.hash).To(Equal(uint64(1)))
-	})
-
-	It("evicts blocks of models that are not loaded before older blocks of loaded ones", func() {
-		u := newUnusedBlocks()
-		u.add(keys("base", 1), now)
-		u.add(keys("lora1", 2), now.Add(time.Second))
-		u.add(keys("lora2", 3), now.Add(2*time.Second))
-		loaded := map[string]struct{}{"base": {}, "lora2": {}}
-
-		var evicted []uint64
-		for u.len() > 0 {
-			key, _ := u.evict(loaded)
-			evicted = append(evicted, key.hash)
-			expectConsistent(u)
-		}
-		// lora1 is not loaded; then the base model's block is the oldest
-		Expect(evicted).To(Equal([]uint64{2, 1, 3}))
-	})
-
-	It("removes blocks that are used again", func() {
-		u := newUnusedBlocks()
-		u.add(keys("a", 1, 2), now)
-		u.add(keys("b", 3), now)
-		Expect(u.remove(blockKey{hash: 3, modelName: "b"})).To(BeTrue())
-		Expect(u.remove(blockKey{hash: 3, modelName: "b"})).To(BeFalse())
-		Expect(u.remove(blockKey{hash: 1, modelName: "b"})).To(BeFalse(), "the same hash of another model is another block")
+		u.add(keys("a", 1, 2))
+		u.add(keys("b", 1))
+		Expect(u.remove(blockKey{hash: 1, modelName: "b"})).To(BeTrue())
+		Expect(u.remove(blockKey{hash: 1, modelName: "b"})).To(BeFalse())
 		Expect(u.contains(blockKey{hash: 1, modelName: "a"})).To(BeTrue())
 		Expect(u.len()).To(Equal(2))
-		Expect(u.byModel).NotTo(HaveKey("b"))
 		expectConsistent(u)
 	})
 
-	It("moves a block that is added again to the back", func() {
+	It("moves a reused and released block to the back across models", func() {
 		u := newUnusedBlocks()
-		u.add(keys("m", 1), now)
-		u.add(keys("m", 2), now)
-		u.add(keys("m", 1), now.Add(time.Second))
-		Expect(u.len()).To(Equal(2))
+		a := blockKey{hash: 1, modelName: "a"}
+		b := blockKey{hash: 2, modelName: "b"}
+		u.add([]blockKey{a})
+		u.add([]blockKey{b})
+		Expect(u.remove(a)).To(BeTrue())
+		u.add([]blockKey{a})
+		// Adding an already unused key must not create another queue entry.
+		u.add([]blockKey{a})
 		expectConsistent(u)
-
-		key, _ := u.evict(nil)
-		Expect(key.hash).To(Equal(uint64(2)))
+		got, ok := u.evict()
+		Expect(ok).To(BeTrue())
+		Expect(got).To(Equal(b))
+		got, ok = u.evict()
+		Expect(ok).To(BeTrue())
+		Expect(got).To(Equal(a))
+		expectConsistent(u)
 	})
 
 	It("has nothing to evict when no block is unused", func() {
 		u := newUnusedBlocks()
-		_, ok := u.evict(nil)
+		u.add(nil)
+		_, ok := u.evict()
 		Expect(ok).To(BeFalse())
+		expectConsistent(u)
 	})
 })

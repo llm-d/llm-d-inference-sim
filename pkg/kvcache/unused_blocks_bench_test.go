@@ -19,40 +19,41 @@ package kvcache
 import (
 	"fmt"
 	"testing"
-	"time"
 )
 
 // BenchmarkUnusedBlockEvictModelCardinality isolates how eviction time changes
-// as the number of distinct model/LoRA lists grows while block count stays fixed.
+// as the number of distinct models/LoRAs grows while block count stays fixed.
 func BenchmarkUnusedBlockEvictModelCardinality(b *testing.B) {
 	const totalBlocks = 8192
 	const evictCount = 512
-	for _, modelCount := range []int{1, 8, 64, 512} {
+	for _, modelCount := range []int{1, 4, 7, 32, 512} {
 		b.Run(fmt.Sprintf("models_%d", modelCount), func(b *testing.B) {
 			b.ReportAllocs()
 			for iteration := 0; iteration < b.N; iteration++ {
 				b.StopTimer()
 				u := newUnusedBlocks()
-				loaded := make(map[string]struct{}, modelCount)
-				now := time.Unix(0, 0)
 				blocksPerModel := totalBlocks / modelCount
+				remaining := totalBlocks % modelCount
+				var nextHash uint64 = 1
 				for modelIndex := 0; modelIndex < modelCount; modelIndex++ {
 					model := fmt.Sprintf("model-%d", modelIndex)
-					blocks := make([]blockKey, blocksPerModel)
+					count := blocksPerModel
+					if modelIndex < remaining {
+						count++
+					}
+					blocks := make([]blockKey, count)
 					for blockIndex := range blocks {
 						blocks[blockIndex] = blockKey{
-							hash:      uint64(modelIndex*blocksPerModel + blockIndex + 1),
+							hash:      nextHash,
 							modelName: model,
 						}
+						nextHash++
 					}
-					u.add(blocks, now.Add(time.Duration(modelIndex)*time.Nanosecond))
-					if modelIndex%2 == 0 {
-						loaded[model] = struct{}{}
-					}
+					u.add(blocks)
 				}
 				b.StartTimer()
 				for evicted := 0; evicted < evictCount; evicted++ {
-					if _, ok := u.evict(loaded); !ok {
+					if _, ok := u.evict(); !ok {
 						b.Fatal("ran out of blocks during benchmark")
 					}
 				}

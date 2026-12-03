@@ -165,9 +165,6 @@ func (s *SimContext) loadLora(model string) bool {
 		for lora, count := range s.loras.loadedLoras {
 			if count == 0 {
 				s.freeLoraID(lora)
-				if s.kvcacheHelper != nil {
-					s.kvcacheHelper.SetModelUnloaded(lora)
-				}
 				delete(s.loras.loadedLoras, lora)
 				ok = true
 				break
@@ -177,9 +174,6 @@ func (s *SimContext) loadLora(model string) bool {
 	if ok {
 		s.loras.loadedLoras[model]++
 		s.assignLoraID(model)
-		if s.kvcacheHelper != nil {
-			s.kvcacheHelper.SetModelLoaded(model)
-		}
 	}
 	return ok
 }

@@ -190,16 +190,6 @@ func (h *KVCacheHelper) saltedRootHash(model, salt string) kvblock.BlockHash {
 	return kvblock.BlockHash(root)
 }
 
-// SetModelLoaded marks a model as loaded, affecting block eviction priority
-func (h *KVCacheHelper) SetModelLoaded(model string) {
-	h.blockCache.setModelLoaded(model)
-}
-
-// SetModelUnloaded marks a model as unloaded, its blocks become low-priority eviction candidates
-func (h *KVCacheHelper) SetModelUnloaded(model string) {
-	h.blockCache.setModelUnloaded(model)
-}
-
 func (h *KVCacheHelper) convertMMPlaceholders(placeholders map[string][]api.RenderPlaceholder) map[string][]kvblock.PlaceholderRange {
 	res := make(map[string][]kvblock.PlaceholderRange, len(placeholders))
 
