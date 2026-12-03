@@ -1430,7 +1430,10 @@ func TestDecisionAPI(t *testing.T) {
 			g.Expect(len(raw)).To(BeNumerically("<", 4*1024*1024))
 			resp, _, result := postDecisionRequest(t, client, tc.path, string(raw), nil)
 			g.Expect(resp.StatusCode).To(Equal(http.StatusTooManyRequests), "%s: %v", tc.path, result)
-			g.Eventually(sim.OpenRequests).WithTimeout(3 * time.Second).Should(BeZero())
+			// The first sub-request is admitted straight to the free worker and
+			// tokenizes the multi-MB shared input, which the race detector slows
+			// from ~100ms to multiple seconds.
+			g.Eventually(sim.OpenRequests).WithTimeout(15 * time.Second).Should(BeZero())
 		}
 	})
 }
