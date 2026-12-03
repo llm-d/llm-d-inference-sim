@@ -359,7 +359,7 @@ Structure of requests/responses
         - max_output_tokens
         - tools (function tools with `type`, `name`, and `parameters`, plus optional `description` and `strict`. `--skip-tool-validation` allows omitted `parameters`.)
         - tool_choice (`none`, `auto`, `required`, `{"type":"function","name":"..."}`, or wire shapes `allowed_tools` / `custom` — the latter two are accepted but not enforced)
-        - parallel_tool_calls (a boolean echoed as response metadata. Omitted, null, and non-boolean values default to `true`.)
+        - parallel_tool_calls (a boolean echoed as response metadata. Omitted or null uses `true`. Other JSON types return `400 Bad Request`.)
         - text
           - format
             - type (`text`, `json_object`, `json_schema`)
@@ -381,7 +381,7 @@ Structure of requests/responses
         - status (`completed`, `in_progress`)
         - instructions
         - parallel_tool_calls
-        - tool_choice (defaults to `none` with no tools and `auto` with tools)
+        - tool_choice (both engine modes follow vLLM's response defaults of `none` with no tools and `auto` with tools. An explicit `allowed_tools` object is echoed in Responses format.)
         - tools (function tools in Responses format, or `[]`)
         - output (array of output items, `[]` in the initial streaming events)
             - type (`message` or `function_call`)

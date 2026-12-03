@@ -22,7 +22,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/valyala/fasthttp"
 )
@@ -675,17 +674,7 @@ type ResponsesResponse struct {
 func (r *ResponsesResponse) SetToolSettings(req *ResponsesRequest) {
 	r.ParallelToolCalls = req.ParallelToolCalls == nil || *req.ParallelToolCalls
 	r.ToolChoice = req.ToolChoice.responsesChoice(len(req.Tools) > 0)
-	r.Tools = make([]responses.FunctionToolParam, len(req.Tools))
-	for i, tool := range req.Tools {
-		f := tool.Function
-		r.Tools[i] = responses.FunctionToolParam{Name: f.Name, Parameters: f.Parameters}
-		if f.Description != "" {
-			r.Tools[i].Description = param.NewOpt(f.Description)
-		}
-		if tool.responsesStrict != nil {
-			r.Tools[i].Strict = param.NewOpt(*tool.responsesStrict)
-		}
-	}
+	r.Tools = req.echoedTools()
 }
 
 type MessageOutput struct {

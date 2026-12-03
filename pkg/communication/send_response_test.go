@@ -661,13 +661,15 @@ var _ = Describe("Responses response envelopes", func() {
 		Entry("streamed", true, api.ResponsesEventCompleted),
 	)
 
-	const function = `"name":"get_weather","description":"Look up weather","parameters":{"type":"object","properties":{}},"strict":false`
-	const flatTools = `[{"type":"function",` + function + `}]`
-	const nestedTools = `[{"type":"function","function":{` + function + `}}]`
+	const function = `"name":"get_weather","description":"Look up weather","parameters":{"type":"object","properties":{}}`
+	const flatTools = `[{"type":"function",` + function + `,"strict":false}]`
+	const nestedTools = `[{"type":"function","function":{` + function + `,"strict":false}}]`
+	const toolsWithoutStrict = `[{"type":"function",` + function + `}]`
+	const toolsWithStrict = `[{"type":"function",` + function + `,"strict":true}]`
 	const namedChoice = `{"type":"function","name":"get_weather"}`
 
 	DescribeTable("serializes request tool settings in Responses format",
-		func(stream bool, fields, wantChoice string, parallel bool) {
+		func(stream bool, fields, wantChoice, wantTools string, parallel bool) {
 			_, resp, envelopes := send(fields, stream)
 			responses := []map[string]any{resp}
 			if stream {
@@ -679,27 +681,48 @@ var _ = Describe("Responses response envelopes", func() {
 			for _, envelope := range responses {
 				Expect(envelope).To(HaveKeyWithValue("parallel_tool_calls", parallel))
 				Expect(json.Marshal(envelope["tool_choice"])).To(MatchJSON(wantChoice))
-				Expect(json.Marshal(envelope["tools"])).To(MatchJSON(flatTools))
+				Expect(json.Marshal(envelope["tools"])).To(MatchJSON(wantTools))
 			}
 		},
 		Entry("preserves an explicit false and a named function", false,
-			`,"parallel_tool_calls":false,"tools":`+flatTools+`,"tool_choice":`+namedChoice, namedChoice, false),
+			`,"parallel_tool_calls":false,"tools":`+flatTools+`,"tool_choice":`+namedChoice, namedChoice, flatTools, false),
 		Entry("flattens legacy tool and selection objects", true,
-			`,"tools":`+nestedTools+`,"tool_choice":{"type":"function","function":{"name":"get_weather"}}`, namedChoice, true),
-		Entry("defaults to auto when tools are present", false, `,"tools":`+flatTools, `"auto"`, true),
+			`,"tools":`+nestedTools+`,"tool_choice":{"type":"function","function":{"name":"get_weather"}}`, namedChoice, flatTools, true),
+		Entry("defaults to auto when tools are present", false, `,"tools":`+flatTools, `"auto"`, flatTools, true),
+		Entry("preserves required with an omitted strict setting", true,
+			`,"tools":`+toolsWithoutStrict+`,"tool_choice":"required"`, `"required"`, toolsWithoutStrict, true),
+		Entry("preserves strict true", false, `,"tools":`+toolsWithStrict, `"auto"`, toolsWithStrict, true),
 		Entry("keeps a flat allowed tool selection", true,
 			`,"tools":`+flatTools+`,"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`,
-			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, true),
+			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, flatTools, true),
 		Entry("flattens a legacy allowed tool selection", false,
 			`,"tools":`+flatTools+`,"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[{"type":"function","function":{"name":"get_weather"}}]}}`,
-			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, true),
+			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, flatTools, true),
 		Entry("keeps a flat custom tool selection", false,
 			`,"tools":`+flatTools+`,"tool_choice":{"type":"custom","name":"get_weather"}`,
-			`{"type":"custom","name":"get_weather"}`, true),
+			`{"type":"custom","name":"get_weather"}`, flatTools, true),
 		Entry("preserves an explicit no-tool mode and defaults null parallel calls", false,
-			`,"parallel_tool_calls":null,"tools":`+flatTools+`,"tool_choice":"none"`, `"none"`, true),
-		Entry("keeps request parsing permissive for a non-boolean parallel setting", false,
-			`,"parallel_tool_calls":"ignored","tools":`+flatTools, `"auto"`, true),
+			`,"parallel_tool_calls":null,"tools":`+flatTools+`,"tool_choice":"none"`, `"none"`, flatTools, true),
+	)
+
+	DescribeTable("rejects non-boolean parallel_tool_calls",
+		func(value string) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sim := newRunningSim(ctx)
+			c := &Communication{logger: klog.Background(), transport: fakeTransport{}, runtime: &sim.Context, processor: sim}
+			httpCtx := &fasthttp.RequestCtx{}
+			httpCtx.Request.SetRequestURI("/v1/responses")
+			httpCtx.Request.Header.SetContentType("application/json")
+			httpCtx.Request.SetBodyString(fmt.Sprintf(`{"model":%q,"input":"hello","parallel_tool_calls":%s}`, common.TestModelName, value))
+			c.HandleResponses(httpCtx)
+			Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusBadRequest))
+			Expect(string(httpCtx.Response.Body())).To(ContainSubstring("parallel_tool_calls"))
+		},
+		Entry("string", `"false"`),
+		Entry("number", `1`),
+		Entry("object", `{}`),
+		Entry("array", `[]`),
 	)
 })
 

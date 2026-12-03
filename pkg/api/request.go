@@ -23,6 +23,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 const (
@@ -495,8 +498,7 @@ type Tool struct {
 	Function function `json:"function"`
 	// Type defines the type of the tool, currently only functions are
 	// supported
-	Type            string `json:"type"`
-	responsesStrict *bool
+	Type string `json:"type"`
 }
 
 func (c *ChatCompletionsRequest) GetTools() []Tool {
@@ -821,6 +823,9 @@ type ResponsesRequest struct {
 	// ToolChoice controls which (if any) tool is called by the model.
 	ToolChoice        ToolChoice `json:"tool_choice,omitzero"`
 	ParallelToolCalls *bool      `json:"parallel_tool_calls,omitempty"`
+
+	// Keep Responses-only wire metadata on this request, separate from the tools used for generation.
+	responseTools []responses.FunctionToolParam
 }
 
 var _ Request = (*ResponsesRequest)(nil)
@@ -1020,7 +1025,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		TopLogprobs        *int            `json:"top_logprobs,omitempty"`
 		Tools              json.RawMessage `json:"tools,omitempty"`
 		ToolChoice         ToolChoice      `json:"tool_choice,omitzero"`
-		ParallelToolCalls  json.RawMessage `json:"parallel_tool_calls,omitempty"`
+		ParallelToolCalls  *bool           `json:"parallel_tool_calls,omitempty"`
 	}
 	var a alias
 	if err := json.Unmarshal(data, &a); err != nil {
@@ -1034,15 +1039,17 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	req.Include = a.Include
 	req.TopLogprobs = a.TopLogprobs
 	req.ToolChoice = a.ToolChoice
-	req.ParallelToolCalls = optionalResponsesBool(a.ParallelToolCalls)
+	req.ParallelToolCalls = a.ParallelToolCalls
 	req.Tools = nil
+	req.responseTools = nil
 
 	if len(a.Tools) > 0 && string(a.Tools) != nullString {
-		tools, err := unmarshalResponsesTools(a.Tools)
+		tools, responseTools, err := unmarshalResponsesTools(a.Tools)
 		if err != nil {
 			return err
 		}
 		req.Tools = tools
+		req.responseTools = responseTools
 	}
 
 	if len(a.Input) == 0 || string(a.Input) == nullString {
@@ -1111,19 +1118,18 @@ func unmarshalInputItem(data []byte) (InputItem, error) {
 	}
 }
 
-// unmarshalResponsesTools normalizes Responses flat function tools into nested Tool values.
-// Wire shape: {"type":"function","name":"...","description":"...","parameters":{...}}
-// Also accepts the chat-completions nested shape {"type":"function","function":{...}}.
-func unmarshalResponsesTools(data []byte) ([]Tool, error) {
+// unmarshalResponsesTools accepts flat or legacy nested functions and prepares both tool representations.
+func unmarshalResponsesTools(data []byte) ([]Tool, []responses.FunctionToolParam, error) {
 	var raw []json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("tools must be an array: %w", err)
+		return nil, nil, fmt.Errorf("tools must be an array: %w", err)
 	}
 	type functionTool struct {
 		function
 		Strict json.RawMessage `json:"strict"`
 	}
 	tools := make([]Tool, 0, len(raw))
+	responseTools := make([]responses.FunctionToolParam, 0, len(raw))
 	for _, r := range raw {
 		var nested struct {
 			Type     string       `json:"type"`
@@ -1135,36 +1141,45 @@ func unmarshalResponsesTools(data []byte) ([]Tool, error) {
 				functionTool
 			}
 			if err := json.Unmarshal(r, &flat); err != nil {
-				return nil, fmt.Errorf("invalid tool entry: %w", err)
+				return nil, nil, fmt.Errorf("invalid tool entry: %w", err)
 			}
 			nested.Type = flat.Type
 			nested.Function = flat.functionTool
 		}
 		if nested.Type != "" && nested.Type != toolChoiceTypeFunction {
-			return nil, fmt.Errorf("unsupported tool type %q", nested.Type)
+			return nil, nil, fmt.Errorf("unsupported tool type %q", nested.Type)
 		}
 		if nested.Function.Name == "" {
-			return nil, errors.New("tool name is required")
+			return nil, nil, errors.New("tool name is required")
 		}
-		tools = append(tools, Tool{
-			Type:            toolChoiceTypeFunction,
-			Function:        nested.Function.function,
-			responsesStrict: optionalResponsesBool(nested.Function.Strict),
-		})
+		f := nested.Function.function
+		tools = append(tools, Tool{Type: toolChoiceTypeFunction, Function: f})
+		responseTool := newResponsesFunctionTool(f)
+		if strict := string(nested.Function.Strict); strict == "true" || strict == "false" {
+			responseTool.Strict = param.NewOpt(strict == "true")
+		}
+		responseTools = append(responseTools, responseTool)
 	}
-	return tools, nil
+	return tools, responseTools, nil
 }
 
-// optionalResponsesBool keeps request metadata permissive when a setting has no boolean value.
-func optionalResponsesBool(raw json.RawMessage) *bool {
-	switch string(raw) {
-	case "true":
-		return new(true)
-	case "false":
-		return new(false)
-	default:
-		return nil
+func newResponsesFunctionTool(f function) responses.FunctionToolParam {
+	tool := responses.FunctionToolParam{Name: f.Name, Parameters: f.Parameters}
+	if f.Description != "" {
+		tool.Description = param.NewOpt(f.Description)
 	}
+	return tool
+}
+
+func (req *ResponsesRequest) echoedTools() []responses.FunctionToolParam {
+	if req.responseTools != nil {
+		return req.responseTools
+	}
+	tools := make([]responses.FunctionToolParam, len(req.Tools))
+	for i, tool := range req.Tools {
+		tools[i] = newResponsesFunctionTool(tool.Function)
+	}
+	return tools
 }
 
 func (req *ResponsesRequest) GetTools() []Tool {
