@@ -39,6 +39,9 @@ var (
 )
 
 func TestSimulator(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Docker for the render and image containers")
+	}
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Tests Suite")
 }

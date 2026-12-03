@@ -73,3 +73,25 @@ jobs:
         shell: bash
         run: make vulncheck
 
+  race:
+    needs: check-changes
+    if: ${{ needs.check-changes.outputs.src == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Extract Go version from go.mod
+        run: sed -En 's/^go (.*)$/GO_VERSION=\1/p' go.mod >> $GITHUB_ENV
+
+      - name: Set up go with cache
+        uses: actions/setup-go@v7
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache-dependency-path: ./go.sum
+
+      # The Docker-backed suites (pkg/tests, pkg/tokenizer, pkg/dataset) skip
+      # themselves under -short; make test runs them without the detector.
+      - name: Run race detector
+        run: CGO_ENABLED=1 go test -race -short -count=1 ./...
+

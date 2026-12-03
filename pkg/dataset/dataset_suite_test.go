@@ -13,6 +13,9 @@ import (
 var tokenizerMngr *tokenizer.TokenizerManager
 
 func TestDataset(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Docker to start the vLLM render container")
+	}
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Dataset Suite")
 }
