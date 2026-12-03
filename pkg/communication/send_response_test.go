@@ -472,13 +472,16 @@ func (namedToolStopTransport) ChatToolCallsFinishReason(named bool) string {
 }
 
 var _ = Describe("sendStream responses events", func() {
-	It("numbers every event and carries output_index and content_index 0", func() {
+	DescribeTable("serializes sequence numbers, indexes and required fields", func(includeLogprobs bool) {
 		ctx := context.Background()
 		sim := newRunningSim(ctx)
 
 		req := &endpoint.ResponsesRequest{}
-		Expect(req.Unmarshal([]byte(fmt.Sprintf(
-			`{"model":%q,"input":"hello there my friend","stream":true}`, common.TestModelName)))).To(Succeed())
+		body := fmt.Sprintf(`{"model":%q,"input":"hello there my friend","stream":true`, common.TestModelName)
+		if includeLogprobs {
+			body += `,"include":["message.output_text.logprobs"],"top_logprobs":2`
+		}
+		Expect(req.Unmarshal([]byte(body + "}"))).To(Succeed())
 		req.SetRequestID("seq")
 		_, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
 		Expect(topErr).To(BeNil())
@@ -514,6 +517,10 @@ var _ = Describe("sendStream responses events", func() {
 			Expect(event).To(HaveKeyWithValue("sequence_number", BeNumerically("==", len(types))), eventType)
 			if responseEvents[eventType] {
 				Expect(event).NotTo(HaveKey("output_index"), eventType)
+				Expect(event).To(HaveKeyWithValue("response", responsesDefaultToolSettings()), eventType)
+				if eventType != api.ResponsesEventCompleted {
+					Expect(event).To(HaveKeyWithValue("response", HaveKeyWithValue("output", []any{})), eventType)
+				}
 			} else {
 				Expect(event).To(HaveKeyWithValue("output_index", BeNumerically("==", 0)), eventType)
 			}
@@ -529,13 +536,32 @@ var _ = Describe("sendStream responses events", func() {
 			if eventType == api.ResponsesEventContentPartAdded {
 				Expect(event).To(HaveKeyWithValue("part", HaveKeyWithValue("text", "")))
 			}
+			switch {
+			case eventType == api.ResponsesEventTextDelta && includeLogprobs:
+				Expect(event).To(HaveKeyWithValue("logprobs", Not(BeEmpty())), eventType)
+			case eventType == api.ResponsesEventTextDelta || eventType == api.ResponsesEventTextDone:
+				Expect(event).To(HaveKeyWithValue("logprobs", []any{}), eventType)
+			default:
+				Expect(event).NotTo(HaveKey("logprobs"), eventType)
+			}
 			types = append(types, eventType)
 		}
 		Expect(types).To(ContainElements(api.ResponsesEventCreated, api.ResponsesEventOutputItemAdded,
 			api.ResponsesEventContentPartAdded, api.ResponsesEventTextDelta, api.ResponsesEventTextDone,
 			api.ResponsesEventContentPartDone, api.ResponsesEventOutputItemDone, api.ResponsesEventCompleted))
-	})
+	},
+		Entry("default text events", false),
+		Entry("text events with requested logprobs", true),
+	)
 })
+
+func responsesDefaultToolSettings() OmegaMatcher {
+	return And(
+		HaveKeyWithValue("parallel_tool_calls", true),
+		HaveKeyWithValue("tool_choice", "none"),
+		HaveKeyWithValue("tools", []any{}),
+	)
+}
 
 var _ = DescribeTable("Responses usage on the wire", func(usage api.Usage, cached int) {
 	ctx := &cachedPromptRespCtx{usage: usage}
@@ -558,16 +584,15 @@ var _ = DescribeTable("Responses usage on the wire", func(usage api.Usage, cache
 	Entry("includes zero counts when token details are absent", api.Usage{}, 0),
 )
 
-var _ = Describe("responses status at the token limit", func() {
-	// send returns the last streamed event's type and response, or an empty
-	// type and the response body when not streaming.
-	send := func(maxOutputTokens string, stream bool) (string, map[string]any) {
+var _ = Describe("Responses response envelopes", func() {
+	// send returns the terminal event type, response, and streamed response envelopes.
+	send := func(fields string, stream bool) (string, map[string]any, map[string]map[string]any) {
 		ctx := context.Background()
 		sim := newRunningSim(ctx)
 
 		req := &endpoint.ResponsesRequest{}
 		Expect(req.Unmarshal([]byte(fmt.Sprintf(`{"model":%q,"input":"hello there my friend","stream":%t%s}`,
-			common.TestModelName, stream, maxOutputTokens)))).To(Succeed())
+			common.TestModelName, stream, fields)))).To(Succeed())
 		req.SetRequestID("status")
 		_, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
 		Expect(topErr).To(BeNil())
@@ -578,7 +603,7 @@ var _ = Describe("responses status at the token limit", func() {
 			c.sendNonStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1)
 			var resp map[string]any
 			Expect(json.Unmarshal(httpCtx.Response.Body(), &resp)).To(Succeed())
-			return "", resp
+			return "", resp, nil
 		}
 
 		first := <-respChan.Channel
@@ -587,6 +612,7 @@ var _ = Describe("responses status at the token limit", func() {
 		Expect(err).NotTo(HaveOccurred())
 		var lastType string
 		var lastResp map[string]any
+		envelopes := make(map[string]map[string]any)
 		for _, line := range strings.Split(string(out), "\n") {
 			data, ok := strings.CutPrefix(line, api.SSEDataPrefix)
 			if !ok {
@@ -596,14 +622,18 @@ var _ = Describe("responses status at the token limit", func() {
 			Expect(json.Unmarshal([]byte(data), &event)).To(Succeed())
 			lastType, _ = event["type"].(string)
 			lastResp, _ = event["response"].(map[string]any)
+			if lastResp != nil {
+				envelopes[lastType] = lastResp
+			}
 		}
-		return lastType, lastResp
+		return lastType, lastResp, envelopes
 	}
 
 	DescribeTable("is incomplete when max_output_tokens cuts the answer",
 		func(stream bool, wantEvent string) {
-			eventType, resp := send(`,"max_output_tokens":1`, stream)
+			eventType, resp, _ := send(`,"max_output_tokens":1`, stream)
 			Expect(eventType).To(Equal(wantEvent))
+			Expect(resp).To(responsesDefaultToolSettings())
 			Expect(resp).To(HaveKeyWithValue("status", api.ResponsesStatusIncomplete))
 			Expect(resp).To(HaveKeyWithValue("usage", And(
 				HaveKeyWithValue("input_tokens_details", And(
@@ -621,13 +651,78 @@ var _ = Describe("responses status at the token limit", func() {
 
 	DescribeTable("stays completed when the answer ends before the limit",
 		func(stream bool, wantEvent string) {
-			eventType, resp := send("", stream)
+			eventType, resp, _ := send("", stream)
 			Expect(eventType).To(Equal(wantEvent))
+			Expect(resp).To(responsesDefaultToolSettings())
 			Expect(resp).To(HaveKeyWithValue("status", api.ResponsesStatusCompleted))
 			Expect(resp).NotTo(HaveKey("incomplete_details"))
 		},
 		Entry("non-streamed", false, ""),
 		Entry("streamed", true, api.ResponsesEventCompleted),
+	)
+
+	const function = `"name":"get_weather","description":"Look up weather","parameters":{"type":"object","properties":{}}`
+	const flatTools = `[{"type":"function",` + function + `,"strict":false}]`
+	const nestedTools = `[{"type":"function","function":{` + function + `,"strict":false}}]`
+	const toolsWithoutStrict = `[{"type":"function",` + function + `}]`
+	const toolsWithStrict = `[{"type":"function",` + function + `,"strict":true}]`
+	const namedChoice = `{"type":"function","name":"get_weather"}`
+
+	DescribeTable("serializes request tool settings in Responses format",
+		func(stream bool, fields, wantChoice, wantTools string, parallel bool) {
+			_, resp, envelopes := send(fields, stream)
+			responses := []map[string]any{resp}
+			if stream {
+				for _, eventType := range []string{api.ResponsesEventCreated, api.ResponsesEventInProgress} {
+					Expect(envelopes).To(HaveKey(eventType))
+					responses = append(responses, envelopes[eventType])
+				}
+			}
+			for _, envelope := range responses {
+				Expect(envelope).To(HaveKeyWithValue("parallel_tool_calls", parallel))
+				Expect(json.Marshal(envelope["tool_choice"])).To(MatchJSON(wantChoice))
+				Expect(json.Marshal(envelope["tools"])).To(MatchJSON(wantTools))
+			}
+		},
+		Entry("preserves an explicit false and a named function", false,
+			`,"parallel_tool_calls":false,"tools":`+flatTools+`,"tool_choice":`+namedChoice, namedChoice, flatTools, false),
+		Entry("flattens legacy tool and selection objects", true,
+			`,"tools":`+nestedTools+`,"tool_choice":{"type":"function","function":{"name":"get_weather"}}`, namedChoice, flatTools, true),
+		Entry("defaults to auto when tools are present", false, `,"tools":`+flatTools, `"auto"`, flatTools, true),
+		Entry("preserves required with an omitted strict setting", true,
+			`,"tools":`+toolsWithoutStrict+`,"tool_choice":"required"`, `"required"`, toolsWithoutStrict, true),
+		Entry("preserves strict true", false, `,"tools":`+toolsWithStrict, `"auto"`, toolsWithStrict, true),
+		Entry("keeps a flat allowed tool selection", true,
+			`,"tools":`+flatTools+`,"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`,
+			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, flatTools, true),
+		Entry("flattens a legacy allowed tool selection", false,
+			`,"tools":`+flatTools+`,"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[{"type":"function","function":{"name":"get_weather"}}]}}`,
+			`{"type":"allowed_tools","mode":"auto","tools":[`+namedChoice+`]}`, flatTools, true),
+		Entry("keeps a flat custom tool selection", false,
+			`,"tools":`+flatTools+`,"tool_choice":{"type":"custom","name":"get_weather"}`,
+			`{"type":"custom","name":"get_weather"}`, flatTools, true),
+		Entry("preserves an explicit no-tool mode and defaults null parallel calls", false,
+			`,"parallel_tool_calls":null,"tools":`+flatTools+`,"tool_choice":"none"`, `"none"`, flatTools, true),
+	)
+
+	DescribeTable("rejects non-boolean parallel_tool_calls",
+		func(value string) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sim := newRunningSim(ctx)
+			c := &Communication{logger: klog.Background(), transport: fakeTransport{}, runtime: &sim.Context, processor: sim}
+			httpCtx := &fasthttp.RequestCtx{}
+			httpCtx.Request.SetRequestURI("/v1/responses")
+			httpCtx.Request.Header.SetContentType("application/json")
+			httpCtx.Request.SetBodyString(fmt.Sprintf(`{"model":%q,"input":"hello","parallel_tool_calls":%s}`, common.TestModelName, value))
+			c.HandleResponses(httpCtx)
+			Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusBadRequest))
+			Expect(string(httpCtx.Response.Body())).To(ContainSubstring("parallel_tool_calls"))
+		},
+		Entry("string", `"false"`),
+		Entry("number", `1`),
+		Entry("object", `{}`),
+		Entry("array", `[]`),
 	)
 })
 
