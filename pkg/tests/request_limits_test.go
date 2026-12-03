@@ -51,6 +51,61 @@ var _ = Describe("Request limits", func() {
 		Expect(openaiError.StatusCode).To(Equal(http.StatusBadRequest))
 	})
 
+	It("rejects top_logprobs above max-logprobs and keeps serving", func() {
+		ctx := context.Background()
+		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName, "--max-logprobs", "5"})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiClient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
+		params.Logprobs = param.NewOpt(true)
+		params.TopLogprobs = param.NewOpt(int64(5))
+		_, err = openaiClient.Chat.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+
+		params.TopLogprobs = param.NewOpt(int64(1000000000000000000))
+		_, err = openaiClient.Chat.Completions.New(ctx, params)
+		Expect(err).To(HaveOccurred())
+		var openaiError *openai.Error
+		Expect(errors.As(err, &openaiError)).To(BeTrue())
+		Expect(openaiError.StatusCode).To(Equal(http.StatusBadRequest))
+
+		params.TopLogprobs = param.NewOpt(int64(5))
+		_, err = openaiClient.Chat.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("rejects logprobs above max-logprobs on /v1/completions and keeps serving", func() {
+		ctx := context.Background()
+		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName, "--max-logprobs", "5"})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiClient, params := getOpenAIClientAndTextParams(client, common.TestModelName, testUserMessage, false)
+		params.Logprobs = param.NewOpt(int64(5))
+		_, err = openaiClient.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+
+		params.Logprobs = param.NewOpt(int64(1000000000000000000))
+		_, err = openaiClient.Completions.New(ctx, params)
+		Expect(err).To(HaveOccurred())
+		var openaiError *openai.Error
+		Expect(errors.As(err, &openaiError)).To(BeTrue())
+		Expect(openaiError.StatusCode).To(Equal(http.StatusBadRequest))
+
+		params.Logprobs = param.NewOpt(int64(5))
+		_, err = openaiClient.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("rejects max-logprobs below 0", func() {
+		ctx := context.Background()
+		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp := postAdminConfig(client, `{"max-logprobs":-1}`)
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+	})
+
 	It("rejects max-n-sequences below 1", func() {
 		ctx := context.Background()
 		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName})

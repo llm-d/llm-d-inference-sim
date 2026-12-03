@@ -39,6 +39,18 @@ func ValidateN(req api.Request, maxN int) *api.Error {
 	return nil
 }
 
+// ValidateLogprobs rejects a requested number of logprobs above maxLogprobs.
+// The value sizes the per-token logprobs, so an unbounded value can crash the
+// process or keep a worker busy without limit.
+func ValidateLogprobs(req api.Request, maxLogprobs int) *api.Error {
+	if logprobs := req.GetLogprobs(); logprobs != nil && *logprobs > maxLogprobs {
+		err := api.NewError(fmt.Sprintf("Requested sample logprobs of %d, which is greater than max allowed: %d",
+			*logprobs, maxLogprobs), fasthttp.StatusBadRequest, nil)
+		return &err
+	}
+	return nil
+}
+
 func validateRequest(req api.Request) *api.Error {
 	if err := validateSamplingParams(req); err != nil {
 		return err
