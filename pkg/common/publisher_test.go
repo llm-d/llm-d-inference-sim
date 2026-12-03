@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"sync/atomic"
 
 	"time"
 
@@ -288,7 +289,7 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer sub.Close()
 
-		receivedEvents := 0
+		var receivedEvents atomic.Int32
 
 		// start listener after delay of 3 seconds
 		go func() {
@@ -306,7 +307,7 @@ var _ = Describe("Publisher", func() {
 				// message should have 3 frames: topic, sequence, payload
 				Expect(msg.Frames).To(HaveLen(3))
 
-				receivedEvents++
+				receivedEvents.Add(1)
 			}
 		}()
 
@@ -336,8 +337,8 @@ var _ = Describe("Publisher", func() {
 		time.Sleep(time.Second)
 
 		// number of received events should be between 2 and 4, depending on timing
-		Expect(receivedEvents).To(BeNumerically(">=", 2))
-		Expect(receivedEvents).To(BeNumerically("<=", 4))
+		Expect(receivedEvents.Load()).To(BeNumerically(">=", 2))
+		Expect(receivedEvents.Load()).To(BeNumerically("<=", 4))
 
 	})
 
