@@ -346,6 +346,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 		"Largest n a /v1/images/generations request may ask for; larger values are rejected with 400")
 	f.IntVar(&config.MaxEmbeddingDimensions, "max-embedding-dimensions", config.MaxEmbeddingDimensions,
 		"Largest dimensions a /v1/embeddings request may ask for; larger values are rejected with 400")
+	f.IntVar(&config.MaxLogprobs, "max-logprobs", config.MaxLogprobs,
+		"Largest number of logprobs a request may ask for; larger values are rejected with 400")
 
 	AddToggle(f, &config.Omni,
 		"omni", "Enable omni mode: emit an image chunk when X-Send-Image header is present", "Disable omni mode")

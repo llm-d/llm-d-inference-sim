@@ -281,6 +281,9 @@ type Configuration struct {
 	MaxImagesPerRequest int `yaml:"max-images-per-request" json:"max-images-per-request" admin:"configurable"`
 	// MaxEmbeddingDimensions is the largest dimensions a /v1/embeddings request may ask for. Default is 65536.
 	MaxEmbeddingDimensions int `yaml:"max-embedding-dimensions" json:"max-embedding-dimensions" admin:"configurable"`
+	// MaxLogprobs is the largest number of logprobs a request may ask for (top_logprobs, or logprobs on
+	// /v1/completions). Default is 20, as vLLM's --max-logprobs.
+	MaxLogprobs int `yaml:"max-logprobs" json:"max-logprobs" admin:"configurable"`
 
 	// MMEncoderOnly defines whether to skip the language component of the model.
 	// Engine-owned (yaml:"-"), like EnableSleepMode: the setting changes the
@@ -548,6 +551,7 @@ func NewConfig() *Configuration {
 		MaxNSequences:              128,
 		MaxImagesPerRequest:        10,
 		MaxEmbeddingDimensions:     65536,
+		MaxLogprobs:                20,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
 		RenderURL:                  "",
@@ -915,6 +919,10 @@ func (c *Configuration) validate() error {
 
 	if c.MaxEmbeddingDimensions < c.DefaultEmbeddingDimensions {
 		return errors.New("max embedding dimensions must be at least the default embedding dimensions")
+	}
+
+	if c.MaxLogprobs < 0 {
+		return errors.New("max logprobs must be at least 0")
 	}
 
 	if c.MaxRequestBodySizeMB < 1 || c.MaxRequestBodySizeMB > 512 {

@@ -457,6 +457,52 @@ var _ = Describe("ValidateN", func() {
 	)
 })
 
+var _ = Describe("ValidateLogprobs", func() {
+	const maxLogprobs = 20
+	chat := func(top int) (api.Request, error) {
+		body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":` + strconv.Itoa(top) + `}`
+		var req ChatCompletionsRequest
+		return &req, json.Unmarshal([]byte(body), &req)
+	}
+	text := func(logprobs int) (api.Request, error) {
+		body := `{"model":"m","prompt":"hi","logprobs":` + strconv.Itoa(logprobs) + `}`
+		var req TextCompletionsParsedRequest
+		return &req, json.Unmarshal([]byte(body), &req)
+	}
+	responses := func(top int) (api.Request, error) {
+		body := `{"model":"m","input":"hi","include":["message.output_text.logprobs"],"top_logprobs":` + strconv.Itoa(top) + `}`
+		var req ResponsesRequest
+		return &req, json.Unmarshal([]byte(body), &req)
+	}
+	DescribeTable("bounds the requested logprobs",
+		func(newReq func(int) (api.Request, error), logprobs int, wantErr bool) {
+			req, err := newReq(logprobs)
+			Expect(err).NotTo(HaveOccurred())
+			if wantErr {
+				Expect(ValidateLogprobs(req, maxLogprobs)).NotTo(BeNil())
+			} else {
+				Expect(ValidateLogprobs(req, maxLogprobs)).To(BeNil())
+			}
+		},
+		Entry("chat completions at the limit", chat, maxLogprobs, false),
+		Entry("chat completions above the limit", chat, maxLogprobs+1, true),
+		Entry("chat completions huge", chat, 1000000000000000000, true),
+		Entry("text completions at the limit", text, maxLogprobs, false),
+		Entry("text completions above the limit", text, maxLogprobs+1, true),
+		Entry("text completions huge", text, 1000000000000000000, true),
+		Entry("responses at the limit", responses, maxLogprobs, false),
+		Entry("responses above the limit", responses, maxLogprobs+1, true),
+		Entry("responses huge", responses, 1000000000000000000, true),
+	)
+
+	It("ignores top_logprobs when logprobs are not requested", func() {
+		body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"top_logprobs":1000000000000000000}`
+		var req ChatCompletionsRequest
+		Expect(json.Unmarshal([]byte(body), &req)).To(Succeed())
+		Expect(ValidateLogprobs(&req, maxLogprobs)).To(BeNil())
+	})
+})
+
 var _ = Describe("Decision API", func() {
 	DescribeTable("rejects malformed JSON and field types during decoding",
 		func(protocol DecisionProtocol, body string, expectedMessage ...string) {

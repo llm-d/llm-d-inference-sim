@@ -47,6 +47,7 @@ The simulator exposes `GET` and `POST` on `/admin/config` for runtime configurat
   - `failure-types` — array of strings from `rate_limit`, `invalid_api_key`, `context_length`, `server_error`, `invalid_request`, `model_not_found`
   - `max-n-sequences`, `max-images-per-request` — integers, at least 1; see [request limits](configuration.md#request-limits)
   - `max-embedding-dimensions` — integer, at least `default-embedding-dimensions`
+  - `max-logprobs` — integer, at least 0
   - `image-emission-rate` — integer in `[0, 100]`; probability that each `/v1/chat/completions` request emits a synthetic image chunk when the simulator is running with `--omni`. 0 disables the rate mechanism (the `X-Send-Image` header still works); 100 means every request gets an image.
   - `reasoning-percentage` — integer in `[0, 100]`; share of each `/v1/chat/completions` response's generated tokens returned as reasoning rather than `content`, the same value as the `--reasoning-percentage` flag. Takes effect on subsequent requests; a request's own `X-Reasoning-Percentage` header still overrides it.
   - `fake-metrics` — partial update of [fake metric](configuration.md#fake-metrics) values. The value is itself a JSON object containing only the metrics to change. Metrics omitted from the request remain unchanged. When the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also switches that process into fake mode (real metrics stop updating); omitted gauges may keep their last real values until a later update sets them.
