@@ -28,6 +28,9 @@ import (
 var tokenizerMngr *TokenizerManager
 
 func TestTokenizer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires Docker to start the vLLM render container")
+	}
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Tokenizer Suite")
 }
