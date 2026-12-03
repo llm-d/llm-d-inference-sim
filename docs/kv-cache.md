@@ -39,6 +39,9 @@ The defaults below apply only once `enable-kvcache` is true. When it is `false` 
 | `zmq-endpoint` | string | `tcp://127.0.0.1:5557` | ZMQ address to publish events. The simulator either dials (active) or listens on (passive) this address. Addresses with "*", "::", "inproc://", and "ipc://" are assumed passive. |
 | `zmq-topic` | string | `""` (generated) | ZMQ topic KV-cache events are published under. Empty uses `kv@<pod-ip>:<serving-port>@<model>`; a non-empty value replaces it verbatim, matching vLLM's static `KVEventsConfig.topic`. Applies to replayed frames as well. All data-parallel ranks share a static topic. |
 | `event-batch-size` | int | `16` | Maximum number of events bundled into a single ZMQ message |
+| `kv-event-flush-interval` | duration | `1s` | Maximum time to buffer events before flushing a partial batch (`0` flushes immediately per event) |
+| `kv-event-delay` | duration | `0s` | Fixed delay added before publishing each event batch over ZMQ |
+| `kv-event-drop-rate` | float | `0` | Probability `[0, 1]` of skipping a live ZMQ PUB send while still advancing sequence numbers (seeded by `--seed`; retained in the replay queue when replay is enabled) |
 | `use-vllm-map-event-format` | bool | `false` | Encode events as msgpack maps with named fields (vLLM PR #42892 format) instead of positional arrays. Set to `true` when the consumer expects the named-field schema. |
 | `kv-events-replay-endpoint` | string | `""` (disabled) | ZMQ ROUTER address to bind for KV events replay requests. See [KV events replay](#kv-events-replay). |
 | `kv-events-replay-queue-size` | int | `1024` | Maximum number of published event batches retained for replay, oldest dropped when full. |
@@ -182,7 +185,7 @@ Emitted when the cache is fully discarded (see [Sleep mode](#sleep-mode-integrat
 
 Events are buffered and sent together for efficiency. A batch is flushed when either:
 - The number of pending events reaches `event-batch-size`, or
-- 1 second elapses since the last flush.
+- `kv-event-flush-interval` (default `1s`) elapses since the last flush. Setting `kv-event-flush-interval` to `0` flushes each event immediately.
 
 ## KV events replay
 

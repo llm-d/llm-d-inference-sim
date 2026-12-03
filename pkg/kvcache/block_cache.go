@@ -32,7 +32,6 @@ import (
 
 const (
 	capacityError      = "the kv cache does not have sufficient capacity to store this request"
-	delay              = time.Second
 	topicNamePrefix    = "kv"
 	topicNameSeparator = "@"
 )
@@ -103,8 +102,14 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 		replayer = newKVEventsReplayer(kvCfg.KVEventsReplayEndpoint, topic, kvCfg.KVEventsReplayQueueSize, logger)
 	}
 
-	eventSender := NewKVEventSender(publisher, topic,
-		eChan, kvCfg.EventBatchSize, delay, encoder, config.Rank, logger, replayer)
+	var dropRNG *common.Random
+	if kvCfg.KVEventDropRate > 0 && kvCfg.KVEventDropRate < 1 {
+		dropRNG = common.NewRandom(config.Seed, config.Port)
+	}
+
+	eventSender := NewKVEventSender(publisher, topic, eChan, kvCfg.EventBatchSize,
+		kvCfg.KVEventFlushInterval, kvCfg.KVEventDelay, kvCfg.KVEventDropRate, dropRNG,
+		encoder, config.Rank, logger, replayer)
 
 	bCache := blockCache{
 		requestToBlocks: make(map[string][]blockKey),

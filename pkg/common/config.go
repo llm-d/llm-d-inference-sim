@@ -265,6 +265,12 @@ type Configuration struct {
 	// StrictRequestValidation enables vLLM-compatible validation for OpenAI completion requests.
 	StrictRequestValidation bool `yaml:"strict" json:"strict"`
 
+	// ReasoningPercentage reserves this share of chat completion tokens for reasoning output.
+	// A zero value preserves the ordinary content-only behavior. The
+	// X-Reasoning-Percentage request header overrides it for a single request,
+	// and POST /admin/config can change it at runtime.
+	ReasoningPercentage int `yaml:"reasoning-percentage" json:"reasoning-percentage" admin:"configurable"`
+
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
 	DefaultEmbeddingDimensions int `yaml:"default-embedding-dimensions" json:"default-embedding-dimensions"`
@@ -364,6 +370,19 @@ type KVCacheConfig struct {
 	// UseVllmMapEventFormat encodes KV cache events as msgpack maps with named fields (vLLM PR #42892 format)
 	// instead of the legacy positional array format. Default is false (legacy array format).
 	UseVllmMapEventFormat bool `json:"use-vllm-map-event-format"`
+
+	// KVEventFlushInterval is the maximum time to buffer KV-cache events before
+	// flushing a partial batch. 0 flushes immediately per event. Defaults to 1s.
+	KVEventFlushInterval time.Duration `json:"kv-event-flush-interval"`
+
+	// KVEventDelay adds a fixed delay before publishing each KV-cache event batch
+	// over ZMQ. Defaults to 0s.
+	KVEventDelay time.Duration `json:"kv-event-delay"`
+
+	// KVEventDropRate is the probability [0, 1] of skipping a live ZMQ PUB send
+	// for an event batch while still advancing its sequence number (seeded by --seed).
+	// Defaults to 0.
+	KVEventDropRate float64 `json:"kv-event-drop-rate"`
 }
 
 // ToolCallConfig groups the tool-call generation parameters.
@@ -706,6 +725,9 @@ func (c *Configuration) validate() error {
 
 	if c.Mode != ModeEcho && c.Mode != ModeRandom {
 		return fmt.Errorf("invalid mode '%s', valid values are 'random' and 'echo'", c.Mode)
+	}
+	if c.ReasoningPercentage < 0 || c.ReasoningPercentage > 100 {
+		return fmt.Errorf("reasoning-percentage must be between 0 and 100, got %d", c.ReasoningPercentage)
 	}
 	if c.Port <= 0 || c.Port > 65535 {
 		return fmt.Errorf("invalid port '%d'", c.Port)
