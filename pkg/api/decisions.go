@@ -170,3 +170,28 @@ type SGLangSystemOneAnswer struct {
 	Probabilities map[string]float64         `json:"probabilities,omitempty"`
 	XLabelMass    float64                    `json:"x_label_mass"`
 }
+
+type SGLangDecisionsResponse struct {
+	Object              string                          `json:"object"`
+	Model               string                          `json:"model"`
+	PromptFormatVersion int                             `json:"prompt_format_version"`
+	Answers             map[string]SGLangDecisionAnswer `json:"answers"`
+	Usage               SGLangDecisionUsage             `json:"usage"`
+}
+
+type SGLangDecisionAnswer struct {
+	Type           string             `json:"type"`
+	Probabilities  map[string]float64 `json:"probabilities"`
+	LabelMass      float64            `json:"label_mass"`
+	Choice         *string            `json:"choice,omitempty"`
+	Score          *float64           `json:"score,omitempty"`
+	PromptTokenIDs []uint32           `json:"prompt_token_ids,omitempty"`
+	LabelTokenIDs  []uint32           `json:"label_token_ids,omitempty"`
+}
+
+type SGLangDecisionUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	ReasoningTokens  int `json:"reasoning_tokens"`
+}

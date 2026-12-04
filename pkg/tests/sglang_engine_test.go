@@ -325,6 +325,79 @@ var _ = Describe("sglang engine", func() {
 		Expect(string(result["object"])).To(Equal(`"error"`))
 	})
 
+	It("Should serve Decisions with keyed answers, prompt version, and OpenAI usage", func() {
+		body := `{"model":"requested","input":{"text":"test"},"prompt_format_version":1,
+			"temperature":2,"return_prompt_token_ids":true,"questions":[
+				{"id":"team","type":"choice","question":"Who?","options":[{"name":"billing"},{"name":"shipping"}]},
+				{"id":"level","type":"score","question":"How much?","levels":["low","high"]},
+				{"id":"urgent","type":"yes_no","question":"Urgent?","no":{"why":"routine"}}
+			]}`
+		resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result api.SGLangDecisionsResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result.Object).To(Equal("decisions"))
+		Expect(result.Model).To(Equal("requested"))
+		Expect(result.PromptFormatVersion).To(Equal(1))
+		Expect(result.Answers).To(HaveLen(3))
+		choice := result.Answers["team"]
+		Expect(choice.Choice).NotTo(BeNil())
+		Expect(*choice.Choice).To(Equal("billing"))
+		Expect(choice.LabelMass).To(Equal(1.0))
+		Expect(choice.Probabilities["billing"]).To(BeNumerically("~", 0.585786, 0.000001))
+		score := result.Answers["level"].Score
+		Expect(score).NotTo(BeNil())
+		Expect(*score).To(BeNumerically("~", 0.414214, 0.000001))
+		Expect(result.Answers["urgent"].Choice).To(BeNil())
+		Expect(result.Answers["urgent"].Probabilities).To(HaveKey("yes"))
+		promptTokens := 0
+		for _, answer := range result.Answers {
+			Expect(answer.PromptTokenIDs).NotTo(BeEmpty())
+			Expect(answer.LabelTokenIDs).To(HaveLen(2))
+			Expect(answer.LabelTokenIDs[0]).NotTo(Equal(answer.LabelTokenIDs[1]))
+			promptTokens += len(answer.PromptTokenIDs)
+		}
+		Expect(result.Usage.PromptTokens).To(Equal(promptTokens))
+		Expect(result.Usage.TotalTokens).To(Equal(promptTokens))
+		Expect(result.Usage.CompletionTokens).To(BeZero())
+	})
+
+	It("Should default the Decisions model and omit token IDs unless requested", func() {
+		body := `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`
+		resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result api.SGLangDecisionsResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result.Model).To(Equal("default"))
+		Expect(result.Answers["q"].PromptTokenIDs).To(BeNil())
+		Expect(result.Answers["q"].LabelTokenIDs).To(BeNil())
+	})
+
+	DescribeTable("Should reject invalid Decisions with SGLang's 400 error object",
+		func(body string) {
+			resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+			var result map[string]json.RawMessage
+			Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+			Expect(string(result["object"])).To(Equal(`"error"`))
+		},
+		Entry("unknown request field", `{"input":"x","unexpected":true,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("unknown question field", `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"Valid?","unexpected":true}]}`),
+		Entry("duplicate IDs", `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"A?"},{"id":"q","type":"yes_no","question":"B?"}]}`),
+		Entry("zero temperature", `{"input":"x","temperature":0,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("unsupported version", `{"input":"x","prompt_format_version":2,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("images", `{"input":"x","images":[{"url":"image.png"}],"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("vLLM predicate", `{"model":"m","input":"x","questions":[{"type":"predicate","instructions":"Valid?"}]}`),
+		Entry("too few options", `{"input":"x","questions":[{"id":"q","type":"choice","question":"Valid?","options":[{"name":"one"}]}]}`),
+		Entry("too few score levels", `{"input":"x","questions":[{"id":"q","type":"score","question":"Valid?","levels":["low"]}]}`),
+	)
+
 	It("Should serve the routes sglang has: /tokenize and /v1/messages/count_tokens", func() {
 		for path, body := range map[string]string{
 			"/tokenize": `{"model":"` + common.TestModelName + `","prompt":"hi"}`,

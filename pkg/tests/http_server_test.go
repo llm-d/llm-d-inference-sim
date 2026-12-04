@@ -1337,7 +1337,7 @@ func TestDecisionAPI(t *testing.T) {
 			status int
 		}{
 			{"/v1/systemone", http.StatusUnprocessableEntity},
-			{"/v1/decisions", http.StatusNotFound},
+			{"/v1/decisions", http.StatusBadRequest},
 		} {
 			resp, err := client.Post("http://localhost"+tc.path, "application/json", strings.NewReader(`{}`))
 			g.Expect(err).NotTo(HaveOccurred())

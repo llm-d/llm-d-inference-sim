@@ -993,6 +993,18 @@ func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseCon
 			Usage: api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: 0},
 		}
 	}
+	if b.request.Protocol == endpoint.SGLangDecisionsProtocol {
+		return api.SGLangDecisionsResponse{
+			Object:              "decisions",
+			Model:               b.request.SGLangDecisionsModel(),
+			PromptFormatVersion: endpoint.SGLangDecisionPromptVersion,
+			Answers:             b.request.SGLangDecisionsAnswers(contexts),
+			Usage: api.SGLangDecisionUsage{
+				PromptTokens: usage.PromptTokens,
+				TotalTokens:  usage.PromptTokens,
+			},
+		}
+	}
 	if b.request.Protocol == endpoint.DecisionsProtocol {
 		return api.DecisionsResponse{
 			Model: model, Answers: b.request.DecisionAnswers(),

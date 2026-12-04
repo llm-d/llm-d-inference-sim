@@ -480,7 +480,7 @@ Structure of requests/responses
     - **response**
         - answers (object keyed by question ID, in request order)
         - usage
-- `/v1/decisions`
+- `/v1/decisions` with `--engine vllm`
     - **request**
         - model (required)
         - input (required text or user messages)
@@ -713,5 +713,22 @@ curl http://localhost:8000/v1/systemone \
     "questions": {
       "team": {"type": "choice", "criteria": {"billing": null, "shipping": null}}
     }
+  }'
+```
+
+### SGLang Decisions
+
+With `--engine sglang`, send an `input` (nonblank text, object, or array) and a `questions` array to `POST /v1/decisions`. Each question has a distinct `id`, a `question`, and a `type` of `choice`, `score`, or `yes_no`. Choice questions accept 2 to 26 named options. Score questions accept 2 to 10 levels. The model defaults to `"default"` and the served prompt format version is 1.
+
+Answers are keyed by question ID and contain probabilities and a synthetic `label_mass` of 1. A positive `temperature` scales probabilities. Setting `return_prompt_token_ids` returns the simulated prompt IDs and the candidate label token IDs. Usage reports prompt tokens with zero completion tokens. Invalid requests and image inputs return HTTP 400.
+
+```bash
+curl http://localhost:8000/v1/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "input": "Billing",
+    "questions": [
+      {"id":"team","type":"choice","question":"Which team?","options":[{"name":"billing"},{"name":"shipping"}]}
+    ]
   }'
 ```

@@ -209,6 +209,15 @@ func writeSystemOneSchemaError(ctx *fasthttp.RequestCtx, schemaErr *endpoint.SGL
 	ctx.SetBody(body)
 }
 
+func (c *Communication) HandleSGLangDecisions(ctx *fasthttp.RequestCtx) {
+	if !sglangDecisionJSON(ctx) {
+		err := api.NewError("Unsupported Media Type: Only 'application/json' is allowed", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &err, false)
+		return
+	}
+	c.handleDecision(ctx, endpoint.SGLangDecisionsProtocol)
+}
+
 func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
 	c.handleDecision(ctx, endpoint.DecisionsProtocol)
 }
@@ -397,7 +406,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
 		var schemaErr *endpoint.SGLangSystemOneSchemaError
-		if errors.As(err, &schemaErr) {
+		if path == "/v1/systemone" && errors.As(err, &schemaErr) {
 			writeSystemOneSchemaError(ctx, schemaErr)
 			return
 		}

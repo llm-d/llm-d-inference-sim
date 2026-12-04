@@ -43,6 +43,7 @@ const objectError = "error"
 // not at sglang's /ready.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
 	r.POST("/v1/systemone", comm.HandleSGLangSystemOne)
+	r.POST("/v1/decisions", comm.HandleSGLangDecisions)
 }
 
 // BindGRPC reports that this engine has no gRPC surface: sglang has no
