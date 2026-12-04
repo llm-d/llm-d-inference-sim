@@ -237,6 +237,167 @@ var _ = Describe("sglang engine", func() {
 		Entry("completions derender", http.MethodPost, "/v1/completions/derender"),
 	)
 
+	It("Should serve System One with SGLang's response shape and served model", func() {
+		body := `{"model":"a-different-name","state":"test","questions":{
+			"choice":{"type":"choice","criteria":{"first":null,"second":"other"}},
+			"score":{"type":"score","criteria":[{"label":"low"},"high"]},
+			"noul":{"type":"noul","instructions":"Is this a test?"}}}`
+		resp, err := client.Post(baseURL+"/systemone", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result map[string]json.RawMessage
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result).To(HaveLen(3))
+		Expect(string(result["model"])).To(Equal(fmt.Sprintf("%q", common.TestModelName)))
+		var usage api.DecisionUsage
+		Expect(json.Unmarshal(result["usage"], &usage)).To(Succeed())
+		Expect(usage.InputTokens).To(BeNumerically(">", 0))
+		Expect(usage.OutputTokens).To(BeZero())
+		var answers map[string]map[string]json.RawMessage
+		Expect(json.Unmarshal(result["answers"], &answers)).To(Succeed())
+		Expect(answers).To(HaveLen(3))
+		Expect(string(answers["choice"]["choice"])).To(Equal(`"first"`))
+		Expect(string(answers["choice"]["x_label_mass"])).To(Equal("1"))
+		Expect(string(answers["choice"]["probabilities"])).To(MatchJSON(`{"first":0.6666666666666666,"second":0.3333333333333333}`))
+		Expect(string(answers["score"]["legend"])).To(MatchJSON(`{"0":{"label":"low"},"1":"high"}`))
+		Expect(answers["noul"]).To(HaveKey("noul"))
+		Expect(answers["noul"]).NotTo(HaveKey("probabilities"))
+		Expect(answers["noul"]).NotTo(HaveKey("confidence"))
+	})
+
+	DescribeTable("Should reject System One schema errors with a detail list",
+		func(body, errorType, loc string) {
+			resp, err := client.Post(baseURL+"/systemone", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+			Expect(resp.StatusCode).To(Equal(http.StatusUnprocessableEntity))
+			var result struct {
+				Detail []map[string]json.RawMessage `json:"detail"`
+			}
+			Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+			Expect(result.Detail).NotTo(BeEmpty())
+			Expect(string(result.Detail[0]["type"])).To(Equal(fmt.Sprintf("%q", errorType)))
+			Expect(string(result.Detail[0]["loc"])).To(MatchJSON(loc))
+			Expect(result.Detail[0]).To(HaveKey("msg"))
+			Expect(result.Detail[0]).NotTo(HaveKey("input"))
+		},
+		Entry("missing model", `{"state":"x","questions":{"q":{"type":"choice","criteria":{"a":null}}}}`,
+			"missing", `["body","model"]`),
+		Entry("null model", `{"model":null,"state":"x","questions":{"q":{"type":"choice","criteria":{"a":null}}}}`,
+			"string_type", `["body","model"]`),
+		Entry("refused field", `{"model":"m","state":"x","temperature":1,"questions":{"q":{"type":"choice","criteria":{"a":null}}}}`,
+			"value_error", `["body","temperature"]`),
+		Entry("unknown question field", `{"model":"m","state":"x","questions":{"q":{"type":"choice","criteria":{"a":null},"typo":1}}}`,
+			"extra_forbidden", `["body","questions","q","choice","typo"]`),
+		Entry("empty noul question", `{"model":"m","state":"x","questions":{"q":{"type":"noul"}}}`,
+			"value_error", `["body","questions","q","noul"]`),
+		Entry("blank score level", `{"model":"m","state":"x","questions":{"q":{"type":"score","criteria":[" "]}}}`,
+			"value_error", `["body","questions","q","score","criteria",0]`),
+		Entry("malformed JSON", `{!`, "json_invalid", `["body",1]`),
+	)
+
+	It("Should serve more than 64 System One questions", func() {
+		questions := make(map[string]any, 65)
+		for i := range 65 {
+			questions[fmt.Sprintf("q%d", i)] = map[string]string{"type": "noul", "instructions": "Is this a test?"}
+		}
+		body, err := json.Marshal(map[string]any{"model": common.TestModelName, "state": "x", "questions": questions})
+		Expect(err).NotTo(HaveOccurred())
+		resp, err := client.Post(baseURL+"/systemone", "application/json", bytes.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result api.SGLangSystemOneResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result.Answers).To(HaveLen(65))
+		Expect(result.Answers["q64"].Noul).NotTo(BeNil())
+	})
+
+	It("Should reject System One images with SGLang's 400 error object", func() {
+		body := `{"model":"m","state":"x","images":["image.png"],"questions":{"q":{"type":"choice","criteria":{"a":null}}}}`
+		resp, err := client.Post(baseURL+"/systemone", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+		var result map[string]json.RawMessage
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(string(result["object"])).To(Equal(`"error"`))
+	})
+
+	It("Should serve Decisions with keyed answers, prompt version, and OpenAI usage", func() {
+		body := `{"model":"requested","input":{"text":"test"},"prompt_format_version":1,
+			"temperature":2,"return_prompt_token_ids":true,"questions":[
+				{"id":"team","type":"choice","question":"Who?","options":[{"name":"billing"},{"name":"shipping"}]},
+				{"id":"level","type":"score","question":"How much?","levels":["low","high"]},
+				{"id":"urgent","type":"yes_no","question":"Urgent?","no":{"why":"routine"}}
+			]}`
+		resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result api.SGLangDecisionsResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result.Object).To(Equal("decisions"))
+		Expect(result.Model).To(Equal("requested"))
+		Expect(result.PromptFormatVersion).To(Equal(1))
+		Expect(result.Answers).To(HaveLen(3))
+		choice := result.Answers["team"]
+		Expect(choice.Choice).NotTo(BeNil())
+		Expect(*choice.Choice).To(Equal("billing"))
+		Expect(choice.LabelMass).To(Equal(1.0))
+		Expect(choice.Probabilities["billing"]).To(BeNumerically("~", 0.585786, 0.000001))
+		score := result.Answers["level"].Score
+		Expect(score).NotTo(BeNil())
+		Expect(*score).To(BeNumerically("~", 0.414214, 0.000001))
+		Expect(result.Answers["urgent"].Choice).To(BeNil())
+		Expect(result.Answers["urgent"].Probabilities).To(HaveKey("yes"))
+		promptTokens := 0
+		for _, answer := range result.Answers {
+			Expect(answer.PromptTokenIDs).NotTo(BeEmpty())
+			Expect(answer.LabelTokenIDs).To(HaveLen(2))
+			Expect(answer.LabelTokenIDs[0]).NotTo(Equal(answer.LabelTokenIDs[1]))
+			promptTokens += len(answer.PromptTokenIDs)
+		}
+		Expect(result.Usage.PromptTokens).To(Equal(promptTokens))
+		Expect(result.Usage.TotalTokens).To(Equal(promptTokens))
+		Expect(result.Usage.CompletionTokens).To(BeZero())
+	})
+
+	It("Should default the Decisions model and omit token IDs unless requested", func() {
+		body := `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`
+		resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var result api.SGLangDecisionsResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+		Expect(result.Model).To(Equal("default"))
+		Expect(result.Answers["q"].PromptTokenIDs).To(BeNil())
+		Expect(result.Answers["q"].LabelTokenIDs).To(BeNil())
+	})
+
+	DescribeTable("Should reject invalid Decisions with SGLang's 400 error object",
+		func(body string) {
+			resp, err := client.Post(baseURL+"/decisions", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+			var result map[string]json.RawMessage
+			Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+			Expect(string(result["object"])).To(Equal(`"error"`))
+		},
+		Entry("unknown request field", `{"input":"x","unexpected":true,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("unknown question field", `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"Valid?","unexpected":true}]}`),
+		Entry("duplicate IDs", `{"input":"x","questions":[{"id":"q","type":"yes_no","question":"A?"},{"id":"q","type":"yes_no","question":"B?"}]}`),
+		Entry("zero temperature", `{"input":"x","temperature":0,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("unsupported version", `{"input":"x","prompt_format_version":2,"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("images", `{"input":"x","images":[{"url":"image.png"}],"questions":[{"id":"q","type":"yes_no","question":"Valid?"}]}`),
+		Entry("vLLM predicate", `{"model":"m","input":"x","questions":[{"type":"predicate","instructions":"Valid?"}]}`),
+		Entry("too few options", `{"input":"x","questions":[{"id":"q","type":"choice","question":"Valid?","options":[{"name":"one"}]}]}`),
+		Entry("too few score levels", `{"input":"x","questions":[{"id":"q","type":"score","question":"Valid?","levels":["low"]}]}`),
+	)
+
 	It("Should serve the routes sglang has: /tokenize and /v1/messages/count_tokens", func() {
 		for path, body := range map[string]string{
 			"/tokenize": `{"model":"` + common.TestModelName + `","prompt":"hi"}`,

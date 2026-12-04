@@ -984,6 +984,27 @@ func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseCon
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	model := contexts[0].DisplayModel()
+	if b.request.Protocol == endpoint.SGLangSystemOneProtocol {
+		return api.SGLangSystemOneResponse{
+			Model:   b.request.DefaultModel,
+			Answers: b.request.SGLangSystemOneAnswers(),
+			// The simulated worker emits a token to drive timing; SGLang reports
+			// no generated output tokens on this endpoint.
+			Usage: api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: 0},
+		}
+	}
+	if b.request.Protocol == endpoint.SGLangDecisionsProtocol {
+		return api.SGLangDecisionsResponse{
+			Object:              "decisions",
+			Model:               b.request.SGLangDecisionsModel(),
+			PromptFormatVersion: endpoint.SGLangDecisionPromptVersion,
+			Answers:             b.request.SGLangDecisionsAnswers(contexts),
+			Usage: api.SGLangDecisionUsage{
+				PromptTokens: usage.PromptTokens,
+				TotalTokens:  usage.PromptTokens,
+			},
+		}
+	}
 	if b.request.Protocol == endpoint.DecisionsProtocol {
 		return api.DecisionsResponse{
 			Model: model, Answers: b.request.DecisionAnswers(),
