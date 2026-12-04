@@ -229,8 +229,8 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 // last block hash. If the request does not exist, returns false in the third
 // return value
 func (bc *blockCache) requestBlocks(requestID string) (count int, last uint64, exists bool) {
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
 	blocks, requestExists := bc.requestToBlocks[requestID]
 	if requestExists && len(blocks) > 0 {
 		return len(blocks), blocks[len(blocks)-1].hash, true
