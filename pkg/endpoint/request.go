@@ -81,6 +81,7 @@ type RequestContext interface {
 	StartProcessingTime() time.Time
 	tokenize() *api.Error
 	kvCacheOnRequestStart(minHitRate float64) (stats metrics.PrefixCacheQueried, started bool, serverError *api.Error)
+	KVCacheOnTokenGenerated(outputTokens []uint32)
 	KVCacheOnRequestEnd()
 	createToolCalls() ([]api.ToolCall, int, string, error)
 	createStructuredOutput() (*api.Tokenized, string, error)
@@ -377,6 +378,10 @@ func (reqCtx *baseRequestContext) kvCacheOnRequestStart(minHitRate float64) (sta
 	started bool, oaiServerError *api.Error) {
 	return reqCtx.runtime.KVCacheOnRequestStart(kvCacheRequest{Request: reqCtx.Request(), id: reqCtx.kvCacheID()},
 		minHitRate)
+}
+
+func (reqCtx *baseRequestContext) KVCacheOnTokenGenerated(outputTokens []uint32) {
+	reqCtx.runtime.KVCacheOnTokenGenerated(kvCacheRequest{Request: reqCtx.Request(), id: reqCtx.kvCacheID()}, outputTokens)
 }
 
 func (reqCtx *baseRequestContext) KVCacheOnRequestEnd() {

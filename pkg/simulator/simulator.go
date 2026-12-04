@@ -535,10 +535,13 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						buf.Strings = append(buf.Strings, respCtx.ResponseTokens().Strings[i])
 					}
 					generated++
+
+					reqCtx.KVCacheOnTokenGenerated(respCtx.ResponseTokens().Tokens[:i])
 					flush(i, n, nil, i == n-1)
 				}
 			} else {
 				toolCalls := respCtx.ToolCalls()
+				var emitted []uint32
 				for tcIdx, tc := range toolCalls {
 					// Tool calls are only supported in HTTP at the moment, so we assume that we always
 					// have string tokenized arguments
@@ -554,6 +557,9 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						buf.Tokens = append(buf.Tokens, token)
 						buf.Strings = append(buf.Strings, args.Strings[i])
 						generated++
+
+						reqCtx.KVCacheOnTokenGenerated(emitted)
+						emitted = append(emitted, token)
 						flush(i, n, &toolCalls[tcIdx], tcIdx == len(toolCalls)-1 && i == n-1)
 					}
 				}
