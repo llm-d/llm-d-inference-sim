@@ -1329,14 +1329,20 @@ func TestDecisionAPI(t *testing.T) {
 		g.Expect(resp.Header).NotTo(HaveKey(communication.RequestIDHeader))
 	})
 
-	t.Run("decision routes are vLLM-only", func(t *testing.T) {
+	t.Run("sglang decision routes", func(t *testing.T) {
 		g := NewWithT(t)
 		sim, client := startDecisionTestServer(t, "sglang")
-		for _, path := range []string{"/v1/systemone", "/v1/decisions"} {
-			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(`{}`))
+		for _, tc := range []struct {
+			path   string
+			status int
+		}{
+			{"/v1/systemone", http.StatusUnprocessableEntity},
+			{"/v1/decisions", http.StatusNotFound},
+		} {
+			resp, err := client.Post("http://localhost"+tc.path, "application/json", strings.NewReader(`{}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(resp.Body.Close()).To(Succeed())
-			g.Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+			g.Expect(resp.StatusCode).To(Equal(tc.status), "path: %s", tc.path)
 		}
 		g.Expect(sim.OpenRequests()).To(BeZero())
 	})
