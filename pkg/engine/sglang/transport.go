@@ -39,10 +39,11 @@ const objectError = "error"
 // BindHTTP registers the sglang-specific HTTP routes on r, on top of the common
 // routes comm's own HTTP server already registers. sglang's native routes
 // (/generate, /get_model_info, /get_server_info, /flush_cache, /ready) are not
-// simulated, so only the engine-neutral OpenAI-compatible surface is served.
-// Readiness is therefore probed at the core's /health/ready, not at sglang's
-// /ready.
-func (Engine) BindHTTP(*fasthttprouter.Router, *communication.Communication) {}
+// simulated. Readiness is therefore probed at the core's /health/ready,
+// not at sglang's /ready.
+func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
+	r.POST("/v1/systemone", comm.HandleSGLangSystemOne)
+}
 
 // BindGRPC reports that this engine has no gRPC surface: sglang has no
 // equivalent of vLLM's gRPC engine service, so no gRPC listener is opened and

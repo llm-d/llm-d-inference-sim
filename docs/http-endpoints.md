@@ -472,7 +472,7 @@ Structure of requests/responses
             - nixl_agent_metadata_b64
             - metadata (placeholder metadata of the item, e.g. `image_grid_thw`; see [Render endpoints](#render-endpoints))
 
-- `/v1/systemone`
+- `/v1/systemone` with `--engine vllm`
     - **request**
         - model (optional)
         - state (required)
@@ -667,7 +667,9 @@ Detokenization depends on the active tokenizer (selected automatically based on 
 
 ## Decision APIs
 
-Requires `--engine vllm`. See [vLLM Decision APIs](https://docs.vllm.ai/en/latest/models/structured_decisions_models/#online-serving).
+### vLLM
+
+See [vLLM Decision APIs](https://docs.vllm.ai/en/latest/models/structured_decisions_models/#online-serving).
 
 - Text-only; no streaming, thinking or prompt token IDs. System One ignores `priority` and `request_id`.
 - Probabilities normalize weights `n, ..., 1`; scores use probability-weighted, zero-based indices. Confidence uses label mass `1`; predicates omit confidence. These are simulated results, not model predictions.
@@ -693,5 +695,23 @@ curl http://localhost:8000/v1/decisions \
     "questions": [
       {"type": "predicate", "instructions": "Urgent?"}
     ]
+  }'
+```
+
+### SGLang System One
+
+With `--engine sglang`, send a `model`, a `state` (string, object, or array), and a `questions` object to `POST /v1/systemone`. Choice questions accept 1 to 255 options. Score questions accept 1 to 10 levels. The response contains the served model name, answers keyed by question ID, and usage with `output_tokens: 0`.
+
+The simulator models ordinary answer labels with a synthetic `x_label_mass` of 1. Schema errors return HTTP 422 with a `detail` array containing the first validation error. Images require a multimodal model and return HTTP 400 in the simulator.
+
+```bash
+curl http://localhost:8000/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "test-model",
+    "state": "Billing",
+    "questions": {
+      "team": {"type": "choice", "criteria": {"billing": null, "shipping": null}}
+    }
   }'
 ```
