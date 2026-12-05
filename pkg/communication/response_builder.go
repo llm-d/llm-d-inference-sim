@@ -140,6 +140,20 @@ func aggregateUsage(respCtxPerChoice []endpoint.ResponseContext) *api.Usage {
 	return agg
 }
 
+func aggregateChatUsage(respCtxPerChoice []endpoint.ResponseContext) *api.Usage {
+	usage := aggregateUsage(respCtxPerChoice)
+	details := &api.CompletionTokensDetails{}
+	for _, rc := range respCtxPerChoice {
+		count := rc.ReasoningTokenCount()
+		if tokens := rc.ResponseTokens(); tokens != nil && count > len(tokens.Strings) {
+			count = len(tokens.Strings)
+		}
+		details.ReasoningTokens += count
+	}
+	usage.CompletionTokensDetails = details
+	return usage
+}
+
 // baseRespBuilder provides default no-op and nil implementations for the
 // responseBuilder interface. Embed it in concrete builders to avoid repeating
 // shared boilerplate; override only what differs.
@@ -283,7 +297,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
 	baseResp := api.CreateBaseCompletionsResponse(
-		time.Now().Unix(), respCtx.DisplayModel(), aggregateUsage(respCtxPerChoice), respCtx.RequestID(), respCtx.DoRemoteDecode())
+		time.Now().Unix(), respCtx.DisplayModel(), aggregateChatUsage(respCtxPerChoice), respCtx.RequestID(), respCtx.DoRemoteDecode())
 	baseResp.Object = api.ChatCompletionObject
 
 	choices := make([]api.ChatRespChoice, len(tokens))
@@ -372,7 +386,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 		return nil
 	}
 	baseChunk := api.CreateBaseCompletionsResponse(
-		respCtx.CreationTime(), respCtx.DisplayModel(), aggregateUsage(respCtxPerChoice), respCtx.RequestID(), false)
+		respCtx.CreationTime(), respCtx.DisplayModel(), aggregateChatUsage(respCtxPerChoice), respCtx.RequestID(), false)
 	baseChunk.Object = api.ChatCompletionChunkObject
 	return &jsonDataChunk{data: api.CreateChatCompletionsResponse(baseChunk, []api.ChatRespChoice{})}
 }
