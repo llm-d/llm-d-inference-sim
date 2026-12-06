@@ -94,7 +94,7 @@ Structure of requests/responses
         - usage
           - prompt_tokens
           - completion_tokens
-          - completion_tokens_details
+          - completion_tokens_details (always present for SGLang; present for vLLM only with `--enable-reasoning-parser`)
             - reasoning_tokens (sum of tokens emitted as reasoning across choices, zero when none)
           - total_tokens
           - prompt_tokens_details

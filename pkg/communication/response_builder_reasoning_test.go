@@ -57,7 +57,7 @@ func (t reasoningTransport) ReasoningFieldName() string { return t.field }
 
 var _ = Describe("chat completion reasoning usage", func() {
 	DescribeTable("reports the emitted reasoning split for both engines",
-		func(field string, reasoning int) {
+		func(field string, includeDetails bool, reasoning int) {
 			tokens := api.Tokenized{Strings: []string{"one", "two", "three", "four"}}
 			contexts := []endpoint.ResponseContext{
 				&reasoningRespCtx{cachedPromptRespCtx: &cachedPromptRespCtx{usage: api.Usage{
@@ -65,7 +65,7 @@ var _ = Describe("chat completion reasoning usage", func() {
 				&reasoningRespCtx{cachedPromptRespCtx: &cachedPromptRespCtx{usage: api.Usage{
 					PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7}}, tokens: &tokens, reasoning: reasoning, sendUsage: true},
 			}
-			builder := &chatComplHTTPRespBuilder{transport: reasoningTransport{field: field}}
+			builder := &chatComplHTTPRespBuilder{transport: reasoningTransport{field: field}, includeReasoningUsage: includeDetails}
 			response := builder.createResponse(contexts, []api.Tokenized{tokens, tokens})
 			data, err := json.Marshal(response)
 			Expect(err).NotTo(HaveOccurred())
@@ -73,7 +73,7 @@ var _ = Describe("chat completion reasoning usage", func() {
 				Usage struct {
 					PromptTokens            int `json:"prompt_tokens"`
 					CompletionTokens        int `json:"completion_tokens"`
-					CompletionTokensDetails struct {
+					CompletionTokensDetails *struct {
 						ReasoningTokens int `json:"reasoning_tokens"`
 					} `json:"completion_tokens_details"`
 				} `json:"usage"`
@@ -81,8 +81,14 @@ var _ = Describe("chat completion reasoning usage", func() {
 			Expect(json.Unmarshal(data, &wire)).To(Succeed())
 			Expect(wire.Usage.PromptTokens).To(Equal(3))
 			Expect(wire.Usage.CompletionTokens).To(Equal(8))
-			Expect(wire.Usage.CompletionTokensDetails.ReasoningTokens).To(Equal(reasoning * 2))
-			Expect(string(data)).To(ContainSubstring(`"completion_tokens_details":{"reasoning_tokens":`))
+			if includeDetails {
+				Expect(wire.Usage.CompletionTokensDetails).NotTo(BeNil())
+				Expect(wire.Usage.CompletionTokensDetails.ReasoningTokens).To(Equal(reasoning * 2))
+				Expect(string(data)).To(ContainSubstring(`"completion_tokens_details":{"reasoning_tokens":`))
+			} else {
+				Expect(wire.Usage.CompletionTokensDetails).To(BeNil())
+				Expect(string(data)).NotTo(ContainSubstring(`"completion_tokens_details"`))
+			}
 			if reasoning > 0 {
 				Expect(string(data)).To(ContainSubstring(`"` + field + `":"onetwo"`))
 			}
@@ -91,14 +97,19 @@ var _ = Describe("chat completion reasoning usage", func() {
 			Expect(chunk).NotTo(BeNil())
 			chunkData, err := chunk.SSEBytes()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(string(chunkData)).To(ContainSubstring(`"reasoning_tokens":`))
 			Expect(string(chunkData)).To(ContainSubstring(`"completion_tokens":8`))
-			Expect(string(chunkData)).To(ContainSubstring(fmt.Sprintf(`"reasoning_tokens":%d`, reasoning*2)))
+			if includeDetails {
+				Expect(string(chunkData)).To(ContainSubstring(fmt.Sprintf(`"reasoning_tokens":%d`, reasoning*2)))
+			} else {
+				Expect(string(chunkData)).NotTo(ContainSubstring(`"completion_tokens_details"`))
+			}
 		},
-		Entry("vLLM without reasoning", api.ReasoningField, 0),
-		Entry("vLLM with reasoning", api.ReasoningField, 2),
-		Entry("SGLang without reasoning", api.ReasoningContentField, 0),
-		Entry("SGLang with reasoning", api.ReasoningContentField, 2),
+		Entry("vLLM without a parser or reasoning", api.ReasoningField, false, 0),
+		Entry("vLLM without a parser, with reasoning", api.ReasoningField, false, 2),
+		Entry("vLLM with a parser, without reasoning", api.ReasoningField, true, 0),
+		Entry("vLLM with a parser and reasoning", api.ReasoningField, true, 2),
+		Entry("SGLang without reasoning", api.ReasoningContentField, true, 0),
+		Entry("SGLang with reasoning", api.ReasoningContentField, true, 2),
 	)
 
 	It("omits a final usage chunk when include_usage is disabled", func() {
