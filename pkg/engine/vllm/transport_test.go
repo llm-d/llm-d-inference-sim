@@ -60,6 +60,17 @@ var _ = Describe("error bodies", func() {
 	)
 })
 
+// vLLM has no waiting-queue limit, so the simulator's own 429 stands, and a
+// streaming request that fails before producing content gets the error's status.
+var _ = Describe("full waiting queue", func() {
+	It("should reject with 429 and never report it in band", func() {
+		Expect(New().QueueFullStatus()).To(Equal(429))
+		for _, route := range []api.ErrorRoute{api.ErrorRouteDefault, api.ErrorRouteResponses, api.ErrorRouteMessages} {
+			Expect(New().StreamErrorInBand(api.NewError("queue is full", 429, nil), route)).To(BeFalse())
+		}
+	})
+})
+
 // vLLM has no equivalent of sglang's matched_stop: every Decorate* hook
 // returns its choice unchanged.
 var _ = Describe("choice decoration", func() {

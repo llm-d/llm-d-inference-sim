@@ -73,6 +73,10 @@ names none of these three and declares no engine, so it loads under either.
 `max-running-requests` and `max-queued-requests` are SGLang's own. vLLM has no counterpart for the queue
 limit, so under vLLM that one carries the simulator's own name.
 
+A request that finds the waiting queue full is rejected with `429` under vLLM and with `503` under SGLang,
+the status SGLang's scheduler aborts it with. Under SGLang a streaming request to `/v1/chat/completions` or
+`/v1/completions` gets a `200` response whose only frame is that error, followed by `[DONE]`.
+
 `GET /admin/config` and the configuration the simulator logs at startup report these three under the same
 names, so what a reader sees there is what they would pass back on the command line.
 

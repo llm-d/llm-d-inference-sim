@@ -94,6 +94,26 @@ var _ = Describe("error bodies", func() {
 	)
 })
 
+// sglang's scheduler aborts a request with 503 when --max-queued-requests is
+// reached. A streaming request on the chat and text completion routes gets that
+// abort as the only frame of a 200 response.
+var _ = Describe("full waiting queue", func() {
+	It("should reject with 503", func() {
+		Expect(New().QueueFullStatus()).To(Equal(503))
+	})
+
+	DescribeTable("should report a streaming request's error in band",
+		func(code int, route api.ErrorRoute, expected bool) {
+			Expect(New().StreamErrorInBand(api.NewError("message", code, nil), route)).To(Equal(expected))
+		},
+		Entry("a 503 on an OpenAI-shaped route", 503, api.ErrorRouteDefault, true),
+		Entry("a 503 on the Responses API", 503, api.ErrorRouteResponses, false),
+		Entry("a 503 on the Messages API", 503, api.ErrorRouteMessages, false),
+		Entry("a 400 on an OpenAI-shaped route", 400, api.ErrorRouteDefault, false),
+		Entry("a 500 on an OpenAI-shaped route", 500, api.ErrorRouteDefault, false),
+	)
+})
+
 // sglang reports matched_stop as null on every completion choice: no request
 // can match a stop condition today, since stop-sequence matching is not
 // simulated.

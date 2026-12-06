@@ -142,6 +142,17 @@ func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {
 	return route == api.ErrorRouteResponses
 }
 
+// QueueFullStatus is 503, the status sglang's scheduler aborts a request with
+// when --max-queued-requests is reached.
+func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }
+
+// StreamErrorInBand is true for a 503 on the chat and text completion routes:
+// sglang answers a streaming request its scheduler aborted with a 200 whose
+// only frame is the error.
+func (Engine) StreamErrorInBand(err api.Error, route api.ErrorRoute) bool {
+	return route == api.ErrorRouteDefault && err.Code == fasthttp.StatusServiceUnavailable
+}
+
 // ChatToolCallsFinishReason is tool_calls whether or not tool_choice names
 // the function: sglang treats a named tool_choice like required.
 func (Engine) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }

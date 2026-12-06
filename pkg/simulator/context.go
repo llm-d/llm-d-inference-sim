@@ -126,6 +126,9 @@ type Engine interface {
 	// was started without --fake-metrics. Engines that do not support fake
 	// metrics return nil.
 	NewFakeMetrics() common.FakeMetrics
+	// QueueFullStatus is the HTTP status of a request rejected because the
+	// waiting queue is full.
+	QueueFullStatus() int
 }
 
 type latencyCalcHolder struct {

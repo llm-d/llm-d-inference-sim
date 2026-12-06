@@ -18,6 +18,7 @@ package vllm
 
 import (
 	"github.com/buaazp/fasthttprouter"
+	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -91,6 +92,14 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 
 // EmptyModelNotFound is false: vLLM serves an empty model as the served model.
 func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
+
+// QueueFullStatus is 429. vLLM has no waiting-queue limit, so the status is the
+// simulator's own.
+func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
+
+// StreamErrorInBand is false: a streaming request that fails before producing
+// content gets the error's own status.
+func (Engine) StreamErrorInBand(api.Error, api.ErrorRoute) bool { return false }
 
 // ChatToolCallsFinishReason is stop for a call to the function named in
 // tool_choice, as in vLLM's resolve_finish_reason, and tool_calls otherwise.

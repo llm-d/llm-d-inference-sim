@@ -346,7 +346,7 @@ func (s *Simulator) addRequestToQueue(reqCtx endpoint.RequestContext) {
 	if err := s.enqueue(reqCtx); err != nil {
 		s.Context.logger.Error(err, "failed to enqueue request")
 		err := api.NewError("Failed to enqueue request, "+err.Error(),
-			fasthttp.StatusTooManyRequests, nil)
+			s.Context.Engine.QueueFullStatus(), nil)
 		common.WriteToChannel(reqCtx.ResponseChannel(),
 			&endpoint.ResponseInfo{Err: &err, ChoiceIdx: reqCtx.ChoiceIndex()},
 			s.Context.logger)
@@ -419,7 +419,7 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 		if err := common.WriteToChannelWithError(s.newRequests, reqCtx); err != nil {
 			s.Context.logger.Error(err, "failed to enqueue request")
 			err := api.NewError("Failed to enqueue request, "+err.Error(),
-				fasthttp.StatusTooManyRequests, nil)
+				s.Context.Engine.QueueFullStatus(), nil)
 			common.WriteToChannel(reqCtx.ResponseChannel(),
 				&endpoint.ResponseInfo{Err: &err, ChoiceIdx: reqCtx.ChoiceIndex()},
 				s.Context.logger)
