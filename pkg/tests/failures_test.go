@@ -133,8 +133,7 @@ var _ = Describe("Failures", forEachEngine(func() {
 
 					// Should only be one of the specified types
 					Expect(openaiError.StatusCode == 401 || openaiError.StatusCode == 503).To(BeTrue())
-					Expect(errorType(openaiError) == api.ErrorCodeToType(401) ||
-						errorType(openaiError) == api.ErrorCodeToType(503)).To(BeTrue())
+					Expect(errorType(openaiError)).To(Equal(expectedErrorType(openaiError.StatusCode)))
 				}
 			})
 		})
@@ -207,7 +206,7 @@ var _ = Describe("Failures", forEachEngine(func() {
 
 		Context("testing all predefined failure types", func() {
 			DescribeTable("should return correct error for each failure type",
-				func(failureType string, expectedStatusCode int, expectedErrorType string) {
+				func(failureType string, expectedStatusCode int) {
 					ctx := context.Background()
 					client, err := startServerWithArgs(ctx, []string{
 						"cmd", "--model", common.TestModelName,
@@ -224,16 +223,16 @@ var _ = Describe("Failures", forEachEngine(func() {
 					ok := errors.As(err, &openaiError)
 					Expect(ok).To(BeTrue())
 					Expect(openaiError.StatusCode).To(Equal(expectedStatusCode))
-					Expect(errorType(openaiError)).To(Equal(expectedErrorType))
+					Expect(errorType(openaiError)).To(Equal(expectedErrorType(expectedStatusCode)))
 					// Note: OpenAI Go client doesn't directly expose the error code field,
 					// but we can verify via status code and type
 				},
-				Entry("rate_limit", common.FailureTypeRateLimit, 429, api.ErrorCodeToType(429)),
-				Entry("invalid_api_key", common.FailureTypeInvalidAPIKey, 401, api.ErrorCodeToType(401)),
-				Entry("context_length", common.FailureTypeContextLength, 400, api.ErrorCodeToType(400)),
-				Entry("server_error", common.FailureTypeServerError, 503, api.ErrorCodeToType(503)),
-				Entry("invalid_request", common.FailureTypeInvalidRequest, 400, api.ErrorCodeToType(400)),
-				Entry("model_not_found", common.FailureTypeModelNotFound, 404, api.ErrorCodeToType(404)),
+				Entry("rate_limit", common.FailureTypeRateLimit, 429),
+				Entry("invalid_api_key", common.FailureTypeInvalidAPIKey, 401),
+				Entry("context_length", common.FailureTypeContextLength, 400),
+				Entry("server_error", common.FailureTypeServerError, 503),
+				Entry("invalid_request", common.FailureTypeInvalidRequest, 400),
+				Entry("model_not_found", common.FailureTypeModelNotFound, 404),
 			)
 		})
 	})

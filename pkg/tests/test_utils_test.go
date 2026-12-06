@@ -292,6 +292,15 @@ func queueFullStatus() int {
 	return status
 }
 
+// expectedErrorType returns the type the active engine gives a non-streaming
+// error with the given status on the OpenAI-shaped routes.
+func expectedErrorType(code int) string {
+	if currentEngine == "sglang" && code == http.StatusServiceUnavailable {
+		return "503"
+	}
+	return api.ErrorCodeToType(code)
+}
+
 // engineFlag returns the flag that sets the given field under the engine the next
 // server is started with.
 func engineFlag(field string) string {

@@ -29,6 +29,7 @@ import (
 // two agree. Each spec below pins the exact body one of them produces.
 var _ = Describe("error bodies", func() {
 	badRequest := api.NewError("bad request", 400, nil)
+	unavailable := api.NewError("queue is full", 503, nil)
 
 	DescribeTable("should frame a whole-response body",
 		func(route api.ErrorRoute, err api.Error, expected string) {
@@ -40,6 +41,8 @@ var _ = Describe("error bodies", func() {
 		// where vLLM wraps them under an "error" key.
 		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, badRequest,
 			`{"object":"error","message":"bad request","type":"BadRequestError","param":null,"code":400}`),
+		Entry("an OpenAI-shaped route, on a 503", api.ErrorRouteDefault, unavailable,
+			`{"object":"error","message":"queue is full","type":"503","param":null,"code":503}`),
 		// Nested, and every type on this route is spelled the same way whatever
 		// the status: one helper builds them all and never varies it.
 		Entry("the Responses API", api.ErrorRouteResponses, badRequest,
@@ -53,18 +56,20 @@ var _ = Describe("error bodies", func() {
 	)
 
 	DescribeTable("should frame a streaming frame",
-		func(route api.ErrorRoute, expected string) {
-			data, marshalErr := json.Marshal(New().StreamErrorBody(badRequest, route))
+		func(route api.ErrorRoute, err api.Error, expected string) {
+			data, marshalErr := json.Marshal(New().StreamErrorBody(err, route))
 			Expect(marshalErr).NotTo(HaveOccurred())
 			Expect(string(data)).To(Equal(expected))
 		},
 		// Wrapped here, unlike the whole-response body above.
-		Entry("an OpenAI-shaped route", api.ErrorRouteDefault,
+		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, badRequest,
 			`{"error":{"object":"error","message":"bad request","type":"BadRequestError","param":null,"code":400}}`),
+		Entry("an OpenAI-shaped route, on a 503", api.ErrorRouteDefault, unavailable,
+			`{"error":{"object":"error","message":"queue is full","type":"SERVICE_UNAVAILABLE","param":null,"code":503}}`),
 		// The error's own type survives here, unlike in a whole-response body.
-		Entry("the Responses API", api.ErrorRouteResponses,
+		Entry("the Responses API", api.ErrorRouteResponses, badRequest,
 			`{"error":{"message":"bad request","type":"BadRequestError","param":null,"code":400}}`),
-		Entry("the Messages API", api.ErrorRouteMessages,
+		Entry("the Messages API", api.ErrorRouteMessages, badRequest,
 			`{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`),
 	)
 

@@ -137,15 +137,15 @@ derived from the request path) and the engine fills it in (`ErrorBody`, `StreamE
 
 | route family | vLLM | SGLang |
 | --- | --- | --- |
-| the OpenAI-shaped routes | `{"error": {message, type, param, code}}` | the same fields at the top level, next to `"object": "error"` |
+| the OpenAI-shaped routes | `{"error": {message, type, param, code}}` | the same fields at the top level, next to `"object": "error"`, with the type of a `503` spelled `503` |
 | `/v1/responses` | as above | nested, with every error type spelled `invalid_request_error` whatever the status |
 | `/v1/messages` | `{"type": "error", "error": {type, message}}`, keeping the error type it uses elsewhere | the same envelope, with the type mapped to Anthropic's own vocabulary (`invalid_request_error`, `rate_limit_error`, ...) and a 5xx message replaced by `Internal server error` |
 
 A streaming frame is framed separately, since an engine need not frame one the way it frames a whole body:
-SGLang wraps the OpenAI-shaped routes' frames under an `error` key, and keeps the error's own type on
-`/v1/responses` where a whole body would not. The SSE frame around it belongs to the route: the Messages API
-names the event (`event: error`) and ends the stream with no terminator, where the other routes send a bare
-`data:` frame followed by `[DONE]`.
+SGLang wraps the OpenAI-shaped routes' frames under an `error` key, spells the type of a `503` there
+`SERVICE_UNAVAILABLE`, and keeps the error's own type on `/v1/responses` where a whole body would not. The
+SSE frame around it belongs to the route: the Messages API names the event (`event: error`) and ends the
+stream with no terminator, where the other routes send a bare `data:` frame followed by `[DONE]`.
 
 What an error body *says* is not engine-specific. The message wording and the `param` field are the
 simulator's own, so SGLang's `The model 'x' does not exist` with `"param": "model"` reads as

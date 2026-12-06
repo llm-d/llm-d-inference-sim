@@ -67,6 +67,13 @@ type wrappedErrorBody[T any] struct {
 // type this way and does not vary it.
 const responsesErrorType = "invalid_request_error"
 
+// The types sglang gives a 503 on the OpenAI-shaped routes: the status code in a
+// whole-response body, the status name in a streaming frame.
+const (
+	unavailableErrorType       = "503"
+	unavailableStreamErrorType = "SERVICE_UNAVAILABLE"
+)
+
 // ErrorBody frames err the way sglang does on a route of this family. Each of the
 // three is framed by its own helper upstream, and no two agree: the OpenAI-shaped
 // routes put the error's fields at the top level, the Responses API nests them
@@ -80,6 +87,9 @@ func (Engine) ErrorBody(err api.Error, route api.ErrorRoute) any {
 		err.Type = responsesErrorType
 		return wrappedErrorBody[api.Error]{Error: err}
 	default:
+		if err.Code == fasthttp.StatusServiceUnavailable {
+			err.Type = unavailableErrorType
+		}
 		return errorBody{Object: objectError, Error: err}
 	}
 }
@@ -95,6 +105,9 @@ func (Engine) StreamErrorBody(err api.Error, route api.ErrorRoute) any {
 	case api.ErrorRouteResponses:
 		return wrappedErrorBody[api.Error]{Error: err}
 	default:
+		if err.Code == fasthttp.StatusServiceUnavailable {
+			err.Type = unavailableStreamErrorType
+		}
 		return wrappedErrorBody[errorBody]{Error: errorBody{Object: objectError, Error: err}}
 	}
 }

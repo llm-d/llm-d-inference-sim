@@ -1220,6 +1220,7 @@ var _ = Describe("sglang streaming request with a full waiting queue", withEngin
 		}
 		Expect(json.Unmarshal([]byte(strings.TrimPrefix(frames[0], "data: ")), &frame)).To(Succeed())
 		Expect(frame.Error.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(frame.Error.Type).To(Equal("SERVICE_UNAVAILABLE"))
 		Expect(frame.Error.Message).To(ContainSubstring("waiting requests queue is full"))
 	})
 }))
