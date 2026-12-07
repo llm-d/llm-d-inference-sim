@@ -359,7 +359,7 @@ Structure of requests/responses
         - max_output_tokens
         - tools (function tools with `type`, `name`, and `parameters`, plus optional `description` and `strict`. `--skip-tool-validation` allows omitted `parameters`.)
         - tool_choice (`none`, `auto`, `required`, `{"type":"function","name":"..."}`, or wire shapes `allowed_tools` / `custom` — the latter two are accepted but not enforced)
-        - parallel_tool_calls (a boolean echoed as response metadata. Omitted or null uses `true`. Other JSON types return `400 Bad Request`.)
+        - parallel_tool_calls (echoed as a boolean. Omitted or null uses `true`. Accepts booleans, numeric `0` or `1`, and the case-insensitive boolean strings accepted by vLLM and SGLang, such as `"false"` and `"on"`. Invalid values return `400 Bad Request`.)
         - text
           - format
             - type (`text`, `json_object`, `json_schema`)

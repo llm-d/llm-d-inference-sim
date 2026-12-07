@@ -1025,10 +1025,14 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		TopLogprobs        *int            `json:"top_logprobs,omitempty"`
 		Tools              json.RawMessage `json:"tools,omitempty"`
 		ToolChoice         ToolChoice      `json:"tool_choice,omitzero"`
-		ParallelToolCalls  *bool           `json:"parallel_tool_calls,omitempty"`
+		ParallelToolCalls  json.RawMessage `json:"parallel_tool_calls,omitempty"`
 	}
 	var a alias
 	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	parallelToolCalls, err := unmarshalParallelToolCalls(a.ParallelToolCalls)
+	if err != nil {
 		return err
 	}
 	req.baseRequest = a.baseRequest
@@ -1039,7 +1043,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	req.Include = a.Include
 	req.TopLogprobs = a.TopLogprobs
 	req.ToolChoice = a.ToolChoice
-	req.ParallelToolCalls = a.ParallelToolCalls
+	req.ParallelToolCalls = parallelToolCalls
 	req.Tools = nil
 	req.responseTools = nil
 
@@ -1084,6 +1088,37 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		req.Input = append(req.Input, item)
 	}
 	return nil
+}
+
+// vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
+func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+	if len(data) == 0 || string(data) == nullString {
+		return nil, nil
+	}
+
+	var value bool
+	if err := json.Unmarshal(data, &value); err == nil {
+		return &value, nil
+	}
+
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		switch strings.ToLower(text) {
+		case "0", "f", "false", "n", "no", "off":
+			return &value, nil
+		case "1", "t", "true", "y", "yes", "on":
+			value = true
+			return &value, nil
+		}
+	} else {
+		var number float64
+		if err := json.Unmarshal(data, &number); err == nil && (number == 0 || number == 1) {
+			value = number == 1
+			return &value, nil
+		}
+	}
+
+	return nil, errors.New("parallel_tool_calls must be a boolean")
 }
 
 // unmarshalInputItem dispatches a single Responses input array element by its type field.

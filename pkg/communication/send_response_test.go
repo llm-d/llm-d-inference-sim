@@ -701,11 +701,19 @@ var _ = Describe("Responses response envelopes", func() {
 		Entry("keeps a flat custom tool selection", false,
 			`,"tools":`+flatTools+`,"tool_choice":{"type":"custom","name":"get_weather"}`,
 			`{"type":"custom","name":"get_weather"}`, flatTools, true),
+		Entry("echoes a coercible string as false", false,
+			`,"parallel_tool_calls":"false"`, `"none"`, `[]`, false),
+		Entry("echoes a coercible string as false in lifecycle events", true,
+			`,"parallel_tool_calls":"OFF"`, `"none"`, `[]`, false),
+		Entry("echoes a numeric one as true", false,
+			`,"parallel_tool_calls":1`, `"none"`, `[]`, true),
+		Entry("echoes a numeric zero as false in lifecycle events", true,
+			`,"parallel_tool_calls":0`, `"none"`, `[]`, false),
 		Entry("preserves an explicit no-tool mode and defaults null parallel calls", false,
 			`,"parallel_tool_calls":null,"tools":`+flatTools+`,"tool_choice":"none"`, `"none"`, flatTools, true),
 	)
 
-	DescribeTable("rejects non-boolean parallel_tool_calls",
+	DescribeTable("rejects invalid parallel_tool_calls",
 		func(value string) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -719,8 +727,10 @@ var _ = Describe("Responses response envelopes", func() {
 			Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusBadRequest))
 			Expect(string(httpCtx.Response.Body())).To(ContainSubstring("parallel_tool_calls"))
 		},
-		Entry("string", `"false"`),
-		Entry("number", `1`),
+		Entry("unknown string", `"maybe"`),
+		Entry("numeric string outside the accepted spellings", `"0.0"`),
+		Entry("integer outside 0 and 1", `2`),
+		Entry("fraction", `0.5`),
 		Entry("object", `{}`),
 		Entry("array", `[]`),
 	)
