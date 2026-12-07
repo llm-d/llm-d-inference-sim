@@ -199,7 +199,7 @@ Structure of requests/responses
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
-        - input (string, array of strings, array of token ids, or array of arrays of token ids; a request with an input sequence longer than the [context window](configuration.md) is rejected with `400 Bad Request`, unless it sets `truncate_prompt_tokens`)
+        - input (string, array of strings, array of token ids, or array of arrays of token ids; a request with an input sequence longer than the [context window](configuration.md) is rejected with `400 Bad Request`, unless it sets `truncate_prompt_tokens` (-1 up to the context window; the input itself is not truncated, and with `--render-url` the render service still applies its own limit to text))
         - dimensions
         - encoding_format (`float` (default) or `base64`)
         - user

@@ -190,6 +190,7 @@ var _ = Describe("Simulator for /v1/embeddings", forEachEngine(func() {
 		Entry("text at the limit", `"input":"one two three four"`, 4),
 		Entry("sequences that each fit", `"input":[[1, 2, 3], [4, 5, 6]]`, 6),
 		Entry("token ids over the limit with truncate_prompt_tokens", `"input":[1, 2, 3, 4, 5, 6],"truncate_prompt_tokens":-1`, 6),
+		Entry("token ids over the limit with truncate_prompt_tokens at the limit", `"input":[1, 2, 3, 4, 5, 6],"truncate_prompt_tokens":4`, 6),
 	)
 
 	DescribeTable("rejects inputs over a context window of 4 tokens",
@@ -209,6 +210,20 @@ var _ = Describe("Simulator for /v1/embeddings", forEachEngine(func() {
 		Entry("one of several token sequences over the limit", `"input":[[1, 2], [1, 2, 3, 4, 5, 6]]`, "6"),
 		Entry("text over the limit", `"input":"one two three four five six seven eight nine ten"`, "at least 5"),
 		Entry("one of several texts over the limit", `"input":["one two", "one two three four five six"]`, "at least 5"),
+	)
+
+	DescribeTable("rejects a truncate_prompt_tokens outside a context window of 4 tokens",
+		func(truncate string, expectedMessage string) {
+			status, body := postWithContextWindow(`"input":[1, 2],"truncate_prompt_tokens":` + truncate)
+			Expect(status).To(Equal(http.StatusBadRequest), "response body: %s", string(body))
+
+			apiErr := apiErrorFromBody(body)
+			Expect(apiErr.Message).To(Equal(expectedMessage))
+			Expect(apiErr.Param).To(HaveValue(Equal("truncate_prompt_tokens")))
+		},
+		Entry("below -1", "-2", "truncate_prompt_tokens must be at least -1, got -2."),
+		Entry("above the limit", "5", "truncate_prompt_tokens=5 cannot be greater than max_model_len = 4. "+
+			"Please request a smaller truncation size. (parameter=truncate_prompt_tokens, value=5)"),
 	)
 
 	It("uses the base model when the request names none", func() {

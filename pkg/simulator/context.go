@@ -625,6 +625,9 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 		}
 		dim = *req.Dimensions
 	}
+	if err := validateEmbeddingTruncation(req.TruncatePromptTokens, s.Config().MaxModelLen); err != nil {
+		return nil, err
+	}
 	useBase64 := req.EncodingFormat == "base64"
 
 	var data []api.EmbeddingDataItem
@@ -676,6 +679,25 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			TotalTokens:  totalTokens,
 		},
 	}, nil
+}
+
+// validateEmbeddingTruncation rejects a truncate_prompt_tokens outside
+// [-1, maxModelLen], which vLLM checks whatever the input length is.
+func validateEmbeddingTruncation(truncate *int, maxModelLen int) *api.Error {
+	if truncate == nil {
+		return nil
+	}
+	param := "truncate_prompt_tokens"
+	if *truncate < -1 {
+		err := api.NewError(fmt.Sprintf("%s must be at least -1, got %d.", param, *truncate), fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	if *truncate > maxModelLen {
+		err := api.NewError(fmt.Sprintf("%s=%d cannot be greater than max_model_len = %d. Please request a smaller truncation size. (parameter=%s, value=%d)",
+			param, *truncate, maxModelLen, param, *truncate), fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	return nil
 }
 
 // embeddingInputTooLong returns vLLM's default rejection of an embedding input
