@@ -1566,6 +1566,39 @@ func TestRenderEndpointsRenderError(t *testing.T) {
 	}
 }
 
+func TestEmbeddingsRenderBadRequest(t *testing.T) {
+	// vLLM 0.33.0's render answer for a prompt over --max-model-len 2048
+	const tooLong = "This model's maximum context length is 2048 tokens. However, your prompt " +
+		"contains at least 2049 input tokens, which exceeds this limit even without any output tokens. " +
+		"Please reduce the length of the input prompt. (parameter=input_tokens, value=2049)"
+	g := NewWithT(t)
+	render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + tooLong + `","type":"BadRequestError","param":"input_tokens","code":400}}`))
+	}))
+	t.Cleanup(render.Close)
+	sim, client := startDecisionTestServer(t, vllmEngine)
+	hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+		time.Second, time.Second)
+	g.Expect(err).NotTo(HaveOccurred())
+	sim.Context.Tokenizer = hft
+
+	resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
+		strings.NewReader(`{"model":"`+common.TestModelName+`","input":"hi"}`))
+	g.Expect(err).NotTo(HaveOccurred())
+	defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+	body, err := io.ReadAll(resp.Body)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), string(body))
+	apiErr := apiErrorFromBody(body)
+	g.Expect(apiErr.Message).To(Equal(tooLong))
+	g.Expect(apiErr.Param).To(HaveValue(Equal("input_tokens")))
+}
+
 func startDecisionTestServer(t *testing.T, engineName string, extraArgs ...string) (*simulator.Simulator, *http.Client) {
 	t.Helper()
 	g := NewWithT(t)
