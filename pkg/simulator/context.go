@@ -632,6 +632,9 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 
 	if req.Input.IsTokenInput() {
 		for i, tokIDs := range req.Input.TokenInputs() {
+			if err := embeddingInputTooLong(req, len(tokIDs), s.Config().MaxModelLen, false); err != nil {
+				return nil, err
+			}
 			tokens := make([]uint32, len(tokIDs))
 			for j, id := range tokIDs {
 				if id < 0 {
@@ -650,8 +653,14 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			}
 			tokens, _, terr := s.Tokenizer.RenderText(text)
 			if terr != nil {
+				if badRequest := endpoint.RenderBadRequest(terr); badRequest != nil {
+					return nil, badRequest
+				}
 				err := api.NewError("Failed to tokenize input, "+terr.Error(), fasthttp.StatusInternalServerError, nil)
 				return nil, &err
+			}
+			if err := embeddingInputTooLong(req, len(tokens), s.Config().MaxModelLen, true); err != nil {
+				return nil, err
 			}
 			totalTokens += len(tokens)
 			data = append(data, newEmbeddingDataItem(i, tokens, dim, useBase64))
@@ -667,6 +676,28 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			TotalTokens:  totalTokens,
 		},
 	}, nil
+}
+
+// embeddingInputTooLong returns vLLM's default rejection of an embedding input
+// longer than the context window, or nil. A request that sets
+// truncate_prompt_tokens is not checked, since vLLM truncates it first. vLLM
+// stops tokenizing text one token past the window, so it reports a lower bound.
+func embeddingInputTooLong(req *api.EmbeddingRequest, tokenCount int, maxModelLen int, isText bool) *api.Error {
+	if tokenCount <= maxModelLen || req.TruncatePromptTokens != nil {
+		return nil
+	}
+	if isText {
+		tokenCount = maxModelLen + 1
+	}
+	qualifier := ""
+	if tokenCount == maxModelLen+1 {
+		qualifier = "at least "
+	}
+	param := "input_tokens"
+	err := api.NewError(fmt.Sprintf("This model's maximum context length is %d tokens. However, your prompt contains %s%d input tokens, "+
+		"which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=%s, value=%d)",
+		maxModelLen, qualifier, tokenCount, param, tokenCount), fasthttp.StatusBadRequest, &param)
+	return &err
 }
 
 func newEmbeddingDataItem(index int, tokens []uint32, dim int, useBase64 bool) api.EmbeddingDataItem {

@@ -162,6 +162,55 @@ var _ = Describe("Simulator for /v1/embeddings", forEachEngine(func() {
 		Expect(string(body)).To(ContainSubstring("The model `unknown-model` does not exist."))
 	})
 
+	postWithContextWindow := func(fields string) (int, []byte) {
+		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName,
+			"--mode", common.ModeRandom, engineFlag(common.FieldContextWindow), "4"})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
+			strings.NewReader(`{"model":"`+common.TestModelName+`",`+fields+`}`))
+		Expect(err).NotTo(HaveOccurred())
+		defer resp.Body.Close() //nolint:errcheck
+
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, body
+	}
+
+	DescribeTable("accepts inputs that fit a context window of 4 tokens",
+		func(fields string, expectedPromptTokens int) {
+			status, body := postWithContextWindow(fields)
+			Expect(status).To(Equal(http.StatusOK), "response body: %s", string(body))
+
+			var embeddings api.EmbeddingResponse
+			Expect(json.Unmarshal(body, &embeddings)).To(Succeed())
+			Expect(embeddings.Usage.PromptTokens).To(Equal(expectedPromptTokens))
+		},
+		Entry("token ids at the limit", `"input":[1, 2, 3, 4]`, 4),
+		Entry("text at the limit", `"input":"one two three four"`, 4),
+		Entry("sequences that each fit", `"input":[[1, 2, 3], [4, 5, 6]]`, 6),
+		Entry("token ids over the limit with truncate_prompt_tokens", `"input":[1, 2, 3, 4, 5, 6],"truncate_prompt_tokens":-1`, 6),
+	)
+
+	DescribeTable("rejects inputs over a context window of 4 tokens",
+		func(fields string, expectedCount string) {
+			status, body := postWithContextWindow(fields)
+			Expect(status).To(Equal(http.StatusBadRequest), "response body: %s", string(body))
+
+			apiErr := apiErrorFromBody(body)
+			Expect(apiErr.Message).To(Equal("This model's maximum context length is 4 tokens. However, your prompt contains " +
+				expectedCount + " input tokens, which exceeds this limit even without any output tokens. " +
+				"Please reduce the length of the input prompt. (parameter=input_tokens, value=" +
+				strings.TrimPrefix(expectedCount, "at least ") + ")"))
+			Expect(apiErr.Param).To(HaveValue(Equal("input_tokens")))
+		},
+		Entry("token ids one over the limit", `"input":[1, 2, 3, 4, 5]`, "at least 5"),
+		Entry("token ids two over the limit", `"input":[1, 2, 3, 4, 5, 6]`, "6"),
+		Entry("one of several token sequences over the limit", `"input":[[1, 2], [1, 2, 3, 4, 5, 6]]`, "6"),
+		Entry("text over the limit", `"input":"one two three four five six seven eight nine ten"`, "at least 5"),
+		Entry("one of several texts over the limit", `"input":["one two", "one two three four five six"]`, "at least 5"),
+	)
+
 	It("uses the base model when the request names none", func() {
 		client, err := startServer(ctx, common.ModeRandom)
 		Expect(err).NotTo(HaveOccurred())
