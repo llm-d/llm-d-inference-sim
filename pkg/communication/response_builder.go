@@ -140,6 +140,23 @@ func aggregateUsage(respCtxPerChoice []endpoint.ResponseContext) *api.Usage {
 	return agg
 }
 
+func aggregateChatUsage(respCtxPerChoice []endpoint.ResponseContext, includeReasoningUsage bool) *api.Usage {
+	usage := aggregateUsage(respCtxPerChoice)
+	if !includeReasoningUsage {
+		return usage
+	}
+	details := &api.CompletionTokensDetails{}
+	for _, rc := range respCtxPerChoice {
+		count := rc.ReasoningTokenCount()
+		if tokens := rc.ResponseTokens(); tokens != nil && count > len(tokens.Strings) {
+			count = len(tokens.Strings)
+		}
+		details.ReasoningTokens += count
+	}
+	usage.CompletionTokensDetails = details
+	return usage
+}
+
 // baseRespBuilder provides default no-op and nil implementations for the
 // responseBuilder interface. Embed it in concrete builders to avoid repeating
 // shared boilerplate; override only what differs.
@@ -272,7 +289,8 @@ var _ responseBuilder = (*textComplHTTPRespBuilder)(nil)
 
 type chatComplHTTPRespBuilder struct {
 	baseRespBuilder
-	transport Transport
+	transport             Transport
+	includeReasoningUsage bool
 	// tokenPos counts, per choice, the tokens already streamed in this response. The
 	// reasoning budget needs that count and logprobs need the position of the next
 	// token, which is the same number, so one always-advancing counter serves both.
@@ -283,7 +301,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
 	baseResp := api.CreateBaseCompletionsResponse(
-		time.Now().Unix(), respCtx.DisplayModel(), aggregateUsage(respCtxPerChoice), respCtx.RequestID(), respCtx.DoRemoteDecode())
+		time.Now().Unix(), respCtx.DisplayModel(), aggregateChatUsage(respCtxPerChoice, respBuilder.includeReasoningUsage), respCtx.RequestID(), respCtx.DoRemoteDecode())
 	baseResp.Object = api.ChatCompletionObject
 
 	choices := make([]api.ChatRespChoice, len(tokens))
@@ -372,7 +390,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 		return nil
 	}
 	baseChunk := api.CreateBaseCompletionsResponse(
-		respCtx.CreationTime(), respCtx.DisplayModel(), aggregateUsage(respCtxPerChoice), respCtx.RequestID(), false)
+		respCtx.CreationTime(), respCtx.DisplayModel(), aggregateChatUsage(respCtxPerChoice, respBuilder.includeReasoningUsage), respCtx.RequestID(), false)
 	baseChunk.Object = api.ChatCompletionChunkObject
 	return &jsonDataChunk{data: api.CreateChatCompletionsResponse(baseChunk, []api.ChatRespChoice{})}
 }

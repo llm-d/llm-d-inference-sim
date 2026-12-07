@@ -78,70 +78,98 @@ var _ = Describe("chat completion reasoning simulation", func() {
 		Entry("every token", 100),
 	)
 
-	It("streams reasoning before content with usage unchanged", func() {
-		client, err := startServerWithArgs(context.TODO(), []string{
-			"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho,
-			"--reasoning-percentage", "50", "--max-num-seqs", "4",
-		})
-		Expect(err).NotTo(HaveOccurred())
-		prompt := "alpha beta gamma delta"
-		body := `{"model":"` + common.TestModelName + `","messages":[{"role":"user","content":"` + prompt + `"}],"max_tokens":20,"stream":true,"stream_options":{"include_usage":true},"n":2}`
-		resp, err := client.Post(baseURL+"/chat/completions", "application/json", strings.NewReader(body))
-		Expect(err).NotTo(HaveOccurred())
-		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
-		Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		scanner := bufio.NewScanner(resp.Body)
-		reason := map[int]string{}
-		content := map[int]string{}
-		seenContent := map[int]bool{}
-		var usage int
-		var created int64
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
-				continue
+	DescribeTable("streams the engine's reasoning field and usage details",
+		func(engineName string, parserEnabled, includeDetails bool) {
+			args := []string{"cmd", "--engine", engineName, "--model", common.TestModelName,
+				"--mode", common.ModeEcho, "--reasoning-percentage", "50"}
+			if parserEnabled {
+				args = append(args, "--enable-reasoning-parser")
 			}
-			var frame struct {
-				Created int64 `json:"created"`
-				Choices []struct {
-					Index int `json:"index"`
-					Delta struct {
-						Reasoning string `json:"reasoning"`
-						Content   string `json:"content"`
-					} `json:"delta"`
-				} `json:"choices"`
-				Usage *struct {
-					CompletionTokens int `json:"completion_tokens"`
-				} `json:"usage"`
-			}
-			Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame)).To(Succeed())
-			if created == 0 {
-				Expect(frame.Created).To(BeNumerically(">", 0))
-				created = frame.Created
-			}
-			Expect(frame.Created).To(Equal(created))
-			if frame.Usage != nil {
-				usage = frame.Usage.CompletionTokens
-			}
-			for _, choice := range frame.Choices {
-				if choice.Delta.Reasoning != "" {
-					Expect(seenContent[choice.Index]).To(BeFalse())
-					reason[choice.Index] += choice.Delta.Reasoning
+			client, err := startServerWithArgs(context.TODO(), args)
+			Expect(err).NotTo(HaveOccurred())
+			prompt := "alpha beta gamma delta"
+			body := `{"model":"` + common.TestModelName + `","messages":[{"role":"user","content":"` + prompt + `"}],"max_tokens":20,"stream":true,"stream_options":{"include_usage":true},"n":2}`
+			resp, err := client.Post(baseURL+"/chat/completions", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			scanner := bufio.NewScanner(resp.Body)
+			reason := map[int]string{}
+			content := map[int]string{}
+			seenContent := map[int]bool{}
+			var usage int
+			var reasoningUsage *int
+			var created int64
+			for scanner.Scan() {
+				line := scanner.Text()
+				if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+					continue
 				}
-				if choice.Delta.Content != "" {
-					seenContent[choice.Index] = true
-					content[choice.Index] += choice.Delta.Content
+				var frame struct {
+					Created int64 `json:"created"`
+					Choices []struct {
+						Index int `json:"index"`
+						Delta struct {
+							Reasoning        string `json:"reasoning"`
+							ReasoningContent string `json:"reasoning_content"`
+							Content          string `json:"content"`
+						} `json:"delta"`
+					} `json:"choices"`
+					Usage *struct {
+						CompletionTokens        int `json:"completion_tokens"`
+						CompletionTokensDetails *struct {
+							ReasoningTokens int `json:"reasoning_tokens"`
+						} `json:"completion_tokens_details"`
+					} `json:"usage"`
+				}
+				Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame)).To(Succeed())
+				if created == 0 {
+					Expect(frame.Created).To(BeNumerically(">", 0))
+					created = frame.Created
+				}
+				Expect(frame.Created).To(Equal(created))
+				if frame.Usage != nil {
+					usage = frame.Usage.CompletionTokens
+					if frame.Usage.CompletionTokensDetails != nil {
+						count := frame.Usage.CompletionTokensDetails.ReasoningTokens
+						reasoningUsage = &count
+					}
+				}
+				for _, choice := range frame.Choices {
+					reasoningText := choice.Delta.Reasoning
+					if engineName == "sglang" {
+						Expect(choice.Delta.Reasoning).To(BeEmpty())
+						reasoningText = choice.Delta.ReasoningContent
+					} else {
+						Expect(choice.Delta.ReasoningContent).To(BeEmpty())
+					}
+					if reasoningText != "" {
+						Expect(seenContent[choice.Index]).To(BeFalse())
+						reason[choice.Index] += reasoningText
+					}
+					if choice.Delta.Content != "" {
+						seenContent[choice.Index] = true
+						content[choice.Index] += choice.Delta.Content
+					}
 				}
 			}
-		}
-		Expect(scanner.Err()).NotTo(HaveOccurred())
-		Expect(reason).To(HaveLen(2))
-		Expect(content).To(HaveLen(2))
-		for i := 0; i < 2; i++ {
-			Expect(reason[i] + content[i]).To(Equal(prompt))
-		}
-		Expect(usage).To(BeNumerically(">", 0))
-	})
+			Expect(scanner.Err()).NotTo(HaveOccurred())
+			Expect(reason).To(HaveLen(2))
+			Expect(content).To(HaveLen(2))
+			for i := 0; i < 2; i++ {
+				Expect(reason[i] + content[i]).To(Equal(prompt))
+			}
+			Expect(usage).To(BeNumerically(">", 0))
+			if includeDetails {
+				Expect(reasoningUsage).To(HaveValue(Equal(4)))
+			} else {
+				Expect(reasoningUsage).To(BeNil())
+			}
+		},
+		Entry("vLLM without a parser", "vllm", false, false),
+		Entry("vLLM with a parser", "vllm", true, true),
+		Entry("SGLang", "sglang", false, true),
+	)
 })
 
 // reasoningMessage is one assistant message of a non-streamed chat completion,

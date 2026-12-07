@@ -270,6 +270,9 @@ type Configuration struct {
 	// X-Reasoning-Percentage request header overrides it for a single request,
 	// and POST /admin/config can change it at runtime.
 	ReasoningPercentage int `yaml:"reasoning-percentage" json:"reasoning-percentage" admin:"configurable"`
+	// EnableReasoningParser controls vLLM-style completion token details.
+	// ReasoningPercentage controls the emitted split independently.
+	EnableReasoningParser bool `yaml:"-" json:"enable-reasoning-parser"`
 
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.

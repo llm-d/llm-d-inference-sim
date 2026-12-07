@@ -86,6 +86,13 @@ type Usage struct {
 	TotalTokens int `json:"total_tokens"`
 	// PromptTokensDetails contains detailed token usage statistics for the prompt
 	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details"`
+	// CompletionTokensDetails contains the completion token breakdown for chat completions
+	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
+}
+
+// CompletionTokensDetails contains the chat completion token breakdown.
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // PromptTokensDetails contains detailed token usage statistics for the prompt
