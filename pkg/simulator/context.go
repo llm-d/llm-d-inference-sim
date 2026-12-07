@@ -659,7 +659,7 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 				err := api.NewError("input cannot be an empty string", fasthttp.StatusBadRequest, nil)
 				return nil, &err
 			}
-			tokens, _, terr := s.Tokenizer.RenderText(text)
+			tokens, _, terr := s.Tokenizer.Tokenize(api.TokenizeRequest{Prompt: &text})
 			if terr != nil {
 				if badRequest := endpoint.RenderBadRequest(terr); badRequest != nil {
 					return nil, badRequest
