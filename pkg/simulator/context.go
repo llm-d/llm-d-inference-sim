@@ -112,8 +112,9 @@ type SimContext struct {
 	nRunningReqs atomic.Int64
 }
 
-// Engine validates the active engine's own configuration fields and supplies
-// its metrics adapter. Structurally satisfied by engine.Engine; declared here
+// Engine is the part of the active engine the simulator core calls: its
+// configuration checks, its metrics and KV-event formats, and its embeddings
+// input limit. Structurally satisfied by engine.Engine; declared here
 // because pkg/simulator cannot import pkg/engine without closing an import
 // cycle through pkg/communication's tests.
 type Engine interface {
@@ -126,6 +127,8 @@ type Engine interface {
 	// was started without --fake-metrics. Engines that do not support fake
 	// metrics return nil.
 	NewFakeMetrics() common.FakeMetrics
+	// EmbeddingInputLimit is documented on engine.Engine.
+	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }
 
 type latencyCalcHolder struct {
@@ -625,8 +628,9 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 		}
 		dim = *req.Dimensions
 	}
-	if err := validateEmbeddingTruncation(req.TruncatePromptTokens, s.Config().MaxModelLen); err != nil {
-		return nil, err
+	inputLimit, apiErr := s.Engine.EmbeddingInputLimit(req, s.Config().MaxModelLen)
+	if apiErr != nil {
+		return nil, apiErr
 	}
 	useBase64 := req.EncodingFormat == "base64"
 
@@ -635,11 +639,12 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 
 	if req.Input.IsTokenInput() {
 		for i, tokIDs := range req.Input.TokenInputs() {
-			if err := embeddingInputTooLong(req, len(tokIDs), s.Config().MaxModelLen, false); err != nil {
+			keep, err := inputLimit(len(tokIDs), false)
+			if err != nil {
 				return nil, err
 			}
-			tokens := make([]uint32, len(tokIDs))
-			for j, id := range tokIDs {
+			tokens := make([]uint32, keep)
+			for j, id := range tokIDs[:keep] {
 				if id < 0 {
 					id = 0
 				}
@@ -662,9 +667,11 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 				err := api.NewError("Failed to tokenize input, "+terr.Error(), fasthttp.StatusInternalServerError, nil)
 				return nil, &err
 			}
-			if err := embeddingInputTooLong(req, len(tokens), s.Config().MaxModelLen, true); err != nil {
+			keep, err := inputLimit(len(tokens), true)
+			if err != nil {
 				return nil, err
 			}
+			tokens = tokens[:keep]
 			totalTokens += len(tokens)
 			data = append(data, newEmbeddingDataItem(i, tokens, dim, useBase64))
 		}
@@ -679,47 +686,6 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			TotalTokens:  totalTokens,
 		},
 	}, nil
-}
-
-// validateEmbeddingTruncation rejects a truncate_prompt_tokens outside
-// [-1, maxModelLen], which vLLM checks whatever the input length is.
-func validateEmbeddingTruncation(truncate *int, maxModelLen int) *api.Error {
-	if truncate == nil {
-		return nil
-	}
-	param := "truncate_prompt_tokens"
-	if *truncate < -1 {
-		err := api.NewError(fmt.Sprintf("%s must be at least -1, got %d.", param, *truncate), fasthttp.StatusBadRequest, &param)
-		return &err
-	}
-	if *truncate > maxModelLen {
-		err := api.NewError(fmt.Sprintf("%s=%d cannot be greater than max_model_len = %d. Please request a smaller truncation size. (parameter=%s, value=%d)",
-			param, *truncate, maxModelLen, param, *truncate), fasthttp.StatusBadRequest, &param)
-		return &err
-	}
-	return nil
-}
-
-// embeddingInputTooLong returns vLLM's default rejection of an embedding input
-// longer than the context window, or nil. A request that sets
-// truncate_prompt_tokens is not checked, since vLLM truncates it first. vLLM
-// stops tokenizing text one token past the window, so it reports a lower bound.
-func embeddingInputTooLong(req *api.EmbeddingRequest, tokenCount int, maxModelLen int, isText bool) *api.Error {
-	if tokenCount <= maxModelLen || req.TruncatePromptTokens != nil {
-		return nil
-	}
-	if isText {
-		tokenCount = maxModelLen + 1
-	}
-	qualifier := ""
-	if tokenCount == maxModelLen+1 {
-		qualifier = "at least "
-	}
-	param := "input_tokens"
-	err := api.NewError(fmt.Sprintf("This model's maximum context length is %d tokens. However, your prompt contains %s%d input tokens, "+
-		"which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=%s, value=%d)",
-		maxModelLen, qualifier, tokenCount, param, tokenCount), fasthttp.StatusBadRequest, &param)
-	return &err
 }
 
 func newEmbeddingDataItem(index int, tokens []uint32, dim int, useBase64 bool) api.EmbeddingDataItem {

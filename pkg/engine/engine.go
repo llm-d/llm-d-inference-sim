@@ -121,4 +121,11 @@ type Engine interface {
 	// was started without --fake-metrics. Engines that do not support fake
 	// metrics return nil.
 	NewFakeMetrics() common.FakeMetrics
+	// EmbeddingInputLimit checks the engine's own parameters of a /v1/embeddings
+	// request and returns the function applied to each of its inputs. That
+	// function takes the token count of one input, and whether the input
+	// arrived as text rather than as token ids, and returns how many leading
+	// tokens the engine embeds, between 0 and the count, or its rejection of
+	// the input.
+	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }

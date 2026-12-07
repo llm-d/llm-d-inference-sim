@@ -54,6 +54,10 @@ func (stubEngine) NewKVEventEncoder(_ common.Configuration) (kvcache.EventEncode
 
 func (stubEngine) NewFakeMetrics() common.FakeMetrics { return nil }
 
+func (stubEngine) EmbeddingInputLimit(_ *api.EmbeddingRequest, _ int) (func(int, bool) (int, *api.Error), *api.Error) {
+	return func(tokenCount int, _ bool) (int, *api.Error) { return tokenCount, nil }, nil
+}
+
 // newRunningSim builds and starts a real Simulator (echo mode), so
 // HandleRequest produces genuine ResponseInfo entries -- including real,
 // non-nil RespCtx values -- via the actual worker pool. Built directly via
