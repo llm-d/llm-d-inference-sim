@@ -117,7 +117,7 @@ var _ = Describe("POST /v1/audio/speech", func() {
 	})
 })
 
-var _ = Describe("POST /v1/images/generations", func() {
+var _ = Describe("POST /v1/images/generations", forEachEngine(func() {
 	It("returns a b64_json image for a basic request", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeRandom)
@@ -201,7 +201,7 @@ var _ = Describe("POST /v1/images/generations", func() {
 		defer resp.Body.Close() //nolint:errcheck
 		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 	})
-})
+}))
 
 var _ = Describe("POST /v1/chat/completions audio modality", func() {
 	It("includes message.audio when modalities contains audio", func() {
