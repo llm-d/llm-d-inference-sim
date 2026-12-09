@@ -400,6 +400,9 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	if serverErr := endpoint.ValidatePromptCount(req, s.Context.Config().MaxCompletionPrompts); serverErr != nil {
 		return 0, false, nil, serverErr, false
 	}
+	if serverErr := endpoint.ValidateLogprobs(req, s.Context.Config().MaxLogprobs); serverErr != nil {
+		return 0, false, nil, serverErr, false
+	}
 
 	// Single shared channel for all sub-requests; each stamps its ChoiceIdx on
 	// responses and calls signalDone when finished. A watcher goroutine closes

@@ -549,6 +549,7 @@ var _ = Describe("admin struct tags", func() {
 			"max-images-per-request":            "",
 			"max-completion-prompts":            "",
 			"max-embedding-dimensions":          "",
+			"max-logprobs":                      "",
 			"reasoning-percentage":              "",
 		}))
 	})
