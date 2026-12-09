@@ -161,6 +161,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 ### Request limits
 - `max-n-sequences`: largest `n` (completions per request) a request may ask for; a larger value is rejected with 400, optional, defaults to 128. In strict mode the vLLM validator's `VLLM_MAX_N_SEQUENCES` limit also applies, so the lower of the two is the effective limit. Updatable at runtime via `POST /admin/config`.
 - `max-images-per-request`: largest `n` a `/v1/images/generations` request may ask for; a larger value is rejected with 400, optional, defaults to 10. Updatable at runtime via `POST /admin/config`.
+- `max-completion-prompts`: largest number of prompts a `/v1/completions` request may carry; more are rejected with 400, optional, defaults to 128. Each prompt is processed as `n` sub-requests, so this bounds the work a single request can queue. In strict mode the vLLM validator's `VLLM_MAX_COMPLETION_PROMPTS` limit also applies, so the lower of the two is the effective limit. Updatable at runtime via `POST /admin/config`.
 
 ### SSL
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `ssl:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.

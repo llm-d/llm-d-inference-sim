@@ -344,6 +344,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 		"Largest n (completions per request) a request may ask for; larger values are rejected with 400")
 	f.IntVar(&config.MaxImagesPerRequest, "max-images-per-request", config.MaxImagesPerRequest,
 		"Largest n a /v1/images/generations request may ask for; larger values are rejected with 400")
+	f.IntVar(&config.MaxCompletionPrompts, "max-completion-prompts", config.MaxCompletionPrompts,
+		"Largest number of prompts a /v1/completions request may carry; more are rejected with 400")
 	f.IntVar(&config.MaxEmbeddingDimensions, "max-embedding-dimensions", config.MaxEmbeddingDimensions,
 		"Largest dimensions a /v1/embeddings request may ask for; larger values are rejected with 400")
 

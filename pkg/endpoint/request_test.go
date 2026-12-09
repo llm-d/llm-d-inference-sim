@@ -457,6 +457,32 @@ var _ = Describe("ValidateN", func() {
 	)
 })
 
+var _ = Describe("ValidatePromptCount", func() {
+	const maxPrompts = 2
+	DescribeTable("bounds the prompt array",
+		func(body string, wantErr bool) {
+			var req TextCompletionsParsedRequest
+			Expect(req.Unmarshal([]byte(body))).To(Succeed())
+			if wantErr {
+				Expect(ValidatePromptCount(&req, maxPrompts)).NotTo(BeNil())
+			} else {
+				Expect(ValidatePromptCount(&req, maxPrompts)).To(BeNil())
+			}
+		},
+		Entry("one prompt", `{"model":"m","prompt":"a"}`, false),
+		Entry("the limit", `{"model":"m","prompt":["a","b"]}`, false),
+		Entry("above the limit", `{"model":"m","prompt":["a","b","c"]}`, true),
+		Entry("one tokenized prompt", `{"model":"m","prompt":[1,2,3,4,5]}`, false),
+		Entry("tokenized prompts above the limit", `{"model":"m","prompt":[[1],[2],[3]]}`, true),
+	)
+
+	It("ignores other request types", func() {
+		var req ChatCompletionsRequest
+		Expect(json.Unmarshal([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), &req)).To(Succeed())
+		Expect(ValidatePromptCount(&req, 0)).To(BeNil())
+	})
+})
+
 var _ = Describe("Decision API", func() {
 	DescribeTable("rejects malformed JSON and field types during decoding",
 		func(protocol DecisionProtocol, body string, expectedMessage ...string) {

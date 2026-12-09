@@ -51,6 +51,27 @@ var _ = Describe("Request limits", func() {
 		Expect(openaiError.StatusCode).To(Equal(http.StatusBadRequest))
 	})
 
+	It("enforces max-completion-prompts after an /admin/config update", func() {
+		ctx := context.Background()
+		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiClient, params := getOpenAIClientAndCompletionParams(client, common.TestModelName, testUserMessage, false)
+		params.Prompt = openai.CompletionNewParamsPromptUnion{OfArrayOfStrings: []string{"first", "second"}}
+		_, err = openaiClient.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+
+		resp := postAdminConfig(client, `{"max-completion-prompts":1}`)
+		Expect(resp.Body.Close()).To(Succeed())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+		_, err = openaiClient.Completions.New(ctx, params)
+		Expect(err).To(HaveOccurred())
+		var openaiError *openai.Error
+		Expect(errors.As(err, &openaiError)).To(BeTrue())
+		Expect(openaiError.StatusCode).To(Equal(http.StatusBadRequest))
+	})
+
 	It("rejects max-n-sequences below 1", func() {
 		ctx := context.Background()
 		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName})
