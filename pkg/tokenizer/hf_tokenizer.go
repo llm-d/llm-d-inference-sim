@@ -42,15 +42,18 @@ type HFTokenizer struct {
 	logger       logr.Logger
 	renderClient *renderClient
 
-	// tokenizeMu guards whether the render service serves /tokenize, read
-	// from its /version on the first Tokenize call.
-	tokenizeMu        sync.Mutex
-	tokenizeChecked   bool
-	tokenizeSupported bool
+	// versionMu guards the render service's vLLM version, read from its
+	// /version on first use. A service without a usable /version has version "".
+	versionMu      sync.Mutex
+	versionChecked bool
+	version        string
 }
 
 // minTokenizeVersion is the first vLLM version whose render service serves /tokenize.
 var minTokenizeVersion = [3]int{0, 24, 0}
+
+// minMessagesRenderVersion is the first vLLM version whose render service serves /v1/messages/render.
+var minMessagesRenderVersion = [3]int{0, 29, 0}
 
 var vllmVersionRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
 
@@ -92,6 +95,94 @@ func (hft *HFTokenizer) RenderMessages(messages []api.Message, tools api.RenderT
 	return hft.renderRequest(&req, FlattenMessages(messages))
 }
 
+// RenderAnthropicMessages posts the client's body to the render service's
+// /v1/messages/render, so vLLM converts it to chat completions with its own
+// rules. A render service older than minMessagesRenderVersion renders the
+// chat completions conversion instead.
+func (hft *HFTokenizer) RenderAnthropicMessages(req AnthropicRequest, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error) {
+	if !hft.renderVersionAtLeast(minMessagesRenderVersion) {
+		return hft.RenderMessages(req.Messages, req.Tools, mmPayload)
+	}
+	payload, err := hft.messagesRenderPayload(req, mmPayload)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	chatReq := api.NewChatCompletionsRenderRequest(hft.baseModel, req.Messages, req.Tools, mmPayload)
+	tokenIDs, features, err := hft.renderClient.render("/v1/messages", payload, chatReq.IsMultiModal())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("RenderRequest: %w", err)
+	}
+	return tokenIDs, hft.splitIntoTokens(FlattenMessages(req.Messages), len(tokenIDs)), features, nil
+}
+
+// countTokensFields are the fields vLLM's /v1/messages/count_tokens reads. It
+// ignores the rest, which /v1/messages/render would validate.
+var countTokensFields = []string{"model", "messages", "system", "tools", "tool_choice", "thinking",
+	"output_config", "chat_template_kwargs"}
+
+// minThinkingBudget is the smallest thinking.budget_tokens vLLM accepts.
+const minThinkingBudget = 1024
+
+// messagesRenderPayload returns the request's body with the base model and
+// mmPayload.
+func (hft *HFTokenizer) messagesRenderPayload(req AnthropicRequest, mmPayload string) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(req.Body, &fields); err != nil {
+		return nil, err
+	}
+	if req.CountTokens {
+		var err error
+		if fields, err = countTokensRenderFields(fields); err != nil {
+			return nil, err
+		}
+	}
+	model, err := json.Marshal(hft.baseModel)
+	if err != nil {
+		return nil, err
+	}
+	fields["model"] = model
+	delete(fields, "mm_payload")
+	delete(fields, "return_mm_kwargs")
+	if mmPayload != "" {
+		fields["mm_payload"], err = json.Marshal(mmPayload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(fields)
+}
+
+// countTokensRenderFields returns the count_tokens fields of a body, with the
+// max_tokens /v1/messages/render requires. vLLM requires max_tokens to exceed
+// an enabled thinking budget, so a valid budget is lowered to the minimum; the
+// budget does not change the rendered prompt.
+func countTokensRenderFields(body map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	fields := map[string]json.RawMessage{"max_tokens": json.RawMessage("1")}
+	for _, name := range countTokensFields {
+		if v, found := body[name]; found {
+			fields[name] = v
+		}
+	}
+	var thinking map[string]json.RawMessage
+	if json.Unmarshal(fields["thinking"], &thinking) != nil {
+		return fields, nil
+	}
+	var thinkingType string
+	var budget int64
+	if json.Unmarshal(thinking["type"], &thinkingType) != nil || thinkingType != "enabled" ||
+		json.Unmarshal(thinking["budget_tokens"], &budget) != nil || budget < minThinkingBudget {
+		return fields, nil
+	}
+	thinking["budget_tokens"] = json.RawMessage(strconv.Itoa(minThinkingBudget))
+	b, err := json.Marshal(thinking)
+	if err != nil {
+		return nil, err
+	}
+	fields["thinking"] = b
+	fields["max_tokens"] = json.RawMessage(strconv.Itoa(minThinkingBudget + 1))
+	return fields, nil
+}
+
 // Detokenize decodes token ids through the render service's
 // /v1/completions/derender endpoint.
 func (hft *HFTokenizer) Detokenize(tokenIDs []uint32) (string, error) {
@@ -106,7 +197,7 @@ func (hft *HFTokenizer) Detokenize(tokenIDs []uint32) (string, error) {
 // so the token IDs and strings are the model's own. A render service older
 // than minTokenizeVersion renders the request instead.
 func (hft *HFTokenizer) Tokenize(req api.TokenizeRequest) ([]uint32, []string, error) {
-	if !hft.renderServesTokenize() {
+	if !hft.renderVersionAtLeast(minTokenizeVersion) {
 		return tokenizeByRendering(hft, req)
 	}
 	body := tokenizeRenderRequest{
@@ -128,16 +219,17 @@ func (hft *HFTokenizer) Tokenize(req api.TokenizeRequest) ([]uint32, []string, e
 	return hft.renderClient.tokenize(payload)
 }
 
-// renderServesTokenize reports whether the render service's vLLM version
-// serves /tokenize. A 4xx or a body that is not a version object counts as an
-// older service; a network error or a 5xx is retried on the next call. The lock is not held during the
-// read, so concurrent first calls may each read the version.
-func (hft *HFTokenizer) renderServesTokenize() bool {
-	hft.tokenizeMu.Lock()
-	checked, supported := hft.tokenizeChecked, hft.tokenizeSupported
-	hft.tokenizeMu.Unlock()
+// renderVersionAtLeast reports whether the render service's vLLM version is
+// at least minVersion. A 4xx or a body that is not a version object counts as
+// an older service; a network error or a 5xx is retried on the next call. The
+// lock is not held during the read, so concurrent first calls may each read
+// the version.
+func (hft *HFTokenizer) renderVersionAtLeast(minVersion [3]int) bool {
+	hft.versionMu.Lock()
+	checked, version := hft.versionChecked, hft.version
+	hft.versionMu.Unlock()
 	if checked {
-		return supported
+		return versionAtLeast(version, minVersion)
 	}
 
 	version, err := hft.renderClient.version()
@@ -145,21 +237,20 @@ func (hft *HFTokenizer) renderServesTokenize() bool {
 		var statusErr *RenderStatusError
 		isStatus := errors.As(err, &statusErr) && statusErr.StatusCode < http.StatusInternalServerError
 		if !isStatus && !errors.Is(err, errVersionBody) {
-			hft.logger.Error(err, "failed to read the render service version, rendering instead of calling /tokenize")
+			hft.logger.Error(err, "failed to read the render service version, treating it as older for this request")
 			return false
 		}
-		hft.logger.V(logging.WARN).Info("render service has no usable /version, rendering instead of calling /tokenize",
+		hft.logger.V(logging.WARN).Info("render service has no usable /version, treating it as older",
 			"error", err.Error())
+		version = ""
 	} else {
-		supported = versionAtLeast(version, minTokenizeVersion)
-		hft.logger.V(logging.INFO).Info("Render service version read", "version", version,
-			"forward /tokenize", supported)
+		hft.logger.V(logging.INFO).Info("Render service version read", "version", version)
 	}
 
-	hft.tokenizeMu.Lock()
-	hft.tokenizeChecked, hft.tokenizeSupported = true, supported
-	hft.tokenizeMu.Unlock()
-	return supported
+	hft.versionMu.Lock()
+	hft.versionChecked, hft.version = true, version
+	hft.versionMu.Unlock()
+	return versionAtLeast(version, minVersion)
 }
 
 // versionAtLeast reports whether a vLLM version string such as "0.34.0" or

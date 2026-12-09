@@ -21,15 +21,19 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/valyala/fasthttp"
 )
 
-// recordingTokenizer captures what each RenderMessages call receives.
+// recordingTokenizer captures what each RenderMessages or
+// RenderAnthropicMessages call receives.
 type recordingTokenizer struct {
-	tools api.RenderTools
-	calls int
+	tools     api.RenderTools
+	anthropic tokenizer.AnthropicRequest
+	mmPayload string
+	calls     int
 }
 
 func (r *recordingTokenizer) RenderText(string) ([]uint32, []string, error) { return nil, nil, nil }
@@ -43,6 +47,13 @@ func (r *recordingTokenizer) RenderOutputText(string) ([]uint32, []string, error
 func (r *recordingTokenizer) RenderMessages(_ []api.Message, tools api.RenderTools, _ string) ([]uint32, []string, *api.RenderMMFeatures, error) {
 	r.calls++
 	r.tools = tools
+	return []uint32{7}, nil, nil, nil
+}
+func (r *recordingTokenizer) RenderAnthropicMessages(req tokenizer.AnthropicRequest, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error) {
+	r.calls++
+	r.tools = req.Tools
+	r.anthropic = req
+	r.mmPayload = mmPayload
 	return []uint32{7}, nil, nil, nil
 }
 
