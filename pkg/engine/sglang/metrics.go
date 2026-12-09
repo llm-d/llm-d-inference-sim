@@ -432,8 +432,8 @@ func (m *sglangMetricsAdapter) observeFinished(promptTokens, cachedPromptTokens,
 // change in kv cache utilization
 // - update the token-usage gauges
 //
-// Not reached while ValidateConfig rejects an enabled KV cache, which leaves
-// the gauges reporting the empty cache they are stamped with.
+// Not reached while the KV cache is off, which leaves the gauges reporting the
+// empty cache they are stamped with.
 func (m *sglangMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChanged) {
 	if m.fake.Load() != nil {
 		return
@@ -444,7 +444,7 @@ func (m *sglangMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChan
 // prefix cache lookup
 // - update the cached-token counter and the cumulative hit rate
 //
-// Not reached while ValidateConfig rejects an enabled KV cache.
+// Not reached while the KV cache is off.
 func (m *sglangMetricsAdapter) OnPrefixCacheQueried(ev metrics.PrefixCacheQueried) {
 	if m.fake.Load() != nil {
 		return

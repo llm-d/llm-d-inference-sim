@@ -365,8 +365,7 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(histogramSum(registry, SGLangGenerationTokensHistMetricName, "")).Should(Equal(float64(3)))
 		})
 
-		// Not reachable while the engine rejects an enabled KV cache, so these
-		// cover the handlers against the day it does not.
+		// Reached once --enable-kvcache turns the cache on.
 		It("mirrors the cache utilization onto the token gauges", func() {
 			adapter, _ := newTestAdapter()
 

@@ -58,7 +58,7 @@ var _ = Describe("Configuration", func() {
 		Expect(config.Lora.LoraModules).To(BeEmpty())
 		// Only the cache geometry the metrics describing it report; simulation
 		// itself stays off.
-		Expect(config.KVCache).To(Equal(common.KVCacheConfig{KVCacheSize: 1024, TokenBlockSize: 16}))
+		Expect(config.KVCache).To(Equal(common.KVCacheConfig{KVCacheSize: 16384, TokenBlockSize: 1}))
 		Expect(config.KVCache.EnableKVCache).To(BeFalse())
 		Expect(config.FakeMetrics).To(BeNil())
 	})
@@ -110,19 +110,6 @@ var _ = Describe("Configuration", func() {
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 	)
 
-	// The settings this engine does claim from a config file, so that a file gets
-	// the same answer the matching flag does rather than being told the key is
-	// unrecognized.
-	DescribeTable("should name the feature behind a configuration key it cannot honor",
-		func(body string, expected string) {
-			_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
-				"--config", writeConfig(body)})
-			Expect(err).To(MatchError(ContainSubstring(expected)))
-		},
-		Entry("enable-kvcache", "enable-kvcache: true\n",
-			"KV-cache simulation is not implemented by the sglang engine yet"),
-	)
-
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
 		func(body string) {
 			config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
@@ -148,22 +135,6 @@ var _ = Describe("Configuration", func() {
 		Expect(err.Error()).To(ContainSubstring("lora-modules, max-cpu-loras, max-loras"))
 		Expect(err.Error()).To(ContainSubstring("max-num-seqs"))
 	})
-
-	// A flag for a feature this engine is expected to grow is registered and
-	// then refused by name, so the reason reaches the user instead of pflag's
-	// "unknown flag".
-	DescribeTable("should name the feature behind a flag it cannot honor",
-		func(expected string, args ...string) {
-			_, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
-			Expect(err).To(MatchError(ContainSubstring(expected)))
-		},
-		Entry("enable-kvcache", "KV-cache simulation is not implemented by the sglang engine yet",
-			"--enable-kvcache"),
-		// An attached value reaches the same rejection: the feature is refused
-		// after parsing, not by the flag failing to parse.
-		Entry("enable-kvcache with an explicit value",
-			"KV-cache simulation is not implemented by the sglang engine yet", "--enable-kvcache=true"),
-	)
 
 	// Metrics are opt-in, matching sglang's own enable_metrics default.
 	DescribeTable("should resolve the metrics toggle",
@@ -321,6 +292,33 @@ var _ = Describe("Configuration", func() {
 		Entry("no flag at all"),
 	)
 
+	DescribeTable("should enable the KV cache with sglang's page size",
+		func(pageSize int, args ...string) {
+			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.KVCache.EnableKVCache).To(BeTrue())
+			Expect(config.KVCache.TokenBlockSize).To(Equal(pageSize))
+			Expect(config.KVCache.KVCacheSize).To(Equal(16384))
+		},
+		Entry("default page size", 1, "--enable-kvcache"),
+		Entry("page-size flag", 32, "--enable-kvcache", "--page-size", "32"),
+		Entry("explicit enable value", 1, "--enable-kvcache=true", "--page-size=1"),
+	)
+
+	It("should read the page size from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--config", writeConfig("enable-kvcache: true\npage-size: 64\n")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.EnableKVCache).To(BeTrue())
+		Expect(config.KVCache.TokenBlockSize).To(Equal(64))
+	})
+
+	It("should reject a page size of 0 with the KV cache enabled", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--enable-kvcache", "--page-size", "0"})
+		Expect(err).To(MatchError(ContainSubstring("page size must be at least 1")))
+	})
+
 	// LoRA is spelled differently by every engine, so this one registers no LoRA
 	// flag rather than borrowing vLLM's names to reject them.
 	It("should not register a LoRA flag", func() {
@@ -376,6 +374,7 @@ var _ = Describe("Setting names", func() {
 		Entry("max-model-len", "--max-model-len"),
 		Entry("max-num-seqs", "--max-num-seqs"),
 		Entry("max-waiting-queue-length", "--max-waiting-queue-length"),
+		Entry("block-size", "--block-size"),
 	)
 
 	It("should read those settings from a config file under sglang's keys", func() {

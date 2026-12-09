@@ -25,13 +25,19 @@ import (
 // ValidateConfig checks the sglang-specific fields of cfg. Called after cfg's
 // common fields have already been validated, and again on every admin-config
 // update.
-//
-// The KV cache is the feature BindFlags accepts a toggle for but this engine
-// cannot honor yet. The wording says so rather than calling the setting
-// invalid, because the setting is one the engine is expected to grow.
 func (Engine) ValidateConfig(cfg *common.Configuration) error {
 	if cfg.KVCache.EnableKVCache {
-		return errors.New("KV-cache simulation is not implemented by the sglang engine yet")
+		if cfg.KVCache.TokenBlockSize < 1 {
+			return errors.New("page size must be at least 1")
+		}
+	} else {
+		// Off, the group keeps the geometry the cache metrics report, and the
+		// settings only a running cache reads are reported as zero, as in vLLM
+		// mode.
+		cfg.KVCache = common.KVCacheConfig{
+			KVCacheSize:    cfg.KVCache.KVCacheSize,
+			TokenBlockSize: cfg.KVCache.TokenBlockSize,
+		}
 	}
 
 	if cfg.FakeMetrics != nil {
@@ -44,6 +50,10 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		if cfg.FakeMetricsRefreshInterval <= 0 {
 			return errors.New("fake metrics refresh interval must be positive")
 		}
+	}
+
+	if cfg.GlobalCacheHitThreshold < 0 || cfg.GlobalCacheHitThreshold > 1 {
+		return errors.New("global cache hit threshold must be in range [0, 1]")
 	}
 
 	return nil

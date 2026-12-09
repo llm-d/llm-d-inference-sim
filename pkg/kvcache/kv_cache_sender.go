@@ -57,6 +57,17 @@ type EventEncoder interface {
 	EncodeEvent(ev Event) ([]byte, error)
 }
 
+// MediumGPU is the storage medium both engines report for blocks held in
+// device memory, the only tier the simulated cache has.
+const MediumGPU = "GPU"
+
+// EventTag is embedded by the map-encoded event types of both engines. It
+// carries the event's type name under the "type" key, which vLLM's map format
+// and sglang's both read to tell the events apart.
+type EventTag struct {
+	Tag string `msgpack:"type"`
+}
+
 // msgpackEventBatch is the published batch envelope. Both vLLM and SGLang use
 // this same shape, so it is not part of EventEncoder.
 type msgpackEventBatch struct {

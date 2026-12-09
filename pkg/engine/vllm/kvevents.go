@@ -26,9 +26,6 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 )
 
-// gpu is the device tier reported as the events' medium.
-const gpu = "GPU"
-
 type msgpackBlockStoredEvent struct {
 	//nolint:unused
 	_msgpack        struct{} `msgpack:",as_array"`
@@ -43,14 +40,8 @@ type msgpackBlockStoredEvent struct {
 	ExtraKeys       []any   `msgpack:",omitempty"`
 }
 
-// The Tag field encodes the struct type name under the "type" key, matching
-// the map-encoded format parsed by VLLMAdapter.
-type kvCacheEvent struct {
-	Tag string `msgpack:"type"`
-}
-
 type blockStoredEvent struct {
-	kvCacheEvent
+	kvcache.EventTag
 	BlockHashes     []any    `msgpack:"block_hashes"`
 	ParentBlockHash any      `msgpack:"parent_block_hash"`
 	TokenIds        []uint32 `msgpack:"token_ids"`
@@ -75,7 +66,7 @@ type msgpackBlockRemovedEvent struct {
 }
 
 type blockRemovedEvent struct {
-	kvCacheEvent
+	kvcache.EventTag
 	BlockHashes []any   `msgpack:"block_hashes"`
 	Medium      *string `msgpack:"medium,omitempty"`
 }
@@ -87,7 +78,7 @@ type msgpackAllBlocksClearedEvent struct {
 }
 
 type allBlocksClearedEvent struct {
-	kvCacheEvent
+	kvcache.EventTag
 }
 
 // eventEncoder encodes KV-cache events in vLLM's wire format.
@@ -116,14 +107,14 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 
 	switch ev.Action {
 	case kvcache.ActionStore:
-		medium := gpu
+		medium := kvcache.MediumGPU
 		if e.mapFormat {
 			var parentBlockHash any
 			if ev.ParentHash != nil {
 				parentBlockHash = *ev.ParentHash
 			}
 			event = &blockStoredEvent{
-				kvCacheEvent:    kvCacheEvent{Tag: string(kvevents.EventTypeBlockStored)},
+				EventTag:        kvcache.EventTag{Tag: string(kvevents.EventTypeBlockStored)},
 				BlockHashes:     convertUint64ToAnySlice(ev.Hashes),
 				ParentBlockHash: parentBlockHash,
 				TokenIds:        ev.Tokens,
@@ -152,12 +143,12 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 		}
 
 	case kvcache.ActionRemove:
-		medium := gpu
+		medium := kvcache.MediumGPU
 		if e.mapFormat {
 			event = &blockRemovedEvent{
-				kvCacheEvent: kvCacheEvent{Tag: string(kvevents.EventTypeBlockRemoved)},
-				BlockHashes:  convertUint64ToAnySlice(ev.Hashes),
-				Medium:       &medium,
+				EventTag:    kvcache.EventTag{Tag: string(kvevents.EventTypeBlockRemoved)},
+				BlockHashes: convertUint64ToAnySlice(ev.Hashes),
+				Medium:      &medium,
 			}
 			break
 		}
@@ -170,7 +161,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 	case kvcache.ActionAllBlocksCleared:
 		if e.mapFormat {
 			event = &allBlocksClearedEvent{
-				kvCacheEvent: kvCacheEvent{Tag: string(kvevents.EventTypeAllBlocksCleared)},
+				EventTag: kvcache.EventTag{Tag: string(kvevents.EventTypeAllBlocksCleared)},
 			}
 			break
 		}
