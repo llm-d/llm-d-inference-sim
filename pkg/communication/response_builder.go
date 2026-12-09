@@ -647,6 +647,18 @@ func responsesUsage(usage *api.Usage) *api.ResponsesUsage {
 	return result
 }
 
+func newResponsesResponse(respCtx endpoint.ResponseContext, createdAt int64, output []api.OutputItem,
+	usage *api.ResponsesUsage, doRemoteDecode bool) *api.ResponsesResponse {
+	resp := api.CreateResponsesResponse(respCtx.DisplayModel(), respCtx.RequestID(), createdAt,
+		respCtx.Instructions(), output, usage, doRemoteDecode)
+	if reqCtx := respCtx.RequestContext(); reqCtx != nil {
+		if req, ok := reqCtx.Request().(*endpoint.ResponsesRequest); ok {
+			resp.SetToolSettings(&req.ResponsesRequest)
+		}
+	}
+	return resp
+}
+
 func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
@@ -679,15 +691,7 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		}
 	}
 
-	resp := api.CreateResponsesResponse(
-		respCtx.DisplayModel(),
-		respCtx.RequestID(),
-		time.Now().Unix(),
-		respCtx.Instructions(),
-		output,
-		responsesUsage(usage),
-		respCtx.DoRemoteDecode(),
-	)
+	resp := newResponsesResponse(respCtx, time.Now().Unix(), output, responsesUsage(usage), respCtx.DoRemoteDecode())
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	setIncompleteStatus(resp, respCtx.FinishReason())
 	return resp
@@ -744,15 +748,7 @@ func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 		}
 	}
 
-	resp := api.CreateResponsesResponse(
-		respCtx.DisplayModel(),
-		respCtx.RequestID(),
-		respCtx.CreationTime(),
-		respCtx.Instructions(),
-		output,
-		responsesUsage(usage),
-		respCtx.DoRemoteDecode(),
-	)
+	resp := newResponsesResponse(respCtx, respCtx.CreationTime(), output, responsesUsage(usage), respCtx.DoRemoteDecode())
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	setIncompleteStatus(resp, respCtx.FinishReason())
 	eventType := api.ResponsesEventCompleted
@@ -780,16 +776,17 @@ func (respBuilder *responsesHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 	respBuilder.accumulated.WriteString(delta)
 
 	itemID := api.ResponsesMessageIDPrefix + respCtx.RequestID()
+	logprobs := []api.ResponsesLogprob{}
 	deltaEvent := &api.ResponsesItemEvent{
 		Type:           api.ResponsesEventTextDelta,
 		SequenceNumber: respBuilder.nextSequenceNumber(),
 		ContentIndex:   new(int),
 		ItemID:         itemID,
 		Delta:          delta,
+		Logprobs:       &logprobs,
 	}
 
 	if respCtx.TopLogprobs() != nil {
-		var logprobs []api.ResponsesLogprob
 		for _, tok := range tokens.Strings {
 			lp := common.GenerateSingleTokenChatLogprobs(tok, respBuilder.accumulatedTokens, *respCtx.TopLogprobs())
 			respBuilder.accumulatedTokens++
@@ -805,7 +802,6 @@ func (respBuilder *responsesHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 			logprobs = append(logprobs, entry)
 			respBuilder.accumulatedLogprobs = append(respBuilder.accumulatedLogprobs, entry)
 		}
-		deltaEvent.Logprobs = &logprobs
 	} else {
 		respBuilder.accumulatedTokens += len(tokens.Strings)
 	}
@@ -847,15 +843,7 @@ func (respBuilder *responsesHTTPRespBuilder) createToolChunk(tool *api.ToolCall)
 }
 
 func (respBuilder *responsesHTTPRespBuilder) createInitialChunk(respCtx endpoint.ResponseContext) sseChunk {
-	resp := api.CreateResponsesResponse(
-		respCtx.DisplayModel(),
-		respCtx.RequestID(),
-		respCtx.CreationTime(),
-		respCtx.Instructions(),
-		nil,
-		nil,
-		false,
-	)
+	resp := newResponsesResponse(respCtx, respCtx.CreationTime(), nil, nil, false)
 	resp.Status = api.ResponsesStatusInProgress
 	created := api.ResponsesResponseEvent{Type: api.ResponsesEventCreated,
 		SequenceNumber: respBuilder.nextSequenceNumber(), Response: resp}
@@ -936,16 +924,14 @@ func (respBuilder *responsesHTTPRespBuilder) createLastChunk(respCtx endpoint.Re
 	itemID := api.ResponsesMessageIDPrefix + respCtx.RequestID()
 	text := respBuilder.accumulated.String()
 
+	emptyLogprobs := []api.ResponsesLogprob{}
 	textDone := api.ResponsesItemEvent{
 		Type:           api.ResponsesEventTextDone,
 		SequenceNumber: respBuilder.nextSequenceNumber(),
 		ContentIndex:   new(int),
 		ItemID:         itemID,
 		Text:           text,
-	}
-	if respCtx.TopLogprobs() != nil {
-		emptyLogprobs := []api.ResponsesLogprob{}
-		textDone.Logprobs = &emptyLogprobs
+		Logprobs:       &emptyLogprobs,
 	}
 	part := api.OutputContent{Type: api.ResponsesOutputText, Text: text}
 	doneContent := api.OutputContent{Type: api.ResponsesOutputText, Text: text}
