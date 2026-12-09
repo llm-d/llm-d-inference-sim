@@ -44,7 +44,7 @@ const notYet = " (not simulated by the sglang engine yet)"
 // this engine registers none until it has its own.
 //
 // It also registers the metrics toggle, which sglang spells --enable-metrics
-// and defaults to off.
+// and defaults to off, and the simulator's own --strict toggle.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
@@ -64,6 +64,8 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"enable-kvcache", "Enable KV cache simulation"+notYet, "Disable KV cache simulation")
 	common.AddToggle(f, &cfg.EnableMetrics,
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
+	common.AddToggle(f, &cfg.StrictRequestValidation,
+		"strict", "Validate requests against SGLang-compatible constraints", "Disable strict request validation")
 
 	if fakeMetricsStrings != nil {
 		if len(fakeMetricsStrings) == 0 {

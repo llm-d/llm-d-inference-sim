@@ -42,7 +42,7 @@ func (Engine) NewFakeMetrics() common.FakeMetrics {
 	return &SGLangFakeMetrics{}
 }
 
-// NewRequestValidator leaves strict validation disabled for the experimental backend.
+// NewRequestValidator loads the schema and rules for the bundled SGLang version.
 func (Engine) NewRequestValidator() (communication.RequestValidator, error) {
-	return nil, nil
+	return compileStrictRequestValidator(strictOpenAPI)
 }

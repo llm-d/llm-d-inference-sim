@@ -179,6 +179,17 @@ var _ = Describe("Configuration", func() {
 		Entry("off by the no- form", false, "--no-enable-metrics"),
 	)
 
+	DescribeTable("should resolve the strict toggle",
+		func(enabled bool, args ...string) {
+			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.StrictRequestValidation).To(Equal(enabled))
+		},
+		Entry("off by default", false),
+		Entry("on by the flag", true, "--strict"),
+		Entry("off by the no- form", false, "--no-strict"),
+	)
+
 	DescribeTable("should resolve the metrics toggle from a config file",
 		func(enabled bool, body string, args ...string) {
 			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName,
