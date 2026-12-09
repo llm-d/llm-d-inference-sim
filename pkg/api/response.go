@@ -38,6 +38,8 @@ const (
 	ResponsesObject               = "response"
 	ResponsesStatusCompleted      = "completed"
 	ResponsesStatusInProgress     = "in_progress"
+	ResponsesStatusIncomplete     = "incomplete"
+	ResponsesIncompleteMaxTokens  = "max_output_tokens"
 	ResponsesOutputText           = "output_text"
 	ResponsesOutputMessage        = "message"
 	ResponsesOutputFunctionCall   = "function_call"
@@ -84,12 +86,30 @@ type Usage struct {
 	TotalTokens int `json:"total_tokens"`
 	// PromptTokensDetails contains detailed token usage statistics for the prompt
 	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details"`
+	// CompletionTokensDetails contains the completion token breakdown for chat completions
+	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
+}
+
+// CompletionTokensDetails contains the chat completion token breakdown.
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // PromptTokensDetails contains detailed token usage statistics for the prompt
 type PromptTokensDetails struct {
 	// CacheTokens is the number of tokens in the prompt that are in the local KV Cache
 	CachedTokens int `json:"cached_tokens"`
+}
+
+// InputTokensDetails is the input token breakdown for Responses and Decisions.
+type InputTokensDetails struct {
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
+}
+
+// OutputTokensDetails is the output token breakdown for Responses and Decisions.
+type OutputTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // LogprobsContent represents logprobs for a single token in chat completions
@@ -101,7 +121,7 @@ type LogprobsContent struct {
 	// Bytes is the byte representation of the token
 	Bytes []int `json:"bytes"`
 	// TopLogprobs is the list of top alternative tokens along their log probabilities
-	TopLogprobs []LogprobsContent `json:"top_logprobs,omitempty"`
+	TopLogprobs []TopLogprob `json:"top_logprobs"`
 }
 
 // ChatLogprobs represents logprobs for chat completion responses
@@ -157,6 +177,17 @@ type ChatAudio struct {
 	Transcript string `json:"transcript,omitempty"`
 }
 
+// The two names an engine gives the reasoning prefix of an assistant message.
+// vLLM emits "reasoning" and SGLang "reasoning_content"; the active engine picks
+// one (see communication.Transport.ReasoningFieldName) rather than both being
+// emitted side by side.
+const (
+	// ReasoningField is the reasoning field name vLLM emits.
+	ReasoningField = "reasoning"
+	// ReasoningContentField is the reasoning field name SGLang emits.
+	ReasoningContentField = "reasoning_content"
+)
+
 // v1/chat/completions
 // Message defines chat completions Message
 type Message struct {
@@ -164,6 +195,13 @@ type Message struct {
 	Role string `json:"role,omitempty"`
 	// Content defines text of this message
 	Content ChatComplContent `json:"content,omitempty"`
+	// Reasoning carries the optional reasoning prefix of an assistant response,
+	// under the name vLLM gives it.
+	Reasoning *string `json:"reasoning,omitempty"`
+	// ReasoningContent carries the same prefix under the name SGLang gives it.
+	// At most one of Reasoning and ReasoningContent is set on a response; which
+	// one the simulator fills is decided by the active engine.
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
 	// ToolCalls are the tool calls created by the model
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// ToolCallID is the ID of the tool call this message is responding to (role: "tool" only)
@@ -172,20 +210,37 @@ type Message struct {
 	Audio *ChatAudio `json:"audio,omitempty"`
 }
 
+// SetReasoning stores text as this message's reasoning prefix under field, the
+// name the active engine emits reasoning under. Any name other than
+// ReasoningContentField is treated as ReasoningField.
+func (m *Message) SetReasoning(field string, text string) {
+	if field == ReasoningContentField {
+		m.ReasoningContent = &text
+		return
+	}
+	m.Reasoning = &text
+}
+
 // MarshalJSON omits the content field entirely when it carries no data
 // (empty Raw and nil Structured), so finish-reason-only deltas marshal as
 // {"role":...} or {} rather than {"content":""}.
 func (m Message) MarshalJSON() ([]byte, error) {
 	type alias struct {
-		Role       string            `json:"role,omitempty"`
-		Content    *ChatComplContent `json:"content,omitempty"`
-		ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
-		ToolCallID string            `json:"tool_call_id,omitempty"`
-		Audio      *ChatAudio        `json:"audio,omitempty"`
+		Role             string     `json:"role,omitempty"`
+		Content          any        `json:"content,omitempty"`
+		Reasoning        *string    `json:"reasoning,omitempty"`
+		ReasoningContent *string    `json:"reasoning_content,omitempty"`
+		ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+		ToolCallID       string     `json:"tool_call_id,omitempty"`
+		Audio            *ChatAudio `json:"audio,omitempty"`
 	}
-	a := alias{Role: m.Role, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Audio: m.Audio}
+	a := alias{Role: m.Role, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Audio: m.Audio,
+		Reasoning: m.Reasoning, ReasoningContent: m.ReasoningContent}
 	if m.Content.Raw != "" || len(m.Content.Structured) > 0 {
 		a.Content = &m.Content
+	} else if (m.Reasoning != nil || m.ReasoningContent != nil) && m.Role == RoleAssistant {
+		// A reasoning-only complete message has JSON null content, not an absent field.
+		a.Content = json.RawMessage("null")
 	}
 	return json.Marshal(a)
 }
@@ -635,15 +690,16 @@ type OutputItem interface {
 
 type ResponsesResponse struct {
 	baseResponse
-	CreatedAt        int64                       `json:"created_at,omitempty"`
-	Status           string                      `json:"status,omitempty"`
-	Instructions     *string                     `json:"instructions,omitempty"`
-	Output           []OutputItem                `json:"output,omitempty"`
-	Text             *TextSettings               `json:"text,omitempty"`
-	Usage            *ResponsesUsage             `json:"usage,omitempty"`
-	Error            *Error                      `json:"error,omitempty"`
-	Store            *bool                       `json:"store,omitempty"`
-	ECTransferParams map[string]ECTransferParams `json:"ec_transfer_params,omitempty"`
+	CreatedAt         int64                       `json:"created_at,omitempty"`
+	Status            string                      `json:"status,omitempty"`
+	Instructions      *string                     `json:"instructions,omitempty"`
+	Output            []OutputItem                `json:"output,omitempty"`
+	Text              *TextSettings               `json:"text,omitempty"`
+	Usage             *ResponsesUsage             `json:"usage,omitempty"`
+	IncompleteDetails *ResponsesIncompleteDetails `json:"incomplete_details,omitempty"`
+	Error             *Error                      `json:"error,omitempty"`
+	Store             *bool                       `json:"store,omitempty"`
+	ECTransferParams  map[string]ECTransferParams `json:"ec_transfer_params,omitempty"`
 }
 
 type MessageOutput struct {
@@ -670,7 +726,7 @@ type FunctionCallOutputItem struct {
 	ID        string `json:"id,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	Arguments string `json:"arguments"`
 	Status    string `json:"status,omitempty"`
 }
 
@@ -687,7 +743,7 @@ func (f FunctionCallOutputItem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(alias(f))
 }
 
-// TopLogprob represents a top alternative token in Responses API logprobs
+// TopLogprob represents a top alternative token in chat completions and Responses API logprobs
 type TopLogprob struct {
 	Token   string  `json:"token"`
 	Logprob float64 `json:"logprob"`
@@ -704,7 +760,9 @@ type ResponsesLogprob struct {
 
 type OutputContent struct {
 	Type string `json:"type"` // output_text
-	Text string `json:"text,omitempty"`
+	Text string `json:"text"`
+	// Annotations is always an empty array: the simulator does not generate citations.
+	Annotations []any `json:"annotations"`
 	// nil ptr -> omit (not requested); non-nil ptr to nil slice -> null; non-nil ptr to empty slice -> [];
 	// non-nil ptr to populated slice -> full array
 	Logprobs *[]ResponsesLogprob `json:"logprobs,omitempty"`
@@ -714,14 +772,23 @@ func (c OutputContent) MarshalJSON() ([]byte, error) {
 	if c.Type == "" {
 		c.Type = ResponsesOutputText
 	}
+	if c.Annotations == nil {
+		c.Annotations = []any{}
+	}
 	type alias OutputContent
 	return json.Marshal(alias(c))
 }
 
+type ResponsesIncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
 type ResponsesUsage struct {
-	InputTokens  int `json:"input_tokens,omitempty"`
-	OutputTokens int `json:"output_tokens,omitempty"`
-	TotalTokens  int `json:"total_tokens,omitempty"`
+	InputTokens         int                 `json:"input_tokens"`
+	InputTokensDetails  InputTokensDetails  `json:"input_tokens_details"`
+	OutputTokens        int                 `json:"output_tokens"`
+	OutputTokensDetails OutputTokensDetails `json:"output_tokens_details"`
+	TotalTokens         int                 `json:"total_tokens"`
 }
 
 // Responses API streaming event types
@@ -738,13 +805,15 @@ const (
 	ResponsesEventFunctionCallArgumentsDone  = "response.function_call_arguments.done"
 	ResponsesEventOutputItemDone             = "response.output_item.done"
 	ResponsesEventCompleted                  = "response.completed"
+	ResponsesEventIncomplete                 = "response.incomplete"
 )
 
 // ResponsesResponseEvent is used for events that carry a full response object
-// (response.created, response.in_progress, response.completed).
+// (response.created, response.in_progress, response.completed, response.incomplete).
 type ResponsesResponseEvent struct {
-	Type     string             `json:"type"`
-	Response *ResponsesResponse `json:"response"`
+	Type           string             `json:"type"`
+	SequenceNumber int                `json:"sequence_number"`
+	Response       *ResponsesResponse `json:"response"`
 }
 
 // ResponsesItemEvent is used for all item/content/text streaming events
@@ -752,9 +821,11 @@ type ResponsesResponseEvent struct {
 // output_text.logprobs.delta, function_call_arguments.delta/done).
 // Fields not relevant to a given event type are omitted via omitempty.
 type ResponsesItemEvent struct {
-	Type         string              `json:"type"`
-	OutputIndex  int                 `json:"output_index,omitempty"`
-	ContentIndex int                 `json:"content_index,omitempty"`
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	OutputIndex    int    `json:"output_index"`
+	// ContentIndex is set only on content_part and output_text events.
+	ContentIndex *int                `json:"content_index,omitempty"`
 	ItemID       string              `json:"item_id,omitempty"`
 	Item         OutputItem          `json:"item,omitempty"`
 	Part         *OutputContent      `json:"part,omitempty"`
@@ -854,9 +925,14 @@ type MessagesUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 }
 
-// MessagesStreamUsage carries only output_tokens in streaming delta events.
+// MessagesStreamUsage is the usage of a message_delta event. output_tokens is
+// always set; the input fields are set only by an engine that reports the full
+// usage there.
 type MessagesStreamUsage struct {
-	OutputTokens int `json:"output_tokens"`
+	InputTokens              *int `json:"input_tokens,omitempty"`
+	CacheCreationInputTokens *int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     *int `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens             int  `json:"output_tokens"`
 }
 
 // MessagesContentBlock is a single content block in a Messages API response.
@@ -946,8 +1022,8 @@ type MessagesCountTokensResponse struct {
 }
 
 // CreateMessagesStreamStartMessage builds the initial message object for the
-// message_start streaming event: empty content, nil stop_reason, input_tokens set.
-func CreateMessagesStreamStartMessage(model, requestID string, inputTokens int) *MessagesResponse {
+// message_start streaming event: empty content, nil stop_reason, usage set.
+func CreateMessagesStreamStartMessage(model, requestID string, usage MessagesUsage) *MessagesResponse {
 	return &MessagesResponse{
 		ID:           MessagesIDPrefix + requestID,
 		Type:         MessagesType,
@@ -956,7 +1032,7 @@ func CreateMessagesStreamStartMessage(model, requestID string, inputTokens int) 
 		Model:        model,
 		StopReason:   nil,
 		StopSequence: nil,
-		Usage:        MessagesUsage{InputTokens: inputTokens},
+		Usage:        usage,
 		RequestID:    requestID,
 	}
 }

@@ -27,6 +27,28 @@ import (
 	"github.com/spf13/pflag"
 )
 
+var _ = Describe("reasoning percentage validation", func() {
+	DescribeTable("validates the configured percentage",
+		func(pct int, accepted bool) {
+			cfg := NewConfig()
+			cfg.Model = "model"
+			cfg.ReasoningPercentage = pct
+			err := cfg.validate()
+			if accepted {
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("reasoning-percentage"))
+			}
+		},
+		Entry("default zero", 0, true),
+		Entry("half", 50, true),
+		Entry("all", 100, true),
+		Entry("negative", -1, false),
+		Entry("above 100", 101, false),
+	)
+})
+
 // writeConfig writes a config file for one spec and returns its path.
 func writeConfig(contents string) string {
 	return WriteConfigFile(GinkgoT().TempDir(), contents)
@@ -139,6 +161,34 @@ var _ = Describe("ApplyAdminUpdate", func() {
 		},
 		Entry("nonzero", `{"fake-metrics":{"running-requests":7}}`, `{"running-requests":7,"waiting-requests":30}`),
 		Entry("zero", `{"fake-metrics":{"running-requests":0}}`, `{"running-requests":0,"waiting-requests":30}`),
+	)
+
+	DescribeTable("replaces a labeled fake metric the body names as a whole",
+		func(body, expected string) {
+			original := `{"waiting-requests":30,"by-reason":{"x":1,"y":2},"split":{"a":5,"b":3},"entries":[{"a":5,"b":3}]}`
+			base.FakeMetrics = &stubFakeMetrics{}
+			Expect(json.Unmarshal([]byte(original), base.FakeMetrics)).To(Succeed())
+
+			next, _, _, err := base.Update([]byte(body))
+			Expect(err).ToNot(HaveOccurred())
+			data, err := next.MarshalCleaned()
+			Expect(err).ToNot(HaveOccurred())
+			var fields map[string]json.RawMessage
+			Expect(json.Unmarshal(data, &fields)).To(Succeed())
+			Expect(fields["fake-metrics"]).To(MatchJSON(expected))
+
+			unchanged, err := json.Marshal(base.FakeMetrics)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(unchanged).To(MatchJSON(original))
+		},
+		Entry("map", `{"fake-metrics":{"by-reason":{"x":9}}}`,
+			`{"waiting-requests":30,"by-reason":{"x":9},"split":{"a":5,"b":3},"entries":[{"a":5,"b":3}]}`),
+		Entry("object", `{"fake-metrics":{"split":{"a":7}}}`,
+			`{"waiting-requests":30,"by-reason":{"x":1,"y":2},"split":{"a":7},"entries":[{"a":5,"b":3}]}`),
+		Entry("slice of objects", `{"fake-metrics":{"entries":[{"a":7}]}}`,
+			`{"waiting-requests":30,"by-reason":{"x":1,"y":2},"split":{"a":5,"b":3},"entries":[{"a":7}]}`),
+		Entry("null", `{"fake-metrics":{"split":null,"by-reason":null}}`,
+			`{"waiting-requests":30,"by-reason":{"x":1,"y":2},"split":{"a":5,"b":3},"entries":[{"a":5,"b":3}]}`),
 	)
 
 	It("rejects a fake-metrics partial when no fake-metrics is configured", func() {
@@ -356,6 +406,14 @@ var _ = Describe("Configuration.MarshalCleaned", func() {
 type stubFakeMetrics struct {
 	RunningRequests *FakeMetricWithFunction `json:"running-requests,omitempty"`
 	WaitingRequests *FakeMetricWithFunction `json:"waiting-requests,omitempty"`
+	ByReason        map[string]int64        `json:"by-reason,omitempty"`
+	Split           *stubSplit              `json:"split,omitempty"`
+	Entries         []stubSplit             `json:"entries,omitempty"`
+}
+
+type stubSplit struct {
+	A *int64 `json:"a,omitempty"`
+	B *int64 `json:"b,omitempty"`
 }
 
 func (s *stubFakeMetrics) Validate() error  { return nil }
@@ -487,6 +545,10 @@ var _ = Describe("admin struct tags", func() {
 			"failure-types":                     "",
 			"fake-metrics":                      "",
 			"image-emission-rate":               "",
+			"max-n-sequences":                   "",
+			"max-images-per-request":            "",
+			"max-embedding-dimensions":          "",
+			"reasoning-percentage":              "",
 		}))
 	})
 
@@ -602,11 +664,13 @@ model: test-model
 dataset:
   dataset-path: /tmp/data.db
   dataset-in-memory: true
+  dataset-validate-content: true
 `))
 		Expect(err).To(Succeed())
 
 		Expect(c.Dataset.DatasetPath).To(Equal("/tmp/data.db"))
 		Expect(c.Dataset.DatasetInMemory).To(BeTrue())
+		Expect(c.Dataset.DatasetValidateContent).To(BeTrue())
 	})
 
 	It("populates Dataset from legacy flat top-level keys", func() {

@@ -19,6 +19,8 @@ package vllm
 import (
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
@@ -41,6 +43,9 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		if lora.Name == "" {
 			return errors.New("empty LoRA name")
 		}
+		if slices.Contains(cfg.ServedModelNames, lora.Name) {
+			return fmt.Errorf("LoRA '%s' conflicts with a served model name", lora.Name)
+		}
 		if lora.BaseModelName != "" && lora.BaseModelName != cfg.Model {
 			return fmt.Errorf("unknown base model '%s' for LoRA '%s'", lora.BaseModelName, lora.Name)
 		}
@@ -61,6 +66,15 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 
 		if cfg.KVCache.KVEventsReplayEndpoint != "" && cfg.KVCache.KVEventsReplayQueueSize < 1 {
 			return errors.New("kv-events-replay-queue-size cannot be less than 1")
+		}
+		if cfg.KVCache.KVEventFlushInterval < 0 {
+			return errors.New("kv-event-flush-interval cannot be negative")
+		}
+		if cfg.KVCache.KVEventDelay < 0 {
+			return errors.New("kv-event-delay cannot be negative")
+		}
+		if math.IsNaN(cfg.KVCache.KVEventDropRate) || cfg.KVCache.KVEventDropRate < 0 || cfg.KVCache.KVEventDropRate > 1 {
+			return errors.New("kv-event-drop-rate must be in range [0, 1]")
 		}
 
 		if err := validateEndpointPortsDontCollide(cfg); err != nil {

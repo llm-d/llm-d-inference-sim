@@ -132,6 +132,14 @@ type Request interface {
 	SetSendImage(bool)
 	// SendImage reports whether an image will be emitted with this response.
 	SendImage() bool
+	// SetReasoningPercentageOverride records the reasoning share carried by the
+	// X-Reasoning-Percentage header, which takes precedence over the configured
+	// --reasoning-percentage for this request alone. Only meaningful for chat
+	// completions; no-op for all other request types.
+	SetReasoningPercentageOverride(*int)
+	// ReasoningPercentageOverride returns the reasoning share this request
+	// carries, or nil when it carries none.
+	ReasoningPercentageOverride() *int
 }
 
 // baseRequest contains base completions request related information
@@ -402,8 +410,10 @@ func (b *baseRequest) SetMMFeatures(mmFeatures *RenderMMFeatures) {
 	b.mmFeatures = mmFeatures
 }
 
-func (b *baseRequest) SetSendImage(bool) {}
-func (b *baseRequest) SendImage() bool   { return false }
+func (b *baseRequest) SetSendImage(bool)                   {}
+func (b *baseRequest) SendImage() bool                     { return false }
+func (b *baseRequest) SetReasoningPercentageOverride(*int) {}
+func (b *baseRequest) ReasoningPercentageOverride() *int   { return nil }
 
 func (b *baseCompletionsRequest) IncludeUsage() bool {
 	return !b.Stream || (b.StreamOptions != nil && b.StreamOptions.IncludeUsage)
@@ -585,6 +595,9 @@ type TextCompletionsRequest struct {
 	baseTextCompletionsRequest
 	// Prompt is the single prompt this request will generate against.
 	Prompt PromptInput
+	// ResponseID is the id of the request this prompt was split from. All the
+	// prompts of one request report it as the response id.
+	ResponseID string
 }
 
 // UnmarshalJSON accepts any of the four wire forms allowed for the `prompt`
@@ -691,7 +704,8 @@ func (t *TextCompletionsParsedRequest) MarshalJSON() ([]byte, error) {
 // AsSingle returns a single-prompt TextCompletionsRequest for t.Prompt[index],
 // sharing this request's envelope (model, lora, max_tokens, KV params, ...). The
 // sub-request's RequestID is stamped as "<requestID>-<index>" so each sub
-// carries a unique, deterministic id derived from the parent.
+// carries a unique, deterministic id derived from the parent, while ResponseID
+// keeps the parent's id for the response.
 //
 // This helper exists so the splitting logic, which lives in another package,
 // can produce sub-requests without needing access to the unexported
@@ -702,6 +716,7 @@ func (t *TextCompletionsParsedRequest) AsSingle(index int) TextCompletionsReques
 		Prompt:                     t.Prompt[index],
 	}
 	sub.RequestID = fmt.Sprintf("%s-%d", t.RequestID, index)
+	sub.ResponseID = t.RequestID
 	if sub.Prompt.IsTokens() {
 		// prompt arrived already tokenized; pre-populate TokenizedPrompt so the
 		// worker can skip the encode() round-trip. Strings is left nil and
@@ -751,6 +766,10 @@ type GenerationRequest struct {
 	// The token count of your prompt plus `max_tokens` cannot exceed the model's
 	// context length.
 	MaxTokens *int64
+
+	// MinTokens is the minimum number of tokens to generate before an
+	// end-of-sequence token may end the completion.
+	MinTokens *int64
 }
 
 var _ Request = (*GenerationRequest)(nil)
@@ -771,6 +790,10 @@ func (c *GenerationRequest) GetMaxCompletionTokens() *int64 {
 // for text completions - max_tokens field is used
 func (req *GenerationRequest) ExtractMaxTokens() *int64 {
 	return req.MaxTokens
+}
+
+func (c *GenerationRequest) GetMinTokens() *int64 {
+	return c.MinTokens
 }
 
 func (t *GenerationRequest) GetLogprobs() *int {

@@ -42,7 +42,7 @@ import (
 // events, and the Mooncake bootstrap query. The simulator behavior that no
 // engine decides lives in simulator_core_test.go, which runs under each
 // registered engine.
-var _ = Describe("Simulator", func() {
+var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 
 	DescribeTable("mm encoder only",
 		func(model string, mode string, maxTokens int) {
@@ -64,7 +64,7 @@ var _ = Describe("Simulator", func() {
 							{
 								OfImageURL: &openai.ChatCompletionContentPartImageParam{
 									ImageURL: openai.ChatCompletionContentPartImageImageURLParam{
-										URL: "https://github.com/llm-d/llm-d-inference-sim/blob/main/test/images/llmd.png?raw=true",
+										URL: hostImagesURL + "/llmd.png",
 									},
 								},
 							},
@@ -939,4 +939,4 @@ var _ = Describe("Simulator", func() {
 			Expect(replayedTotal).To(Equal(0))
 		})
 	})
-})
+}))

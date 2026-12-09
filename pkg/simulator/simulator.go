@@ -340,6 +340,9 @@ func (s *Simulator) findRequestAndSendToProcess(worker *worker) bool {
 }
 
 func (s *Simulator) addRequestToQueue(reqCtx endpoint.RequestContext) {
+	// Marked before enqueue: the queue lock orders this write before a worker
+	// reads it after dequeue, and a rejected enqueue never reaches a worker.
+	reqCtx.MarkQueued()
 	if err := s.enqueue(reqCtx); err != nil {
 		s.Context.logger.Error(err, "failed to enqueue request")
 		err := api.NewError("Failed to enqueue request, "+err.Error(),
@@ -356,7 +359,7 @@ func (s *Simulator) addRequestToQueue(reqCtx endpoint.RequestContext) {
 		s.Context.logger)
 	if reqCtx.Request().IsModelLoRA() {
 		common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
-			metrics.LoRAChanged{Model: dispModel, State: metrics.LoRAWaiting},
+			metrics.LoRAChanged{Model: dispModel, State: metrics.LoRAWaiting, Queued: true},
 			s.Context.logger)
 	}
 }
@@ -375,10 +378,10 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 		return 0, false, nil, &failure, true
 	}
 
-	// the model defined in the request should be checked here
-	if !s.Context.isValidModel(req.GetModel()) {
+	// the model defined in the request should be checked here; an empty model means the served model
+	if model := req.GetModel(); model != "" && !s.Context.isValidModel(model) {
 		serverErr := api.NewError(fmt.Sprintf("The model `%s` does not exist.",
-			req.GetModel()), fasthttp.StatusNotFound, nil)
+			model), fasthttp.StatusNotFound, nil)
 		return 0, false, nil, &serverErr, false
 	}
 
@@ -389,6 +392,9 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	req.SetIsModelLoRA(s.Context.isLora(req.GetDisplayedModel()))
 
 	if serverErr := req.Validate(s.toolsValidator); serverErr != nil {
+		return 0, false, nil, serverErr, false
+	}
+	if serverErr := endpoint.ValidateN(req, s.Context.Config().MaxNSequences); serverErr != nil {
 		return 0, false, nil, serverErr, false
 	}
 
@@ -450,10 +456,9 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 		if ok && item.reqCtx != nil && s.Context.loraIsLoaded(requestLora(item.reqCtx.Request())) {
 			s.waitingQueue.Remove(elem)
 			s.Context.incrementLora(requestLora(item.reqCtx.Request()))
+			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
 			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{
-					QueueTime: time.Since(item.enqueueTime).Seconds(),
-				}, s.Context.logger)
+				metrics.RequestDequeued{}, s.Context.logger)
 			return item.reqCtx
 		}
 	}
@@ -463,10 +468,9 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 		item, ok := elem.Value.(waitingQueueItem)
 		if ok && item.reqCtx != nil && s.Context.loadLora(requestLora(item.reqCtx.Request())) {
 			s.waitingQueue.Remove(elem)
+			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
 			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{
-					QueueTime: time.Since(item.enqueueTime).Seconds(),
-				}, s.Context.logger)
+				metrics.RequestDequeued{}, s.Context.logger)
 			return item.reqCtx
 		}
 	}
@@ -474,11 +478,12 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 	return nil
 }
 
-// simulateResponseProcessing returns false if the response was abandoned before
-// it was fully generated.
-func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext) bool {
+// simulateResponseProcessing returns the number of tokens it generated, and false if
+// the response was abandoned before it was fully generated.
+func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext) (int, bool) {
 	reqCtx := respCtx.RequestContext()
 	choiceIdx := reqCtx.ChoiceIndex()
+	generated := 0
 	// Skip delays if finish reason is cache_threshold (immediate return)
 	if respCtx.FinishReason() != nil && *respCtx.FinishReason() == common.CacheThresholdFinishReason {
 		common.WriteToChannel(reqCtx.ResponseChannel(), &endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx},
@@ -486,7 +491,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 	} else {
 		done := reqCtx.ResponseChannel().Done
 		if !s.Context.simulateTTFT(respCtx, done) {
-			return false
+			return generated, false
 		}
 
 		// Response started
@@ -500,27 +505,37 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 			common.WriteToChannel(reqCtx.ResponseChannel(),
 				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
 		} else {
+			interval := s.Context.Config().StreamInterval
+			buf := &api.Tokenized{Tokens: []uint32{}, Strings: []string{}}
+			// The first token is sent alone, the rest are grouped into chunks of up to interval tokens.
+			// A chunk never spans two tool calls.
+			flush := func(i, n int, toolCall *api.ToolCall, last bool) {
+				if i != 0 && len(buf.Tokens) < interval && i != n-1 {
+					return
+				}
+				respInfo := endpoint.ResponseInfo{Tokens: buf, RespCtx: respCtx, ToolCall: toolCall, ChoiceIdx: choiceIdx}
+				if last {
+					respInfo.Status = endpoint.ResponseEndOfTokens
+				}
+				common.WriteToChannel(reqCtx.ResponseChannel(), &respInfo, s.Context.logger)
+				buf = &api.Tokenized{Tokens: []uint32{}, Strings: []string{}}
+			}
 			if respCtx.ResponseTokens() != nil {
+				n := len(respCtx.ResponseTokens().Tokens)
 				for i, token := range respCtx.ResponseTokens().Tokens {
 					if i != 0 {
 						if !s.Context.simulateInterTokenLatency(done) {
-							return false
+							return generated, false
 						}
 						nTokens++
 					}
 
-					tokens := &api.Tokenized{
-						Tokens:  []uint32{token},
-						Strings: []string{},
-					}
+					buf.Tokens = append(buf.Tokens, token)
 					if len(respCtx.ResponseTokens().Strings) != 0 {
-						tokens.Strings = append(tokens.Strings, respCtx.ResponseTokens().Strings[i])
+						buf.Strings = append(buf.Strings, respCtx.ResponseTokens().Strings[i])
 					}
-					respInfo := endpoint.ResponseInfo{Tokens: tokens, RespCtx: respCtx, ChoiceIdx: choiceIdx}
-					if i == len(respCtx.ResponseTokens().Tokens)-1 {
-						respInfo.Status = endpoint.ResponseEndOfTokens
-					}
-					common.WriteToChannel(reqCtx.ResponseChannel(), &respInfo, s.Context.logger)
+					generated++
+					flush(i, n, nil, i == n-1)
 				}
 			} else {
 				toolCalls := respCtx.ToolCalls()
@@ -528,23 +543,18 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 					// Tool calls are only supported in HTTP at the moment, so we assume that we always
 					// have string tokenized arguments
 					args := tc.Function.TokenizedArguments()
+					n := len(args.Tokens)
 					for i, token := range args.Tokens {
 						if i != 0 {
 							if !s.Context.simulateInterTokenLatency(done) {
-								return false
+								return generated, false
 							}
 							nTokens++
 						}
-						respInfo := endpoint.ResponseInfo{
-							Tokens:    &api.Tokenized{Tokens: []uint32{token}, Strings: []string{args.Strings[i]}},
-							RespCtx:   respCtx,
-							ToolCall:  &toolCalls[tcIdx],
-							ChoiceIdx: choiceIdx,
-						}
-						if tcIdx == len(toolCalls)-1 && i == len(args.Tokens)-1 {
-							respInfo.Status = endpoint.ResponseEndOfTokens
-						}
-						common.WriteToChannel(reqCtx.ResponseChannel(), &respInfo, s.Context.logger)
+						buf.Tokens = append(buf.Tokens, token)
+						buf.Strings = append(buf.Strings, args.Strings[i])
+						generated++
+						flush(i, n, &toolCalls[tcIdx], tcIdx == len(toolCalls)-1 && i == n-1)
 					}
 				}
 			}
@@ -563,10 +573,10 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 			s.Context.logger)
 
 		if reqCtx.Request().SendImage() && !s.Context.simulateImageGenerationLatency(done) {
-			return false
+			return generated, false
 		}
 	}
-	return true
+	return generated, true
 }
 
 // request processing finished

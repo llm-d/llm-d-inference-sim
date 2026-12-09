@@ -9,6 +9,11 @@ on:
   release:
     types: [published]  # Also runs when a GitHub release is published
 
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
 jobs:
   dev-build-and-push:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.fork != true
@@ -27,18 +32,7 @@ jobs:
           tag: ${{ steps.tag.outputs.sha_short }}
           image-name: llm-d-inference-sim-dev
           registry: ghcr.io/llm-d
-          github-token: ${{ secrets.GHCR_TOKEN }}
           prerelease: "true"
-
-      - name: Build and push dev zmq listener image
-        uses: ./.github/actions/docker-build-and-push
-        with:
-          tag: ${{ steps.tag.outputs.sha_short }}
-          image-name: zmq-listener-dev
-          registry: ghcr.io/llm-d
-          github-token: ${{ secrets.GHCR_TOKEN }}
-          prerelease: "true"
-          dockerfile: Dockerfile.zmq
 
   docker-build-and-push:
     if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
@@ -77,7 +71,6 @@ jobs:
           tag: ${{ steps.tag.outputs.tag }}
           image-name: ${{ steps.version.outputs.project_name }}
           registry: ghcr.io/llm-d
-          github-token: ${{ secrets.GHCR_TOKEN }}
           prerelease: ${{ steps.tag.outputs.prerelease }}
 
       - name: Build and push zmq listener image
@@ -86,7 +79,6 @@ jobs:
           tag: ${{ steps.tag.outputs.tag }}
           image-name: ${{ steps.version.outputs.zmq_project_name }}
           registry: ghcr.io/llm-d
-          github-token: ${{ secrets.GHCR_TOKEN }}
           prerelease: ${{ steps.tag.outputs.prerelease }}
           dockerfile: Dockerfile.zmq
 

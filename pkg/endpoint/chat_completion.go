@@ -30,15 +30,58 @@ import (
 type ChatCompletionsRequest struct {
 	api.ChatCompletionsRequest
 	willSendImage bool
-	// renderTools holds the request's tools and tool_choice as received, for
-	// the render service.
+	// renderTools holds the request's tools, tool_choice and chat template
+	// options as received, for the render service.
 	renderTools api.RenderTools
 	// responseFormat holds the request's response_format as received.
 	responseFormat json.RawMessage
+	// reasoningPercentageOverride holds the X-Reasoning-Percentage header value,
+	// which takes precedence over the configured --reasoning-percentage for this
+	// request alone. nil when the header was absent.
+	reasoningPercentageOverride *int
 }
 
 func (c *ChatCompletionsRequest) SetSendImage(v bool) { c.willSendImage = v }
 func (c *ChatCompletionsRequest) SendImage() bool     { return c.willSendImage }
+
+func (c *ChatCompletionsRequest) SetReasoningPercentageOverride(pct *int) {
+	c.reasoningPercentageOverride = pct
+}
+
+func (c *ChatCompletionsRequest) ReasoningPercentageOverride() *int {
+	return c.reasoningPercentageOverride
+}
+
+// reasoningShare returns the share of this response's tokens reserved for
+// reasoning: the request's own X-Reasoning-Percentage value when it carries one,
+// and the configured --reasoning-percentage otherwise.
+func (c *ChatCompletionsRequest) reasoningShare(configured int) int {
+	if c.reasoningPercentageOverride != nil {
+		return *c.reasoningPercentageOverride
+	}
+	return configured
+}
+
+// responseFormatAllowsReasoning permits a reasoning prefix for plain-text
+// answers. The json_object, json_schema and structural_tag formats constrain
+// the generated content, so the full output is kept in content.
+func (c *ChatCompletionsRequest) responseFormatAllowsReasoning() bool {
+	if c.responseFormat == nil {
+		return true
+	}
+	var format responseFormat
+	if err := json.Unmarshal(c.responseFormat, &format); err != nil {
+		// A format that does not parse is rejected by validateResponseFormat
+		// before this runs, so it cannot reach a response either way.
+		return true
+	}
+	switch format.Type {
+	case responseFormatJSONObject, responseFormatJSONSchema, responseFormatStructuralTag:
+		return false
+	default:
+		return true
+	}
+}
 
 // reads and parses data from the body of the given request
 func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
@@ -46,14 +89,29 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 		return err
 	}
 	var raw struct {
-		Tools          json.RawMessage `json:"tools"`
-		ToolChoice     json.RawMessage `json:"tool_choice"`
-		ResponseFormat json.RawMessage `json:"response_format"`
+		Tools                json.RawMessage `json:"tools"`
+		ToolChoice           json.RawMessage `json:"tool_choice"`
+		ResponseFormat       json.RawMessage `json:"response_format"`
+		AddGenerationPrompt  json.RawMessage `json:"add_generation_prompt"`
+		ContinueFinalMessage json.RawMessage `json:"continue_final_message"`
+		AddSpecialTokens     json.RawMessage `json:"add_special_tokens"`
+		Documents            json.RawMessage `json:"documents"`
+		ChatTemplate         json.RawMessage `json:"chat_template"`
+		ChatTemplateKwargs   json.RawMessage `json:"chat_template_kwargs"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	c.renderTools = api.RenderTools{Tools: present(raw.Tools), ToolChoice: present(raw.ToolChoice)}
+	c.renderTools = api.RenderTools{
+		Tools:                present(raw.Tools),
+		ToolChoice:           present(raw.ToolChoice),
+		AddGenerationPrompt:  present(raw.AddGenerationPrompt),
+		ContinueFinalMessage: present(raw.ContinueFinalMessage),
+		AddSpecialTokens:     present(raw.AddSpecialTokens),
+		Documents:            present(raw.Documents),
+		ChatTemplate:         present(raw.ChatTemplate),
+		ChatTemplateKwargs:   present(raw.ChatTemplateKwargs),
+	}
 	c.responseFormat = present(raw.ResponseFormat)
 	return nil
 }
@@ -90,6 +148,98 @@ func (c *ChatCompletionsRequest) Render(tk tokenizer.Tokenizer, mmPayload string
 }
 
 func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.Error {
+	if err := c.validateBodyAndTools(toolsValidator); err != nil {
+		return err
+	}
+	if err := c.validateToolChoice(); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
+		return err
+	}
+	return validateRequest(c)
+}
+
+// validateToolChoice applies the checks of vLLM's chat completions tool_choice
+// that validateNamedToolChoice, which /v1/messages shares, does not.
+func (c *ChatCompletionsRequest) validateToolChoice() *api.Error {
+	// vLLM's chat completions tool_choice accepts only "none", "auto", "required"
+	// or {"type":"function","function":{"name":"..."}}; the Responses API shapes
+	// (custom, allowed_tools and the flat named function) have no "function" object
+	otherShape := c.ToolChoice.OfCustomToolChoice != nil || c.ToolChoice.OfAllowedTools != nil ||
+		c.ToolChoice.IsFlatFunction()
+	choice := c.ToolChoice.OfAuto
+	unknownString := choice.Valid() && choice.Value != toolChoiceNone && choice.Value != toolChoiceAuto &&
+		choice.Value != toolChoiceRequired
+	param := "tool_choice"
+	if len(c.Tools) == 0 && (otherShape || unknownString || choice.Or("") == toolChoiceRequired) {
+		err := api.NewError("When using `tool_choice`, `tools` must be set.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	if unknownString {
+		err := api.NewError("Invalid value for `tool_choice`: "+choice.Value+"! "+
+			"Only named tools, \"none\", \"auto\" or \"required\" are supported.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	if otherShape {
+		param = "tool_choice.function"
+		err := api.NewError("Invalid value for `function`: `None` in `tool_choice`! "+
+			"Correct usage: `{\"type\": \"function\", \"function\": {\"name\": \"my_function\"}}`",
+			fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	return nil
+}
+
+// ChatCompletionsRenderRequest is the request type for /v1/chat/completions/render.
+// vLLM parses its body as a chat completions request and builds its sampling
+// params, so the tool_choice and sampling checks of generation apply here too.
+type ChatCompletionsRenderRequest struct {
+	ChatCompletionsRequest
+}
+
+// ValidateBody runs these checks before the request is rendered or sent to the
+// render service, so both tokenizers give the same answer.
+func (r *ChatCompletionsRenderRequest) ValidateBody() *api.Error {
+	if err := r.ChatCompletionsRequest.ValidateBody(); err != nil {
+		return err
+	}
+	if err := r.validateToolChoice(); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(r.Tools, r.ToolChoice); err != nil {
+		return err
+	}
+	return validateSamplingParams(&r.ChatCompletionsRequest)
+}
+
+// ValidateRendered runs the checks of /v1/chat/completions that need the
+// prompt length, which vLLM's render route makes once the prompt is rendered.
+func (r *ChatCompletionsRenderRequest) ValidateRendered(tokens [][]uint32, maxModelLen int) *api.Error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	if msg, code := validatePromptLength(&r.ChatCompletionsRequest, len(tokens[0]), maxModelLen); msg != "" {
+		err := api.NewError(msg, code, nil)
+		return &err
+	}
+	return nil
+}
+
+var _ RenderableRequest = (*ChatCompletionsRenderRequest)(nil)
+
+// validate holds the checks /v1/messages shares with /v1/chat/completions.
+func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.Error {
+	if err := c.validateBodyAndTools(toolsValidator); err != nil {
+		return err
+	}
+	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
+		return err
+	}
+	return validateRequest(c)
+}
+
+func (c *ChatCompletionsRequest) validateBodyAndTools(toolsValidator *ToolsValidator) *api.Error {
 	if err := c.ValidateBody(); err != nil {
 		return err
 	}
@@ -107,11 +257,29 @@ func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.E
 			return &serverErr
 		}
 	}
-	if err := validateResponseFormat(c.responseFormat, toolsValidator); err != nil {
-		return err
-	}
+	return validateResponseFormat(c.responseFormat, toolsValidator)
+}
 
-	return validateRequest(c)
+// validateNamedToolChoice applies vLLM's chat completions check on a named
+// tool_choice. It is shared by every route that calls validate, including /v1/messages.
+func validateNamedToolChoice(tools []api.Tool, toolChoice api.ToolChoice) *api.Error {
+	function := toolChoice.GetFunction()
+	if function == nil {
+		return nil
+	}
+	param := "tool_choice"
+	if len(tools) == 0 {
+		err := api.NewError("When using `tool_choice`, `tools` must be set.", fasthttp.StatusBadRequest, &param)
+		return &err
+	}
+	for _, tool := range tools {
+		if tool.Function.Name == function.Name {
+			return nil
+		}
+	}
+	err := api.NewError("The tool `"+function.Name+"` specified in `tool_choice` does not match any of the specified `tools`",
+		fasthttp.StatusBadRequest, &param)
+	return &err
 }
 
 func (c *ChatCompletionsRequest) BuildRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo],
@@ -132,7 +300,7 @@ func (c *ChatCompletionsRequest) AsString() string {
 
 func (c *ChatCompletionsRequest) createResponseContext(reqCtx RequestContext, displayModel string,
 	responseTokens *api.Tokenized, finishReason *string, usageData *api.Usage,
-	sendUsageData bool, logprobs *int, toolCalls []api.ToolCall, mmEncoderOnlyMode bool) ResponseContext {
+	sendUsageData bool, logprobs *int, toolCalls []api.ToolCall, mmEncoderOnlyMode bool, runtime Runtime) ResponseContext {
 	base := newBaseResponseContext(reqCtx, displayModel, responseTokens, finishReason, usageData, sendUsageData,
 		logprobs, c.GetRequestID(), c.IsDoRemotePrefill(), c.IsDoRemoteDecode(), c.GetNumberOfCachedPromptTokens())
 
@@ -151,8 +319,18 @@ func (c *ChatCompletionsRequest) createResponseContext(reqCtx RequestContext, di
 		}
 	}
 
+	reasoningTokenCount := 0
+	// The caller passes the runtime in: HandleRequest is promoted from
+	// baseRequestContext, so the concrete context is not reachable from reqCtx here.
+	if runtime != nil && responseTokens != nil && len(toolCalls) == 0 &&
+		c.responseFormatAllowsReasoning() && !sendAudio && !c.SendImage() {
+		reasoningTokenCount = len(responseTokens.Strings) *
+			c.reasoningShare(runtime.Config().ReasoningPercentage) / 100
+	}
+
 	return &chatCompletionsResponseCtx{
 		baseResponseContext: base,
+		reasoningTokenCount: reasoningTokenCount,
 		toolsCalls:          toolCalls,
 		ecTransferParams:    ecParams,
 		sendAudio:           sendAudio,
@@ -165,7 +343,7 @@ func (c *chatCompletionReqCtx) tokenizedPromptForEcho() (*api.Tokenized, error) 
 		// in echo mode return the last message without role
 		lastMsg = c.req.Messages[len(c.req.Messages)-1].PlainText(false)
 	}
-	tokens, strTokens, err := c.runtime.GetTokenizer().RenderText(lastMsg)
+	tokens, strTokens, err := c.runtime.GetTokenizer().RenderOutputText(lastMsg)
 	if err != nil {
 		return nil, err
 	}
@@ -205,10 +383,14 @@ func (c *chatCompletionReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatur
 
 func (c *chatCompletionReqCtx) createToolCalls() ([]api.ToolCall, int, string, error) {
 	req := c.Request()
-	if !isToolChoiceNone(req.GetToolChoice()) &&
-		req.GetTools() != nil {
+	tools, toolChoice := req.GetTools(), req.GetToolChoice()
+	// vLLM reads an empty tools array as an omitted one, unless tool_choice names a tool.
+	if len(tools) == 0 && toolChoice.GetFunction() == nil {
+		tools = nil
+	}
+	if !isToolChoiceNone(toolChoice) && tools != nil {
 		toolCalls, completionTokens, err :=
-			createToolCalls(req.GetTools(), req.GetToolChoice(), &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
+			createToolCalls(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
 		finishReason := common.ToolsFinishReason
 		return toolCalls, completionTokens, finishReason, err
 	}
@@ -222,6 +404,8 @@ type chatCompletionsResponseCtx struct {
 	baseResponseContext
 	// tool calls to be sent in the response
 	toolsCalls []api.ToolCall
+	// Number of generated tokens assigned to the reasoning prefix.
+	reasoningTokenCount int
 	// ecTransferParams holds simulated encoder-cache transfer params per mm hash
 	ecTransferParams map[string]api.ECTransferParams
 	// sendAudio is true when the client requested the "audio" output modality
@@ -230,6 +414,10 @@ type chatCompletionsResponseCtx struct {
 
 func (respCtx *chatCompletionsResponseCtx) ToolCalls() []api.ToolCall {
 	return respCtx.toolsCalls
+}
+
+func (respCtx *chatCompletionsResponseCtx) ReasoningTokenCount() int {
+	return respCtx.reasoningTokenCount
 }
 
 func (respCtx *chatCompletionsResponseCtx) ECTransferParams() map[string]api.ECTransferParams {

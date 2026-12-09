@@ -55,7 +55,7 @@ func newTestConfig() common.Configuration {
 // newTestAdapter builds a VLLMMetricsAdapter with a fresh Prometheus registry
 // and a canceled-on-cleanup context, which stops all updater goroutines and
 // the ticker.
-func newTestAdapter(cfg common.Configuration) (*VLLMMetricsAdapter, *metrics.MetricsBus) {
+func newTestAdapter(cfg common.Configuration) (*vllmMetricsAdapter, *metrics.MetricsBus) {
 	ctx, cancel := context.WithCancel(context.Background())
 	DeferCleanup(cancel)
 
@@ -90,7 +90,6 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 	Describe("initial values", func() {
 		It("starts request and cache gauges at zero and stamps cache_config_info", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			Expect(testutil.ToFloat64(adapter.runningRequests.WithLabelValues(common.TestModelName))).To(BeZero())
 			Expect(testutil.ToFloat64(adapter.waitingRequests.WithLabelValues(common.TestModelName))).To(BeZero())
@@ -98,24 +97,43 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 			// cache_config_info is a one-shot gauge stamped with 1 by setInitialValues.
 			Expect(testutil.ToFloat64(adapter.cacheConfig.WithLabelValues("16", "auto", "0", "128"))).To(Equal(float64(1)))
 		})
+
+		It("exports the preemption and prompt token source counters at zero before the first request", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			expected := fmt.Sprintf(`
+# HELP vllm:num_preemptions_total Cumulative number of preemption from the engine.
+# TYPE vllm:num_preemptions_total counter
+vllm:num_preemptions_total{model_name=%[1]q} 0
+# HELP vllm:prompt_tokens_by_source_total Number of prompt tokens by source.
+# TYPE vllm:prompt_tokens_by_source_total counter
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="external_kv_transfer"} 0
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="local_cache_hit"} 0
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="local_compute"} 0
+# HELP vllm:prompt_tokens_cached_total Number of cached prompt tokens (local + external).
+# TYPE vllm:prompt_tokens_cached_total counter
+vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
+`, common.TestModelName)
+			Expect(testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected),
+				VLLMNumPreemptionsTotalMetricName, VLLMPromptTokensBySourceTotalMetricName,
+				VLLMPromptTokensCachedTotalMetricName)).To(Succeed())
+		})
 	})
 
 	Describe("event handlers", func() {
 		It("updates the waiting gauge on queue/dequeue", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			Eventually(metrics.GaugeValue(adapter.waitingRequests)).Should(Equal(float64(2)))
 
-			adapter.OnRequestDequeued(metrics.RequestDequeued{QueueTime: 0.1})
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			Eventually(metrics.GaugeValue(adapter.waitingRequests)).Should(Equal(float64(1)))
 		})
 
 		It("updates the running gauge on OnRequestRunning", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestRunning(metrics.RequestRunning{})
 			adapter.OnRequestRunning(metrics.RequestRunning{})
@@ -124,7 +142,6 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 
 		It("decrements running and records tokens on success", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestRunning(metrics.RequestRunning{})
 			Eventually(metrics.GaugeValue(adapter.runningRequests)).Should(Equal(float64(1)))
@@ -145,7 +162,6 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 
 		It("exports the max generation tokens histogram under vLLM's name", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestSucceeded(metrics.RequestSucceeded{GenTokensPerChoice: []int{3}, FinishReason: "stop"})
 			Eventually(func() (int, error) {
@@ -153,9 +169,58 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 			}).Should(Equal(1))
 		})
 
+		It("observes a zero time per output token for a single-token output", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			adapter.OnDecodeEnded(metrics.DecodeEnded{GenerationTokens: 0, DecodeDuration: 0.002, FinishReason: "length"})
+
+			Eventually(func(g Gomega) {
+				families, err := adapter.registry.Gather()
+				g.Expect(err).NotTo(HaveOccurred())
+				found := false
+				for _, family := range families {
+					if family.GetName() == VLLMReqTPOTMetricName && len(family.GetMetric()) == 1 {
+						found = true
+						g.Expect(family.GetMetric()[0].GetHistogram().GetSampleCount()).To(Equal(uint64(1)))
+						g.Expect(family.GetMetric()[0].GetHistogram().GetSampleSum()).To(BeZero())
+					}
+				}
+				g.Expect(found).To(BeTrue())
+			}).Should(Succeed())
+		})
+
+		It("observes queue time with the e2e latency of each finished request", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			adapter.OnRequestDequeued(metrics.RequestDequeued{})
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{GenTokensPerChoice: []int{1}, FinishReason: "stop", QueueTime: 0})
+			adapter.OnRequestFailed(metrics.RequestFailed{QueueTime: 0.2})
+
+			Eventually(func(g Gomega) {
+				families, err := adapter.registry.Gather()
+				g.Expect(err).NotTo(HaveOccurred())
+				var queueCount, e2eCount uint64
+				var queueSum float64
+				for _, family := range families {
+					if len(family.GetMetric()) != 1 {
+						continue
+					}
+					histogram := family.GetMetric()[0].GetHistogram()
+					switch family.GetName() {
+					case VLLMReqQueueTimeMetricName:
+						queueCount, queueSum = histogram.GetSampleCount(), histogram.GetSampleSum()
+					case VLLME2EReqLatencyMetricName:
+						e2eCount = histogram.GetSampleCount()
+					}
+				}
+				g.Expect(queueCount).To(Equal(uint64(2)))
+				g.Expect(queueSum).To(BeNumerically("~", 0.2, 1e-9))
+				g.Expect(e2eCount).To(Equal(uint64(2)))
+			}).Should(Succeed())
+		})
+
 		It("labels request_success_total with vLLM's finished_reason", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestSucceeded(metrics.RequestSucceeded{GenTokensPerChoice: []int{1}, FinishReason: "stop"})
 			expected := fmt.Sprintf(`
@@ -168,9 +233,23 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			}).Should(Succeed())
 		})
 
+		It("counts a request that ended in tool calls under vLLM's stop finished_reason", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{GenTokensPerChoice: []int{1},
+				FinishReason: common.ToolsFinishReason})
+			expected := fmt.Sprintf(`
+# HELP vllm:request_success_total Count of successfully processed requests.
+# TYPE vllm:request_success_total counter
+vllm:request_success_total{finished_reason="stop",model_name=%q} 1
+`, common.TestModelName)
+			Eventually(func() error {
+				return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected), VLLMSuccessTotalMetricName)
+			}).Should(Succeed())
+		})
+
 		It("updates the KV-cache usage gauge", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.75})
 			Eventually(metrics.GaugeValue(adapter.kvCacheUsagePercentage)).Should(Equal(0.75))
@@ -180,7 +259,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.Lora.LoraModules = []common.LoraModule{{Name: "lora1", Path: "/lora1"}}
 			adapter, _ := newTestAdapter(cfg)
-			_ = adapter.Start(context.Background())
 
 			// label order: max_lora, running_lora_adapters, waiting_lora_adapters
 			waiting := func() float64 { return testutil.ToFloat64(adapter.loraInfo.WithLabelValues("2", "", "lora1")) }
@@ -192,9 +270,33 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			Eventually(running).Should(BeNumerically(">", waiting()))
 		})
 
+		It("splits prompt tokens by source", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{PromptTokens: 100, CachedPromptTokens: 40,
+				GenTokensPerChoice: []int{1}, FinishReason: "stop"})
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{PromptTokens: 50, CachedPromptTokens: 10,
+				DoRemotePrefill: true, GenTokensPerChoice: []int{1}, FinishReason: "stop"})
+
+			expected := fmt.Sprintf(`
+# HELP vllm:prompt_tokens_by_source_total Number of prompt tokens by source.
+# TYPE vllm:prompt_tokens_by_source_total counter
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="external_kv_transfer"} 40
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="local_cache_hit"} 50
+vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="local_compute"} 60
+# HELP vllm:prompt_tokens_cached_total Number of cached prompt tokens (local + external).
+# TYPE vllm:prompt_tokens_cached_total counter
+vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
+`, common.TestModelName)
+			Eventually(func() error {
+				return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected),
+					VLLMPromptTokensBySourceTotalMetricName, VLLMPromptTokensCachedTotalMetricName)
+			}).Should(Succeed())
+			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(150)))
+		})
+
 		It("accumulates prefix-cache counters", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 100, CachedPromptTokens: 40})
 			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 50, CachedPromptTokens: 10})
@@ -208,7 +310,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.FakeMetrics = &VLLMFakeMetrics{}
 			adapter, _ := newTestAdapter(cfg)
-			_ = adapter.Start(context.Background())
 
 			adapter.OnRequestQueued(metrics.RequestQueued{})
 			adapter.OnRequestRunning(metrics.RequestRunning{})
@@ -227,7 +328,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.FakeMetrics = &VLLMFakeMetrics{}
 			adapter, _ := newTestAdapter(cfg)
-			_ = adapter.Start(context.Background())
 
 			kv := 0.4
 			upd := &VLLMFakeMetrics{
@@ -244,7 +344,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 
 		It("enters fake mode from a real-metrics adapter on first ApplyUpdate", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 
 			Expect(adapter.fake.Load()).To(BeNil())
 
@@ -270,7 +369,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 
 		It("enters fake mode concurrently with real-path event handlers without data races", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
-			_ = adapter.Start(context.Background())
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -298,8 +396,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.FakeMetrics = &VLLMFakeMetrics{}
 			adapter, _ := newTestAdapter(cfg)
-			// The ticker comes up only once the adapter is started.
-			_ = adapter.Start(context.Background())
 
 			// Enable a generator: ticker must come up.
 			upd := &VLLMFakeMetrics{
@@ -331,7 +427,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.FakeMetrics = &VLLMFakeMetrics{}
 			adapter, _ := newTestAdapter(cfg)
-			_ = adapter.Start(context.Background())
 
 			upd := &VLLMFakeMetrics{
 				WaitingRequests: &common.FakeMetricWithFunction{
@@ -360,7 +455,6 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			cfg := newTestConfig()
 			cfg.FakeMetrics = &VLLMFakeMetrics{}
 			adapter, _ := newTestAdapter(cfg)
-			_ = adapter.Start(context.Background())
 
 			ttft := adapter.ttft
 			promptTokensTotal := adapter.promptTokensTotal
@@ -373,7 +467,7 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 				RequestSuccessTotal: map[string]int64{"stop": 3, "length": 2},
 			})
 			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(firstTotal)))
-			Eventually(func() int { return testutil.CollectAndCount(adapter.requestSuccessTotal) }).Should(Equal(2))
+			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "length")).Should(Equal(float64(2)))
 
 			adapter.ApplyFakeMetricsUpdate(&VLLMFakeMetrics{
 				TTFTBucketValues:    []int{0, 1},
@@ -381,8 +475,9 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 				RequestSuccessTotal: map[string]int64{"stop": 1},
 			})
 			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(secondTotal)))
-			Eventually(func() int { return testutil.CollectAndCount(adapter.requestSuccessTotal) }).Should(Equal(1))
-			Expect(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")()).To(Equal(float64(1)))
+			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")).Should(Equal(float64(1)))
+			Expect(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "length")()).To(Equal(float64(0)))
+			Expect(testutil.CollectAndCount(adapter.requestSuccessTotal)).To(Equal(len(common.RequiredFinishReasons)))
 
 			Expect(adapter.ttft).To(BeIdenticalTo(ttft))
 			Expect(adapter.promptTokensTotal).To(BeIdenticalTo(promptTokensTotal))

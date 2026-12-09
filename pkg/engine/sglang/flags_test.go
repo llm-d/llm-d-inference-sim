@@ -56,7 +56,10 @@ var _ = Describe("Configuration", func() {
 		// A single LoRA slot is all ApplyDefaults claims; no adapter can occupy it.
 		Expect(config.Lora.MaxLoras).To(Equal(1))
 		Expect(config.Lora.LoraModules).To(BeEmpty())
-		Expect(config.KVCache).To(Equal(common.KVCacheConfig{}))
+		// Only the cache geometry the metrics describing it report; simulation
+		// itself stays off.
+		Expect(config.KVCache).To(Equal(common.KVCacheConfig{KVCacheSize: 16384, TokenBlockSize: 1}))
+		Expect(config.KVCache.EnableKVCache).To(BeFalse())
 		Expect(config.FakeMetrics).To(BeNil())
 	})
 
@@ -91,6 +94,7 @@ var _ = Describe("Configuration", func() {
 		// in particular is not inert: it drops /v1/embeddings and changes which
 		// dataset serves responses.
 		Entry("enable-sleep-mode", "enable-sleep-mode: true\n", "enable-sleep-mode"),
+		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 	)
 
@@ -102,20 +106,8 @@ var _ = Describe("Configuration", func() {
 			Expect(err).To(MatchError(ContainSubstring("unknown flag")))
 		},
 		Entry("enable-sleep-mode", "--enable-sleep-mode"),
+		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
-	)
-
-	// The two settings this engine does claim from a config file, so that a file
-	// gets the same answer the matching flag does rather than being told the key
-	// is unrecognized.
-	DescribeTable("should name the feature behind a configuration key it cannot honor",
-		func(body string, expected string) {
-			_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
-				"--config", writeConfig(body)})
-			Expect(err).To(MatchError(ContainSubstring(expected)))
-		},
-		Entry("fake-metrics", "fake-metrics:\n  running-requests: 16\n",
-			"fake metrics are not implemented by the sglang engine yet"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
@@ -143,18 +135,6 @@ var _ = Describe("Configuration", func() {
 		Expect(err.Error()).To(ContainSubstring("lora-modules, max-cpu-loras, max-loras"))
 		Expect(err.Error()).To(ContainSubstring("max-num-seqs"))
 	})
-
-	// A flag for a feature this engine is expected to grow is registered and
-	// then refused by name, so the reason reaches the user instead of pflag's
-	// "unknown flag".
-	DescribeTable("should name the feature behind a flag it cannot honor",
-		func(expected string, args ...string) {
-			_, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
-			Expect(err).To(MatchError(ContainSubstring(expected)))
-		},
-		Entry("fake-metrics", "fake metrics are not implemented by the sglang engine yet",
-			"--fake-metrics", `{"running-requests":16}`),
-	)
 
 	// Metrics are opt-in, matching sglang's own enable_metrics default.
 	DescribeTable("should resolve the metrics toggle",
@@ -192,6 +172,111 @@ var _ = Describe("Configuration", func() {
 		Expect(err).To(MatchError(ContainSubstring("enable-metrics must be a boolean")))
 	})
 
+	DescribeTable("should parse fake metrics",
+		func(flagValue string, body string) {
+			args := []string{"cmd", "--model", common.TestModelName, "--enable-metrics"}
+			if flagValue != "" {
+				args = append(args, "--fake-metrics", flagValue)
+			}
+			if body != "" {
+				args = append(args, "--config", writeConfig(body))
+			}
+
+			config, err := createSimConfig(args)
+			Expect(err).NotTo(HaveOccurred())
+
+			fake, ok := config.FakeMetrics.(*SGLangFakeMetrics)
+			Expect(ok).To(BeTrue())
+			Expect(fake.RunningRequests.FixedValue).To(Equal(float64(16)))
+			Expect(fake.QueuedRequests.IsFunction).To(BeTrue())
+			Expect(fake.QueuedRequests.Function.Name).To(Equal(common.OscillateFuncName))
+			Expect(*fake.NumRequestsTotal.Streaming).To(Equal(int64(412)))
+			Expect(*fake.NumRequestsTotal.NonStreaming).To(Equal(int64(1038)))
+			Expect(fake.QueueTimeBucketValues).To(Equal([]int{0, 2, 3}))
+			Expect(fake.TTFTBucketValues.Streaming).To(Equal([]int{5, 3, 2}))
+			Expect(fake.TTFTBucketValues.NonStreaming).To(Equal([]int{0, 0, 1}))
+		},
+		Entry("from the flag",
+			`{"running-requests":16,"queue-requests":"oscillate:0:10:5s",`+
+				`"num-requests-total":{"streaming":412,"non-streaming":1038},`+
+				`"queue-time-buckets-values":[0,2,3],`+
+				`"ttft-buckets-values":{"streaming":[5,3,2],"non-streaming":[0,0,1]}}`, ""),
+		Entry("from a config file", "",
+			"fake-metrics:\n"+
+				"  running-requests: 16\n"+
+				"  queue-requests: oscillate:0:10:5s\n"+
+				"  num-requests-total:\n"+
+				"    streaming: 412\n"+
+				"    non-streaming: 1038\n"+
+				"  queue-time-buckets-values: [0, 2, 3]\n"+
+				"  ttft-buckets-values:\n"+
+				"    streaming: [5, 3, 2]\n"+
+				"    non-streaming: [0, 0, 1]\n"),
+	)
+
+	// The flag replaces the whole struct rather than merging into a
+	// file-configured one, so the file's own metrics do not survive it.
+	It("should let the fake-metrics flag supersede the config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-metrics",
+			"--config", writeConfig("fake-metrics:\n  queue-requests: 30\n"),
+			"--fake-metrics", `{"running-requests":16}`})
+		Expect(err).NotTo(HaveOccurred())
+
+		fake, ok := config.FakeMetrics.(*SGLangFakeMetrics)
+		Expect(ok).To(BeTrue())
+		Expect(fake.RunningRequests.FixedValue).To(Equal(float64(16)))
+		Expect(fake.QueuedRequests).To(BeNil())
+	})
+
+	It("should reject a malformed fake-metrics flag", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--fake-metrics", `{"running-requests":`})
+		Expect(err).To(HaveOccurred())
+	})
+
+	DescribeTable("should reject a valueless fake-metrics flag",
+		func(args ...string) {
+			_, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
+			Expect(err).To(MatchError(ContainSubstring("--fake-metrics requires a JSON value")))
+		},
+		Entry("on its own", "--fake-metrics"),
+		Entry("followed by another flag", "--fake-metrics", "--enable-metrics"),
+		Entry("with an empty value", "--fake-metrics", ""),
+	)
+
+	DescribeTable("should set the fake-metrics refresh interval",
+		func(expected time.Duration, args ...string) {
+			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName, "--enable-metrics",
+				"--fake-metrics", `{"running-requests":16}`}, args...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.FakeMetricsRefreshInterval).To(Equal(expected))
+		},
+		Entry("from its default", 100*time.Millisecond),
+		Entry("from the flag", 2*time.Second, "--fake-metrics-refresh-interval", "2s"),
+	)
+
+	It("should let the fake-metrics-refresh-interval flag supersede the config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-metrics",
+			"--config", writeConfig("fake-metrics-refresh-interval: 2s\n"),
+			"--fake-metrics", `{"running-requests":16}`,
+			"--fake-metrics-refresh-interval", "500ms"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.FakeMetricsRefreshInterval).To(Equal(500 * time.Millisecond))
+	})
+
+	It("should read the fake-metrics refresh interval from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-metrics",
+			"--config", writeConfig("fake-metrics-refresh-interval: 2s\nfake-metrics:\n  running-requests: 16\n")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.FakeMetricsRefreshInterval).To(Equal(2 * time.Second))
+	})
+
+	It("should reject a non-positive fake-metrics refresh interval", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-metrics",
+			"--fake-metrics", `{"running-requests":16}`, "--fake-metrics-refresh-interval", "-20s"})
+		Expect(err).To(MatchError(ContainSubstring("fake metrics refresh interval must be positive")))
+	})
+
 	DescribeTable("should accept a flag it can honor for a feature it lacks",
 		func(args ...string) {
 			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName}, args...))
@@ -213,9 +298,9 @@ var _ = Describe("Configuration", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(config.KVCache.EnableKVCache).To(BeTrue())
 			Expect(config.KVCache.TokenBlockSize).To(Equal(pageSize))
-			Expect(config.KVCache.KVCacheSize).To(Equal(1024))
+			Expect(config.KVCache.KVCacheSize).To(Equal(16384))
 		},
-		Entry("default page size", 16, "--enable-kvcache"),
+		Entry("default page size", 1, "--enable-kvcache"),
 		Entry("page-size flag", 32, "--enable-kvcache", "--page-size", "32"),
 		Entry("explicit enable value", 1, "--enable-kvcache=true", "--page-size=1"),
 	)

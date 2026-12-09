@@ -256,9 +256,12 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.Port, "port", config.Port, "Port")
 	f.IntVar(&config.MaxRequestBodySizeMB, "max-request-body-size-mb", config.MaxRequestBodySizeMB, "Maximum allowed size of an HTTP request body in megabytes, must be between 1 and 512, default is 4 (matching the fasthttp built-in default)")
+	f.IntVar(&config.StreamInterval, "stream-interval", config.StreamInterval, "Number of tokens per streamed chunk after the first token")
 	f.StringVar(&config.Model, "model", config.Model,
 		"Currently 'loaded' model, can also be given as the first argument (if omitted on the command line, "+ModelEnv+" may set the model; see docs)")
 	f.StringVar(&config.Mode, "mode", config.Mode, "Simulator mode: echo - returns the same text that was sent in the request, for chat completion returns the last message; random - returns random sentence from a bank of pre-defined sentences")
+	f.IntVar(&config.ReasoningPercentage, "reasoning-percentage", config.ReasoningPercentage,
+		"Percentage of chat completion tokens emitted as reasoning (0-100, default 0)")
 	f.DurationVar(&config.Latencies.InterTokenLatency, "inter-token-latency", config.Latencies.InterTokenLatency, "Time to generate one token, e.g. 100ms")
 	f.DurationVar(&config.Latencies.TimeToFirstToken, "time-to-first-token", config.Latencies.TimeToFirstToken, "Time to first token, e.g. 100ms")
 
@@ -296,6 +299,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")
 	AddToggle(f, &config.Dataset.DatasetInMemory,
 		"dataset-in-memory", "Load the entire dataset into memory for faster access", "Read the dataset from disk on demand")
+	AddToggle(f, &config.Dataset.DatasetValidateContent,
+		"dataset-validate-content", "Check the gen_tokens of every dataset record at startup", "Skip the dataset record check at startup")
 	f.StringVar(&config.Dataset.DatasetTableName, "dataset-table-name", config.Dataset.DatasetTableName, "Table name for custom dataset, default is 'llmd'")
 
 	f.StringVar(&config.RenderURL, "render-url", config.RenderURL, "URL of the tokenizer render service; when unset the simulated tokenizer is used")
@@ -335,6 +340,12 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.DefaultEmbeddingDimensions, "default-embedding-dimensions", config.DefaultEmbeddingDimensions,
 		"Default size of embedding vectors when the request does not specify dimensions (used by /v1/embeddings)")
+	f.IntVar(&config.MaxNSequences, "max-n-sequences", config.MaxNSequences,
+		"Largest n (completions per request) a request may ask for; larger values are rejected with 400")
+	f.IntVar(&config.MaxImagesPerRequest, "max-images-per-request", config.MaxImagesPerRequest,
+		"Largest n a /v1/images/generations request may ask for; larger values are rejected with 400")
+	f.IntVar(&config.MaxEmbeddingDimensions, "max-embedding-dimensions", config.MaxEmbeddingDimensions,
+		"Largest dimensions a /v1/embeddings request may ask for; larger values are rejected with 400")
 
 	AddToggle(f, &config.Omni,
 		"omni", "Enable omni mode: emit an image chunk when X-Send-Image header is present", "Disable omni mode")

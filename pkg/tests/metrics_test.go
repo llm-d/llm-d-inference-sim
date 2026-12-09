@@ -81,7 +81,7 @@ var paramsLora5 openai.ChatCompletionNewParams = openai.ChatCompletionNewParams{
 	Model: "lora5",
 }
 
-var _ = Describe("Simulator metrics", Ordered, func() {
+var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 	It("should send correct running and waiting requests metrics", func() {
 		// Three requests, only two can run in parallel, we expect
 		// two running requests and one waiting request in the metrics
@@ -203,36 +203,43 @@ var _ = Describe("Simulator metrics", Ordered, func() {
 
 			openaiclient, params := getOpenAIClientAndChatParams(client, "lora1", testUserMessage, stream)
 
-			_, err = openaiclient.Chat.Completions.New(ctx, params)
-			Expect(err).To(HaveOccurred())
+			if stream {
+				s := openaiclient.Chat.Completions.NewStreaming(ctx, params)
+				for s.Next() {
+				}
+				Expect(s.Err()).To(HaveOccurred())
+				s.Close() //nolint:errcheck
+			} else {
+				_, err = openaiclient.Chat.Completions.New(ctx, params)
+				Expect(err).To(HaveOccurred())
+			}
 
-			var metricsLines []string
-			Eventually(func(g Gomega) {
+			scrape := func(g Gomega) string {
 				metricsResp, err := client.Get(metricsUrl)
 				g.Expect(err).NotTo(HaveOccurred())
 				defer func() { _ = metricsResp.Body.Close() }()
 				g.Expect(metricsResp.StatusCode).To(Equal(http.StatusOK))
-
 				data, err := io.ReadAll(metricsResp.Body)
 				g.Expect(err).NotTo(HaveOccurred())
-				metricsData := string(data)
+				return string(data)
+			}
 
-				// There should be no running or waiting requests
+			// There should be no running or waiting requests
+			Eventually(func(g Gomega) {
+				metricsData := scrape(g)
 				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, 0)))
 				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqWaitingMetricName, 0)))
-
-				// We sent one request (that failed), we expect to see (in this order)
-				// 1. running: lora1, waiting: empty
-				// 2. running: empty, waiting: empty
-				metricsLines = strings.Split(metricsData, "\n")
-				g.Expect(isLoraMetricPresent(metricsLines, lora1Arr, emptyArray)).To(BeTrue())
-				g.Expect(isLoraMetricPresent(metricsLines, emptyArray, emptyArray)).To(BeTrue())
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 
-			// Check the order
-			timestamp1 := getLoraValidTimestamp(metricsLines, lora1Arr, emptyArray)
-			timestamp2 := getLoraValidTimestamp(metricsLines, emptyArray, emptyArray)
-			Expect(timestamp1 <= timestamp2).To(BeTrue())
+			// We sent one request, rejected for its context length before it ran.
+			// A free worker took it without queueing it, so lora1 is reported
+			// neither as running nor as waiting. Watched over a window, since an
+			// absence seen once could be a scrape taken before the update.
+			Consistently(func(g Gomega) {
+				metricsLines := strings.Split(scrape(g), "\n")
+				g.Expect(isLoraMetricPresent(metricsLines, lora1Arr, emptyArray)).To(BeFalse())
+				g.Expect(isLoraMetricPresent(metricsLines, emptyArray, lora1Arr)).To(BeFalse())
+			}).WithTimeout(500 * time.Millisecond).WithPolling(25 * time.Millisecond).Should(Succeed())
 		},
 		Entry("no streaming", false),
 		Entry("streaming", true),
@@ -915,6 +922,70 @@ var _ = Describe("Simulator metrics", Ordered, func() {
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})
 
+		It("Should split prompt tokens by source", func() {
+			ctx := context.TODO()
+			args := []string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeRandom,
+				"--enable-kvcache", "--kv-cache-size", "64", "--block-size", "8",
+				"--time-to-first-token", "100ms"}
+
+			client, err := startServerWithArgsAndEnv(ctx, common.ModeRandom, args, map[string]string{"POD_IP": "localhost"})
+			Expect(err).NotTo(HaveOccurred())
+
+			openaiclient := openai.NewClient(
+				option.WithBaseURL(baseURL),
+				option.WithHTTPClient(client))
+
+			// The second prompt shares a prefix with the first, so part of it comes from the prefix cache
+			for _, prompt := range []string{
+				"What is the weather like in Haifa today?",
+				"What is the weather like in Haifa today? Is it cold?",
+			} {
+				_, err = openaiclient.Completions.New(ctx, openai.CompletionNewParams{
+					Prompt: openai.CompletionNewParamsPromptUnion{
+						OfString: openai.String(prompt),
+					},
+					Model: openai.CompletionNewParamsModel(common.QwenModelName),
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			// A remote prefill transfers the prompt tokens that are not in the prefix cache
+			sendCompletionsRequestForLatencyTest(client, common.QwenModelName, "Tell me a story about a dragon", false, true)
+
+			sourcePrefix := func(source string) string {
+				return fmt.Sprintf("%s{model_name=\"%s\",source=\"%s\"}",
+					vllm.VLLMPromptTokensBySourceTotalMetricName, common.QwenModelName, source)
+			}
+			Eventually(func(g Gomega) {
+				metricsResp, err := client.Get(metricsUrl)
+				g.Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = metricsResp.Body.Close() }()
+				g.Expect(metricsResp.StatusCode).To(Equal(http.StatusOK))
+
+				data, err := io.ReadAll(metricsResp.Body)
+				g.Expect(err).NotTo(HaveOccurred())
+				metricsLines := strings.Split(string(data), "\n")
+
+				promptTokens := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMPromptTokensTotalMetricName))
+				hits := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMPrefixCacheHitsTotalMetricName))
+				cached := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMPromptTokensCachedTotalMetricName))
+				preemptions := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMNumPreemptionsTotalMetricName))
+				computed := findIntMetric(metricsLines, sourcePrefix("local_compute"))
+				cacheHit := findIntMetric(metricsLines, sourcePrefix("local_cache_hit"))
+				transferred := findIntMetric(metricsLines, sourcePrefix("external_kv_transfer"))
+				for _, value := range []*int{promptTokens, hits, cached, preemptions, computed, cacheHit, transferred} {
+					g.Expect(value).NotTo(BeNil())
+				}
+
+				g.Expect(*cacheHit).To(BeNumerically(">", 0))
+				g.Expect(*cacheHit).To(Equal(*hits))
+				g.Expect(*computed).To(BeNumerically(">", 0))
+				g.Expect(*transferred).To(BeNumerically(">", 0))
+				g.Expect(*computed + *cacheHit + *transferred).To(Equal(*promptTokens))
+				g.Expect(*cached).To(Equal(*cacheHit + *transferred))
+				g.Expect(*preemptions).To(BeZero())
+			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
+		})
+
 		It("Should scope prefix cache hits to the request's cache salt", func() {
 			ctx := context.TODO()
 			args := []string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeRandom,
@@ -1169,18 +1240,74 @@ var _ = Describe("Simulator metrics", Ordered, func() {
 				for _, boundary := range common.RequestLatencyBucketsBoundaries {
 					if boundary < 1.5 {
 						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqInferenceTimeMetricName, boundary, 0)))
-						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, boundary, 0)))
+						// the first request starts right away, with a queue time of 0
+						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, boundary, 1)))
 					} else {
 						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqInferenceTimeMetricName, boundary, 2)))
-						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, boundary, 1)))
+						g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, boundary, 2)))
 					}
 				}
 				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqInferenceTimeMetricName, math.Inf(1), 2)))
-				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, math.Inf(1), 1)))
+				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, math.Inf(1), 2)))
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})
+
+		It("should include the time a request waits in the queue in the time to first token", func() {
+			ctx := context.TODO()
+			ttft := 1800 * time.Millisecond
+			args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho,
+				"--time-to-first-token", ttft.String(), "--max-num-seqs", "1",
+			}
+
+			client, err := startServerWithArgs(ctx, args)
+			Expect(err).NotTo(HaveOccurred())
+
+			openaiclient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
+
+			var reqWg sync.WaitGroup
+			reqWg.Add(2)
+
+			// the single worker serves one request at a time, the other one waits in the queue
+			for range 2 {
+				go func() {
+					defer reqWg.Done()
+					defer GinkgoRecover()
+
+					_, err := openaiclient.Chat.Completions.New(ctx, params)
+					Expect(err).NotTo(HaveOccurred())
+				}()
+			}
+
+			reqWg.Wait()
+			prefill := ttft.Seconds()
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				// The first request reports its prefill time. The second one reports the time it waited for
+				// the first (about one prefill) on top of its own prefill.
+				for _, boundary := range common.TTFTBucketsBoundaries {
+					expected := 0
+					if boundary >= prefill {
+						expected++
+					}
+					if boundary >= 2*prefill {
+						expected++
+					}
+					g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMTTFTMetricName, boundary, expected)))
+				}
+				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMTTFTMetricName, math.Inf(1), 2)))
+
+				// the prefill time excludes the wait in the queue for both requests
+				for _, boundary := range common.RequestLatencyBucketsBoundaries {
+					expected := 0
+					if boundary >= prefill {
+						expected = 2
+					}
+					g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMPrefillTimeMetricName, boundary, expected)))
+				}
+				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMPrefillTimeMetricName, math.Inf(1), 2)))
+			})
+		})
 	})
-})
+}))
 
 var _ = Describe("build125Buckets", Ordered, func() {
 	It("should create valid 125 buckets", func() {

@@ -24,8 +24,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,6 +157,132 @@ var _ = Describe("Server", forEachEngine(func() {
 			Expect(tokenizeResp.Tokens).To(HaveLen(4))
 			Expect(tokenizeResp.MaxModelLen).To(Equal(2048))
 		})
+
+		It("Should return the render service's token strings for messages", func() {
+			if currentEngine != vllmEngine {
+				Skip("sglang's /tokenize has no return_token_strs")
+			}
+			ctx := context.TODO()
+			args := []string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeRandom}
+			client, err := startServerWithArgs(ctx, args)
+			Expect(err).NotTo(HaveOccurred())
+
+			reqBody := fmt.Sprintf(`{
+				"messages": [{"role": "user", "content": "This is a test"}],
+				"model": "%s",
+				"return_token_strs": true
+			}`, common.QwenModelName)
+			resp, err := client.Post("http://localhost/tokenize", "application/json", strings.NewReader(reqBody))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+
+			body, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+
+			var tokenizeResp api.TokenizeResponse
+			Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
+			Expect(tokenizeResp.Tokens).To(HaveLen(23))
+			Expect(tokenizeResp.TokenStrs).To(HaveLen(23))
+			Expect(tokenizeResp.TokenStrs[0]).To(Equal("<|im_start|>"))
+			Expect(tokenizeResp.TokenStrs).To(ContainElements("This", "Ġis", "Ġa", "Ġtest"))
+		})
+
+		DescribeTable("return_token_strs",
+			func(reqBody string, expectStrs bool) {
+				client, err := startServer(context.TODO(), common.ModeRandom)
+				Expect(err).NotTo(HaveOccurred())
+
+				resp, err := client.Post("http://localhost/tokenize", "application/json", strings.NewReader(reqBody))
+				Expect(err).NotTo(HaveOccurred())
+				defer func() {
+					Expect(resp.Body.Close()).To(Succeed())
+				}()
+
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+
+				var tokenizeResp struct {
+					Count     int      `json:"count"`
+					TokenStrs []string `json:"token_strs"`
+				}
+				Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
+				// sglang's /tokenize has no return_token_strs
+				if expectStrs && currentEngine == vllmEngine {
+					Expect(tokenizeResp.TokenStrs).NotTo(BeNil())
+					Expect(tokenizeResp.TokenStrs).To(HaveLen(tokenizeResp.Count))
+				} else {
+					Expect(tokenizeResp.TokenStrs).To(BeNil())
+				}
+			},
+			Entry("returns token strings for a prompt",
+				`{"prompt":"This is a test","return_token_strs":true}`, true),
+			Entry("returns token strings for messages",
+				`{"messages":[{"role":"user","content":"This is a test"}],"return_token_strs":true}`, true),
+			Entry("returns empty token strings for an empty prompt",
+				`{"prompt":"","return_token_strs":true}`, true),
+			Entry("omits token strings by default",
+				`{"prompt":"This is a test"}`, false),
+			Entry("omits token strings for an empty prompt by default",
+				`{"prompt":""}`, false),
+			Entry("omits token strings when not requested",
+				`{"prompt":"This is a test","return_token_strs":false}`, false),
+		)
+
+		It("Should return the prompt's token strings in order", func() {
+			if currentEngine != vllmEngine {
+				Skip("sglang's /tokenize has no return_token_strs")
+			}
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			resp, err := client.Post("http://localhost/tokenize", "application/json",
+				strings.NewReader(`{"prompt":"This is a test","return_token_strs":true}`))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+
+			body, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+
+			var tokenizeResp struct {
+				TokenStrs []string `json:"token_strs"`
+			}
+			Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
+			Expect(tokenizeResp.TokenStrs).To(Equal([]string{"This ", "is ", "a ", "test"}))
+		})
+
+		DescribeTable("input validation",
+			func(reqBody string, expectedStatus int, expectedBody string) {
+				client, err := startServer(context.TODO(), common.ModeRandom)
+				Expect(err).NotTo(HaveOccurred())
+
+				resp, err := client.Post("http://localhost/tokenize", "application/json", strings.NewReader(reqBody))
+				Expect(err).NotTo(HaveOccurred())
+				defer func() {
+					Expect(resp.Body.Close()).To(Succeed())
+				}()
+
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resp.StatusCode).To(Equal(expectedStatus), string(body))
+				Expect(string(body)).To(ContainSubstring(expectedBody))
+			},
+			Entry("rejects a request without prompt or messages", `{}`,
+				http.StatusBadRequest, "prompt or messages"),
+			Entry("rejects a request with both prompt and messages",
+				`{"prompt":"This is a test","messages":[{"role":"user","content":"This is a test"}]}`,
+				http.StatusBadRequest, "both prompt and messages"),
+			Entry("rejects an empty prompt with messages",
+				`{"prompt":"","messages":[{"role":"user","content":"This is a test"}]}`,
+				http.StatusBadRequest, "both prompt and messages"),
+			Entry("tokenizes an empty prompt", `{"prompt":""}`,
+				http.StatusOK, `"count":0,"tokens":[]`),
+		)
 
 		DescribeTable("model validation",
 			func(reqBody string, expectedStatus int, expectedMsg string) {
@@ -380,6 +508,18 @@ var _ = Describe("Server", forEachEngine(func() {
 					Expect(resp["id"]).To(Equal("chatcmpl-body-test-999"))
 				},
 			),
+			Entry("uses request ID in text completions response body ID field",
+				true,
+				"/v1/completions",
+				`{"prompt": "Hello world", "model": "`+common.TestModelName+`", "max_tokens": 5}`,
+				"body-test-998",
+				ptr("body-test-998"),
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					Expect(resp["id"]).To(Equal("cmpl-body-test-998"))
+				},
+			),
 		)
 	})
 
@@ -416,7 +556,18 @@ func expectMMPayloadOmitted(body []byte) {
 }
 
 // The render and derender endpoints are vLLM's: sglang serves none of them, so these specs name no other engine.
-var _ = Describe("Server render endpoints", func() {
+var _ = Describe("Server render endpoints", withEngine(vllmEngine, func() {
+	post := func(client *http.Client, endpoint, reqBody string) (int, []byte) {
+		resp, err := client.Post("http://localhost"+endpoint, "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, body
+	}
+
 	DescribeTable("render endpoints",
 		func(model, endpoint, reqBody string, assert func(body []byte)) {
 			ctx := context.TODO()
@@ -714,29 +865,10 @@ var _ = Describe("Server render endpoints", func() {
 			return client
 		}
 
-		post := func(client *http.Client, endpoint, reqBody string) (int, []byte) {
-			resp, err := client.Post("http://localhost"+endpoint, "application/json", strings.NewReader(reqBody))
-			Expect(err).NotTo(HaveOccurred())
-			defer func() {
-				Expect(resp.Body.Close()).To(Succeed())
-			}()
-			body, err := io.ReadAll(resp.Body)
-			Expect(err).NotTo(HaveOccurred())
-			return resp.StatusCode, body
-		}
-
 		idsAsJSON := func(ids []uint32) string {
 			data, err := json.Marshal(ids)
 			Expect(err).NotTo(HaveOccurred())
 			return string(data)
-		}
-
-		// skipWithoutUpstreamDerender skips proxy-mode specs when the render
-		// container's vLLM does not serve the derender endpoints.
-		skipWithoutUpstreamDerender := func(status int, body []byte) {
-			if status == http.StatusInternalServerError && strings.Contains(string(body), "status 404") {
-				Skip("render container does not serve /derender")
-			}
 		}
 
 		chatDerenderRoundTrip := func(model string) {
@@ -752,7 +884,6 @@ var _ = Describe("Server render endpoints", func() {
 				fmt.Sprintf(`{"model":"%s","prompt_tokens":5,"generate_response":{"request_id":"req-42",`+
 					`"choices":[{"index":0,"finish_reason":"stop","token_ids":%s}]}}`,
 					model, idsAsJSON(renderResp.TokenIDs)))
-			skipWithoutUpstreamDerender(status, body)
 			Expect(status).To(Equal(http.StatusOK))
 
 			var resp api.ChatCompletionsResponse
@@ -783,7 +914,6 @@ var _ = Describe("Server render endpoints", func() {
 					`{"request_id":"req-1","choices":[{"index":0,"finish_reason":"stop","token_ids":%s}]},`+
 					`{"request_id":"req-2","choices":[{"index":0,"finish_reason":"length","token_ids":%s}]}]}`,
 					model, idsAsJSON(renderResps[0].TokenIDs), idsAsJSON(renderResps[1].TokenIDs)))
-			skipWithoutUpstreamDerender(status, body)
 			Expect(status).To(Equal(http.StatusOK))
 
 			var resp api.TextCompletionsResponse
@@ -855,11 +985,30 @@ var _ = Describe("Server render endpoints", func() {
 				http.StatusBadRequest, "has empty or null token_ids"),
 		)
 	})
-})
+
+	const renderMessages = `"messages":[{"role":"user","content":"hi"}]`
+	DescribeTable("model missing, null or empty",
+		func(path, body string, wantStatus int) {
+			client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho})
+			Expect(err).NotTo(HaveOccurred())
+			for _, model := range []string{"", `"model":null,`, `"model":"",`} {
+				status, respBody := post(client, path, "{"+model+body+"}")
+				Expect(status).To(Equal(wantStatus), "model %q: %s", model, respBody)
+				if wantStatus == http.StatusBadRequest {
+					Expect(string(respBody)).To(ContainSubstring("Model is required"))
+				}
+			}
+		},
+		Entry("is the served model on /v1/chat/completions/render", "/v1/chat/completions/render", renderMessages, http.StatusOK),
+		Entry("is the served model on /v1/completions/render", "/v1/completions/render", `"prompt":"hi"`, http.StatusOK),
+		Entry("is the served model on /v1/responses/render", "/v1/responses/render", `"input":"hi"`, http.StatusOK),
+		Entry("is rejected on /v1/messages/render", "/v1/messages/render", renderMessages+`,"max_tokens":1`, http.StatusBadRequest),
+	)
+}))
 
 // Sleep mode is vLLM's own: it owns the /sleep, /wake_up, and /is_sleeping
 // routes, so these specs name no other engine.
-var _ = Describe("Server sleep mode", Ordered, func() {
+var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 	It("Should respond to /is_sleeping", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeRandom)
@@ -973,7 +1122,7 @@ var _ = Describe("Server sleep mode", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 
-		checkSimSleeping(client, false)
+		checkSimSleeping(client, true)
 
 		// Send a request
 		go sendTextCompletionsRequest(ctx, client)
@@ -997,7 +1146,42 @@ var _ = Describe("Server sleep mode", Ordered, func() {
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(4))
 		Expect(storedCount).To(Equal(1))
 	})
-})
+
+	It("Should stay asleep until every tag is woken up", func() {
+		client, err := startServerWithArgsAndEnv(context.TODO(), common.ModeRandom,
+			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom, "--enable-sleep-mode",
+				"--enable-kvcache", "--kv-cache-size", "16", "--block-size", "8"},
+			map[string]string{"VLLM_SERVER_DEV_MODE": "1", "POD_IP": "localhost"})
+		Expect(err).NotTo(HaveOccurred())
+		post := func(url string) {
+			resp, err := client.Post(url, "", nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		}
+
+		post("http://localhost/sleep")
+		post("http://localhost/wake_up?tags=weights")
+		checkSimSleeping(client, true)
+		post("http://localhost/wake_up?tags=kv_cache")
+		checkSimSleeping(client, false)
+
+		// Both tags in one call wake up the KV cache too
+		post("http://localhost/sleep")
+		post("http://localhost/wake_up?tags=weights&tags=kv_cache")
+		checkSimSleeping(client, false)
+		reqBody := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"max_tokens":1}`,
+			common.TestModelName, strings.Repeat(testUserMessage+" ", 4))
+		for range 2 {
+			resp, err := client.Post("http://localhost/v1/chat/completions", "application/json", strings.NewReader(reqBody))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+		}
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			g.Expect(metricsData).To(MatchRegexp(`vllm:prefix_cache_hits_total\{[^}]*\} [1-9]`))
+		})
+	})
+}))
 
 // This entry point exercises decision routing without the suite's HF renderer.
 func TestDecisionAPI(t *testing.T) {
@@ -1015,9 +1199,9 @@ func TestDecisionAPI(t *testing.T) {
 		{"/v1/systemone", systemOneBody, "state"},
 		{"/v1/decisions", decisionsBody, "input"},
 	} {
-		t.Run("vllm"+tc.path, func(t *testing.T) {
+		t.Run(vllmEngine+tc.path, func(t *testing.T) {
 			g := NewWithT(t)
-			sim, client := startDecisionTestServer(t, "vllm")
+			sim, client := startDecisionTestServer(t, vllmEngine)
 			post := func(body string) (*http.Response, []byte, map[string]any) {
 				t.Helper()
 				return postDecisionRequest(t, client, tc.path, body, nil)
@@ -1088,7 +1272,7 @@ func TestDecisionAPI(t *testing.T) {
 	}
 
 	t.Run("request compatibility", func(t *testing.T) {
-		sim, client := startDecisionTestServer(t, "vllm")
+		sim, client := startDecisionTestServer(t, vllmEngine)
 		for _, tc := range []struct {
 			name, path, field, value string
 			status                   int
@@ -1135,7 +1319,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("System One uses shared request ID settings", func(t *testing.T) {
 		g := NewWithT(t)
-		_, client := startDecisionTestServer(t, "vllm", "--enable-request-id-headers=false")
+		_, client := startDecisionTestServer(t, vllmEngine, "--enable-request-id-headers=false")
 		body := `{"request_id":"body-id","state":"x","questions":{"q":{"type":"noul"}}}`
 		resp, _, result := postDecisionRequest(t, client, "/v1/systemone", body,
 			map[string]string{communication.RequestIDHeader: "header-id"})
@@ -1160,7 +1344,7 @@ func TestDecisionAPI(t *testing.T) {
 	t.Run("sums cached tokens across warmed questions", func(t *testing.T) {
 		g := NewWithT(t)
 		t.Setenv("POD_IP", "127.0.0.1")
-		sim, client := startDecisionTestServer(t, "vllm", "--enable-kvcache", "--block-size", "8", "--zmq-endpoint", "")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--enable-kvcache", "--block-size", "8", "--zmq-endpoint", "")
 		body := `{"model":"` + common.TestModelName + `","input":"` + strings.Repeat("word ", 32) + `","questions":[
 			{"type":"predicate","instructions":"first question"},{"type":"predicate","instructions":"second question"}]}`
 		var parsed struct {
@@ -1191,7 +1375,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("queue and running counts", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm")
+		sim, client := startDecisionTestServer(t, vllmEngine)
 		g.Expect(sim.Context.ApplyConfigUpdate([]byte(`{"time-to-first-token":"100ms"}`))).To(Succeed())
 		finished := make(chan error, 1)
 		go func() {
@@ -1209,7 +1393,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("queue rejection drains sibling questions", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm", "--max-waiting-queue-length", "0")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--max-waiting-queue-length", "0")
 		resp, _, _ := postDecisionRequest(t, client, "/v1/systemone", systemOneBody, nil)
 		g.Expect(resp.StatusCode).To(Equal(http.StatusTooManyRequests))
 		g.Eventually(sim.OpenRequests).WithTimeout(time.Second).Should(BeZero())
@@ -1217,7 +1401,7 @@ func TestDecisionAPI(t *testing.T) {
 
 	t.Run("large shared inputs reach queue admission without expansion limits", func(t *testing.T) {
 		g := NewWithT(t)
-		sim, client := startDecisionTestServer(t, "vllm", "--max-waiting-queue-length", "0")
+		sim, client := startDecisionTestServer(t, vllmEngine, "--max-waiting-queue-length", "0")
 		for _, tc := range []struct {
 			path, inputField, question string
 			count                      int
@@ -1246,7 +1430,10 @@ func TestDecisionAPI(t *testing.T) {
 			g.Expect(len(raw)).To(BeNumerically("<", 4*1024*1024))
 			resp, _, result := postDecisionRequest(t, client, tc.path, string(raw), nil)
 			g.Expect(resp.StatusCode).To(Equal(http.StatusTooManyRequests), "%s: %v", tc.path, result)
-			g.Eventually(sim.OpenRequests).WithTimeout(3 * time.Second).Should(BeZero())
+			// The first sub-request is admitted straight to the free worker and
+			// tokenizes the multi-MB shared input, which the race detector slows
+			// from ~100ms to multiple seconds.
+			g.Eventually(sim.OpenRequests).WithTimeout(15 * time.Second).Should(BeZero())
 		}
 	})
 }
@@ -1268,6 +1455,148 @@ func postDecisionRequest(t *testing.T, client *http.Client, path, body string, h
 	var result map[string]any
 	g.Expect(json.Unmarshal(raw, &result)).To(Succeed(), "body: %s", raw)
 	return resp, raw, result
+}
+
+func TestTokenizeRenderError(t *testing.T) {
+	// vLLM's answer for a prompt it rejects with 400, and the 403 it sends without --enable-scale-out
+	const badRequest = `{"error":{"message":"bad input","type":"BadRequestError","param":"messages","code":400}}`
+	const forbidden = `{"error":{"message":"Scale-out endpoints are disabled.","type":"PermissionDeniedError","param":null,"code":403}}`
+	for _, tc := range []struct {
+		name, body  string
+		status      int
+		wantStatus  int
+		wantMessage string
+	}{
+		{"400 is returned as a 400", badRequest, http.StatusBadRequest, http.StatusBadRequest, "bad input"},
+		{"403 is a server error", forbidden, http.StatusForbidden, http.StatusInternalServerError, "Failed to tokenize"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			renderPaths := make(chan string, 4)
+			render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/version" {
+					_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+					return
+				}
+				renderPaths <- r.URL.Path
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(render.Close)
+			sim, client := startDecisionTestServer(t, vllmEngine)
+			hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+				time.Second, time.Second)
+			g.Expect(err).NotTo(HaveOccurred())
+			sim.Context.Tokenizer = hft
+
+			resp, err := client.Post("http://localhost/tokenize", "application/json",
+				strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
+			close(renderPaths)
+			var paths []string
+			for p := range renderPaths {
+				paths = append(paths, p)
+			}
+			g.Expect(paths).To(Equal([]string{"/tokenize"}))
+			g.Expect(resp.StatusCode).To(Equal(tc.wantStatus), string(body))
+			g.Expect(string(body)).To(ContainSubstring(tc.wantMessage))
+		})
+	}
+}
+
+func TestRenderEndpointsRenderError(t *testing.T) {
+	// vLLM's answer for a prompt it rejects with 400, and the 403 it sends without --enable-scale-out
+	const badRequest = `{"error":{"message":"bad input","type":"BadRequestError","param":"messages","code":400}}`
+	const forbidden = `{"error":{"message":"Scale-out endpoints are disabled.","type":"PermissionDeniedError","param":null,"code":403}}`
+	model := `"model":"` + common.TestModelName + `",`
+	messages := `"messages":[{"role":"user","content":"hi"}]`
+	for _, ep := range []struct{ path, body string }{
+		{"/v1/chat/completions/render", model + messages},
+		{"/v1/completions/render", model + `"prompt":"hi"`},
+		{"/v1/responses/render", model + `"input":"hi"`},
+		{"/v1/messages/render", model + `"max_tokens":16,` + messages},
+		{"/v1/messages/count_tokens", model + messages},
+	} {
+		for _, tc := range []struct {
+			name, body  string
+			status      int
+			wantStatus  int
+			wantMessage string
+		}{
+			{"400 is returned as a 400", badRequest, http.StatusBadRequest, http.StatusBadRequest, "bad input"},
+			{"403 is a server error", forbidden, http.StatusForbidden, http.StatusInternalServerError, "Render failed"},
+		} {
+			t.Run(ep.path+" "+tc.name, func(t *testing.T) {
+				g := NewWithT(t)
+				render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/version" {
+						_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+						return
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				t.Cleanup(render.Close)
+				sim, client := startDecisionTestServer(t, vllmEngine)
+				hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+					time.Second, time.Second)
+				g.Expect(err).NotTo(HaveOccurred())
+				sim.Context.Tokenizer = hft
+
+				resp, err := client.Post("http://localhost"+ep.path, "application/json", strings.NewReader("{"+ep.body+"}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+				body, err := io.ReadAll(resp.Body)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(resp.StatusCode).To(Equal(tc.wantStatus), string(body))
+				g.Expect(string(body)).To(ContainSubstring(tc.wantMessage))
+				if tc.wantStatus != http.StatusBadRequest {
+					return
+				}
+				if ep.path == "/v1/messages/count_tokens" {
+					g.Expect(string(body)).To(ContainSubstring(`"type":"error"`))
+				} else {
+					g.Expect(string(body)).To(ContainSubstring(`"param":"messages"`))
+				}
+			})
+		}
+	}
+}
+
+func TestEmbeddingsRenderBadRequest(t *testing.T) {
+	// vLLM 0.33.0's render answer for a prompt over --max-model-len 2048
+	const tooLong = "This model's maximum context length is 2048 tokens. However, your prompt " +
+		"contains at least 2049 input tokens, which exceeds this limit even without any output tokens. " +
+		"Please reduce the length of the input prompt. (parameter=input_tokens, value=2049)"
+	g := NewWithT(t)
+	render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + tooLong + `","type":"BadRequestError","param":"input_tokens","code":400}}`))
+	}))
+	t.Cleanup(render.Close)
+	sim, client := startDecisionTestServer(t, vllmEngine)
+	hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+		time.Second, time.Second)
+	g.Expect(err).NotTo(HaveOccurred())
+	sim.Context.Tokenizer = hft
+
+	resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
+		strings.NewReader(`{"model":"`+common.TestModelName+`","input":"hi"}`))
+	g.Expect(err).NotTo(HaveOccurred())
+	defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+	body, err := io.ReadAll(resp.Body)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), string(body))
+	apiErr := apiErrorFromBody(body)
+	g.Expect(apiErr.Message).To(Equal(tooLong))
+	g.Expect(apiErr.Param).To(HaveValue(Equal("input_tokens")))
 }
 
 func startDecisionTestServer(t *testing.T, engineName string, extraArgs ...string) (*simulator.Simulator, *http.Client) {
@@ -1310,3 +1639,85 @@ func startDecisionTestServer(t *testing.T, engineName string, extraArgs ...strin
 	})
 	return sim, client
 }
+
+var _ = Describe("Request model", forEachEngine(func() {
+	const messages = `"messages":[{"role":"user","content":"hi"}]`
+	requests := []struct {
+		path     string
+		body     string
+		hasModel bool
+	}{
+		{"/v1/completions", `"prompt":"hi","max_tokens":1`, true},
+		{"/v1/chat/completions", messages + `,"max_tokens":1`, true},
+		{"/v1/responses", `"input":"hi","max_output_tokens":16`, true},
+		{"/inference/v1/generate", `"token_ids":[1,2,3],"sampling_params":{"max_tokens":1}`, false},
+	}
+	post := func(client *http.Client, path, body string) (int, []byte) {
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader("{"+body+"}"))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		respBody, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, respBody
+	}
+	serverArgs := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}
+
+	DescribeTable("missing, null or empty is the served model",
+		func(extraArgs []string, wantModel string) {
+			if slices.Contains(extraArgs, "--strict") && currentEngine != vllmEngine {
+				Skip("--strict is a vLLM flag")
+			}
+			client, err := startServerWithArgs(context.TODO(), append(serverArgs, extraArgs...))
+			Expect(err).NotTo(HaveOccurred())
+			for _, r := range requests {
+				if r.path == "/inference/v1/generate" && currentEngine != vllmEngine {
+					continue
+				}
+				// sglang answers 400 for a null model on these routes and does not
+				// check the model name there, which the simulator does not match yet
+				sglangUnmatched := currentEngine == "sglang" &&
+					(r.path == "/v1/completions" || r.path == "/v1/chat/completions")
+				for name, model := range map[string]string{"missing": "", "null": `"model":null,`, "empty": `"model":"",`} {
+					if name == "null" && sglangUnmatched {
+						continue
+					}
+					status, body := post(client, r.path, model+r.body)
+					if name == "empty" && r.path == "/v1/responses" && currentEngine == "sglang" {
+						Expect(status).To(Equal(http.StatusNotFound), "%s %s model: %s", r.path, name, body)
+						continue
+					}
+					Expect(status).To(Equal(http.StatusOK), "%s %s model: %s", r.path, name, body)
+					if !r.hasModel {
+						continue
+					}
+					var resp struct {
+						Model string `json:"model"`
+					}
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					Expect(resp.Model).To(Equal(wantModel), "%s %s model", r.path, name)
+				}
+				if sglangUnmatched {
+					continue
+				}
+				status, body := post(client, r.path, `"model":"unknown-model",`+r.body)
+				Expect(status).To(Equal(http.StatusNotFound), "%s unknown model: %s", r.path, body)
+				Expect(string(body)).To(ContainSubstring("The model `unknown-model` does not exist."))
+			}
+		},
+		Entry("with default flags", nil, common.TestModelName),
+		Entry("with --strict", []string{"--strict"}, common.TestModelName),
+		Entry("with served model names", []string{"--served-model-name", "served-alias", "second-alias"}, "served-alias"),
+	)
+
+	It("is required by /v1/messages and /v1/messages/count_tokens", func() {
+		client, err := startServerWithArgs(context.TODO(), serverArgs)
+		Expect(err).NotTo(HaveOccurred())
+		for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+			for _, model := range []string{"", `"model":"",`} {
+				status, body := post(client, path, model+messages+`,"max_tokens":1`)
+				Expect(status).To(Equal(http.StatusBadRequest), "%s: %s", path, body)
+				Expect(string(body)).To(ContainSubstring("Model is required"))
+			}
+		}
+	})
+}))

@@ -16,7 +16,11 @@ limitations under the License.
 
 package vllm
 
-import "github.com/llm-d/llm-d-inference-sim/pkg/common"
+import (
+	"time"
+
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+)
 
 // ApplyDefaults fills in the default values of the configuration groups this
 // engine owns. Called before a config file is loaded and before BindFlags, so
@@ -34,5 +38,6 @@ func (Engine) ApplyDefaults(cfg *common.Configuration) {
 		ZMQEndpoint:             "tcp://127.0.0.1:5557",
 		KVEventsReplayQueueSize: 1024,
 		EventBatchSize:          16,
+		KVEventFlushInterval:    time.Second,
 	}
 }

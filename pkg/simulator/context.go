@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -37,6 +39,12 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
+)
+
+// The parts of the simulator that /sleep puts to sleep and /wake_up?tags= wakes.
+const (
+	sleepTagWeights = "weights"
+	sleepTagKVCache = "kv_cache"
 )
 
 // LoRAs usage info for requests execution
@@ -85,11 +93,12 @@ type SimContext struct {
 	latencyCalculator atomic.Pointer[latencyCalcHolder]
 	// Tokenizer used for request tokenization and in /tokenize
 	Tokenizer tokenizer.Tokenizer
-	// isSleeping records whether the simulator is currently sleeping. Guarded
-	// by sleepMutex rather than adminMu since it's read far more often
+	// sleepingTags holds the sleeping parts of the simulator, "weights" and
+	// "kv_cache" as in vLLM; it sleeps while any is left. Guarded by
+	// sleepMutex rather than adminMu since it's read far more often
 	// (/is_sleeping) than it's written.
-	isSleeping bool
-	sleepMutex sync.RWMutex
+	sleepingTags map[string]bool
+	sleepMutex   sync.RWMutex
 	// mooncakeEngines holds the per-rank engine ids served by /query, generated once so
 	// they stay stable for the simulator's lifetime
 	mooncakeEnginesOnce sync.Once
@@ -103,8 +112,9 @@ type SimContext struct {
 	nRunningReqs atomic.Int64
 }
 
-// Engine validates the active engine's own configuration fields and supplies
-// its metrics adapter. Structurally satisfied by engine.Engine; declared here
+// Engine is the part of the active engine the simulator core calls: its
+// configuration checks, its metrics and KV-event formats, and its embeddings
+// input limit. Structurally satisfied by engine.Engine; declared here
 // because pkg/simulator cannot import pkg/engine without closing an import
 // cycle through pkg/communication's tests.
 type Engine interface {
@@ -117,6 +127,8 @@ type Engine interface {
 	// was started without --fake-metrics. Engines that do not support fake
 	// metrics return nil.
 	NewFakeMetrics() common.FakeMetrics
+	// EmbeddingInputLimit is documented on engine.Engine.
+	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }
 
 type latencyCalcHolder struct {
@@ -309,7 +321,7 @@ func (s *SimContext) initDataset(ctx context.Context) error {
 	// use dataset containing responses
 	custDataset := &dataset.CustomDataset{}
 	err := custDataset.Init(ctx, s.logger, s.Random, s.Config().Dataset.DatasetPath, s.Config().Dataset.DatasetTableName,
-		s.Config().Dataset.DatasetInMemory, s.Config().MaxModelLen, s.Tokenizer)
+		s.Config().Dataset.DatasetInMemory, s.Config().Dataset.DatasetValidateContent, s.Config().MaxModelLen, s.Tokenizer)
 
 	if err == nil {
 		s.dataset = custDataset
@@ -365,29 +377,40 @@ func (s *SimContext) Sleep() bool {
 	}
 	s.sleepMutex.Lock()
 	defer s.sleepMutex.Unlock()
-	s.isSleeping = true
+	s.sleepingTags = map[string]bool{sleepTagWeights: true, sleepTagKVCache: true}
 	if cfg.KVCache.EnableKVCache {
 		s.kvcacheHelper.Discard()
 	}
 	return true
 }
 
-// WakeUp wakes the simulator, activating the KV cache when activateKVCache
-// is true and KV cache support is enabled.
-func (s *SimContext) WakeUp(activateKVCache bool) {
+// WakeUp wakes the sleeping parts named by tags, or all of them when tags is
+// empty. Like vLLM, a tag that is not sleeping makes the call a no-op.
+func (s *SimContext) WakeUp(tags []string) {
 	s.sleepMutex.Lock()
 	defer s.sleepMutex.Unlock()
-	if s.Config().KVCache.EnableKVCache && activateKVCache {
+	if len(tags) == 0 {
+		tags = slices.Collect(maps.Keys(s.sleepingTags))
+	}
+	for _, tag := range tags {
+		if !s.sleepingTags[tag] {
+			s.logger.V(logging.WARN).Info("Wake up ignored, tag is not sleeping", "tag", tag)
+			return
+		}
+	}
+	for _, tag := range tags {
+		delete(s.sleepingTags, tag)
+	}
+	if s.Config().KVCache.EnableKVCache && slices.Contains(tags, sleepTagKVCache) {
 		s.kvcacheHelper.Activate()
 	}
-	s.isSleeping = false
 }
 
 // IsSleeping reports whether the simulator is currently sleeping.
 func (s *SimContext) IsSleeping() bool {
 	s.sleepMutex.RLock()
 	defer s.sleepMutex.RUnlock()
-	return s.isSleeping
+	return len(s.sleepingTags) > 0
 }
 
 // ShouldSendImage decides whether an Omni response should include an image.
@@ -425,7 +448,7 @@ func (s *SimContext) MooncakeEngineMap() map[string]map[string]string {
 // RequestStarted records that req has begun processing: increments the
 // running-request metric and, if req targets a LoRA, stamps its LoRA ID and
 // marks the LoRA as running.
-func (s *SimContext) RequestStarted(req api.Request) {
+func (s *SimContext) RequestStarted(req api.Request, queued bool) {
 	s.nRunningReqs.Add(1)
 	common.WriteToChannel(s.metricsBus.RequestRunning, metrics.RequestRunning{}, s.logger)
 
@@ -433,7 +456,7 @@ func (s *SimContext) RequestStarted(req api.Request) {
 	if req.IsModelLoRA() {
 		req.SetModelLoraID(s.GetLoraID(dispModel))
 		common.WriteToChannel(s.metricsBus.LoRAChanged,
-			metrics.LoRAChanged{Model: dispModel, State: metrics.LoRARunning}, s.logger)
+			metrics.LoRAChanged{Model: dispModel, State: metrics.LoRARunning, Queued: queued}, s.logger)
 	}
 }
 
@@ -476,6 +499,12 @@ func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 // simulateTTFT waits for the time to first token and returns false if done is
 // closed first.
 func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan struct{}) bool {
+	reqCtx := respCtx.RequestContext()
+	if responseAbandoned(reqCtx) {
+		return false
+	}
+	common.WriteToChannel(s.metricsBus.PrefillStarted,
+		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	// time to first token delay
 	params := TTFTParams{
 		PromptTokens:       respCtx.UsageData().PromptTokens,
@@ -489,8 +518,9 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	}
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
-			PrefillDuration: ttft.Seconds(),
-			IsStreaming:     respCtx.RequestContext().Request().IsStream(),
+			PrefillDuration:  ttft.Seconds(),
+			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
+			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
 }
@@ -592,7 +622,15 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			err := api.NewError("dimensions must be at least 1", fasthttp.StatusBadRequest, nil)
 			return nil, &err
 		}
+		if maxDims := s.Config().MaxEmbeddingDimensions; *req.Dimensions > maxDims {
+			err := api.NewError(fmt.Sprintf("dimensions must be at most %d, got %d", maxDims, *req.Dimensions), fasthttp.StatusBadRequest, nil)
+			return nil, &err
+		}
 		dim = *req.Dimensions
+	}
+	inputLimit, apiErr := s.Engine.EmbeddingInputLimit(req, s.Config().MaxModelLen)
+	if apiErr != nil {
+		return nil, apiErr
 	}
 	useBase64 := req.EncodingFormat == "base64"
 
@@ -601,8 +639,12 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 
 	if req.Input.IsTokenInput() {
 		for i, tokIDs := range req.Input.TokenInputs() {
-			tokens := make([]uint32, len(tokIDs))
-			for j, id := range tokIDs {
+			keep, err := inputLimit(len(tokIDs), false)
+			if err != nil {
+				return nil, err
+			}
+			tokens := make([]uint32, keep)
+			for j, id := range tokIDs[:keep] {
 				if id < 0 {
 					id = 0
 				}
@@ -619,9 +661,17 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 			}
 			tokens, _, terr := s.Tokenizer.RenderText(text)
 			if terr != nil {
+				if badRequest := endpoint.RenderBadRequest(terr); badRequest != nil {
+					return nil, badRequest
+				}
 				err := api.NewError("Failed to tokenize input, "+terr.Error(), fasthttp.StatusInternalServerError, nil)
 				return nil, &err
 			}
+			keep, err := inputLimit(len(tokens), true)
+			if err != nil {
+				return nil, err
+			}
+			tokens = tokens[:keep]
 			totalTokens += len(tokens)
 			data = append(data, newEmbeddingDataItem(i, tokens, dim, useBase64))
 		}

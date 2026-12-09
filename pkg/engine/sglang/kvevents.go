@@ -26,9 +26,6 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 )
 
-// gpu is the storage medium sglang reports for blocks in device memory.
-const gpu = "GPU"
-
 // The event types mirror sglang's KVCacheEvent classes
 // (python/sglang/srt/disaggregation/kv_events.py): msgpack maps tagged with
 // the class name under "type", with optional fields omitted while unset.
@@ -36,7 +33,7 @@ const gpu = "GPU"
 // sent, as nil when unset. Block hashes are signed 64-bit integers.
 
 type blockStoredEvent struct {
-	Tag             string   `msgpack:"type"`
+	kvcache.EventTag
 	BlockHashes     []int64  `msgpack:"block_hashes"`
 	ParentBlockHash *int64   `msgpack:"parent_block_hash"`
 	TokenIDs        []uint32 `msgpack:"token_ids"`
@@ -49,13 +46,13 @@ type blockStoredEvent struct {
 }
 
 type blockRemovedEvent struct {
-	Tag         string  `msgpack:"type"`
+	kvcache.EventTag
 	BlockHashes []int64 `msgpack:"block_hashes"`
 	Medium      string  `msgpack:"medium"`
 }
 
 type allBlocksClearedEvent struct {
-	Tag string `msgpack:"type"`
+	kvcache.EventTag
 }
 
 // eventEncoder encodes KV-cache events in sglang's wire format.
@@ -81,23 +78,23 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 			parent = &p
 		}
 		event = &blockStoredEvent{
-			Tag:             string(kvevents.EventTypeBlockStored),
+			EventTag:        kvcache.EventTag{Tag: string(kvevents.EventTypeBlockStored)},
 			BlockHashes:     signedHashes(ev.Hashes),
 			ParentBlockHash: parent,
 			TokenIDs:        ev.Tokens,
 			BlockSize:       e.blockSize,
-			Medium:          gpu,
+			Medium:          kvcache.MediumGPU,
 			CacheSalt:       ev.CacheSalt,
 			LoraName:        ev.LoraName,
 		}
 	case kvcache.ActionRemove:
 		event = &blockRemovedEvent{
-			Tag:         string(kvevents.EventTypeBlockRemoved),
+			EventTag:    kvcache.EventTag{Tag: string(kvevents.EventTypeBlockRemoved)},
 			BlockHashes: signedHashes(ev.Hashes),
-			Medium:      gpu,
+			Medium:      kvcache.MediumGPU,
 		}
 	case kvcache.ActionAllBlocksCleared:
-		event = &allBlocksClearedEvent{Tag: string(kvevents.EventTypeAllBlocksCleared)}
+		event = &allBlocksClearedEvent{EventTag: kvcache.EventTag{Tag: string(kvevents.EventTypeAllBlocksCleared)}}
 	default:
 		return nil, fmt.Errorf("invalid event action %d", ev.Action)
 	}

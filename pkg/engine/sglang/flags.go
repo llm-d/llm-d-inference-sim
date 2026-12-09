@@ -17,6 +17,8 @@ limitations under the License.
 package sglang
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/pflag"
@@ -24,22 +26,20 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-// notYet marks the usage string of a flag this engine accepts but does not act
-// on yet.
-const notYet = " (not simulated by the sglang engine yet)"
-
 // BindFlags registers this engine's own CLI flags and builds the config groups
 // whose wire format it owns. Must be called before f.Parse.
 //
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, and the toggle of fake metrics, which this engine does not
-// simulate yet. Asking for fake metrics is therefore parsed and then rejected
-// by ValidateConfig, which names the feature, instead of failing as an unknown
-// flag. LoRA is not among them: its flags are spelled per engine, so this
-// engine registers none until it has its own.
+// defaults to off, and the fake-metrics flags. LoRA is not among them: its
+// flags are spelled per engine, so this engine registers none until it has its
+// own.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
+	// fake-metrics takes multiple space-separated JSON strings, which pflag
+	// cannot bind directly, so its value is pre-scanned from os.Args.
+	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
 		return err
 	}
@@ -57,20 +57,41 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	common.AddToggle(f, &cfg.EnableMetrics,
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
 
-	// fake-metrics takes multiple space-separated JSON strings, which pflag
-	// cannot bind directly, so its presence is read from os.Args instead. The
-	// value is deliberately left unparsed: ValidateConfig rejects the feature
-	// either way, and parsing first would report a malformed value rather than
-	// the reason the setting cannot be honored.
-	if common.GetParamValueFromArgs("fake-metrics") != nil {
-		cfg.FakeMetrics = fakeMetrics{}
+	if fakeMetricsStrings != nil {
+		if len(fakeMetricsStrings) == 0 {
+			return errors.New("--fake-metrics requires a JSON value")
+		}
+		// The flag replaces the whole struct, so a YAML-configured value is
+		// superseded, not merged.
+		if err := unmarshalFakeMetrics(cfg, fakeMetricsStrings[0]); err != nil {
+			return err
+		}
 	}
 	var fakeMetricsValues []string
 	f.StringArrayVar(&fakeMetricsValues, "fake-metrics", nil,
-		"A set of metrics to report to Prometheus instead of the real metrics"+notYet)
+		"A set of metrics to report to Prometheus instead of the real metrics")
 	f.Lookup("fake-metrics").NoOptDefVal = " "
 	f.Lookup("fake-metrics").DefValue = ""
 
+	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
+		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
+
+	return nil
+}
+
+// unmarshalFakeMetrics parses the --fake-metrics flag's JSON string into
+// cfg.FakeMetrics.
+func unmarshalFakeMetrics(cfg *common.Configuration, fakeMetricsString string) error {
+	var metrics *SGLangFakeMetrics
+	if err := json.Unmarshal([]byte(fakeMetricsString), &metrics); err != nil {
+		return err
+	}
+	if metrics == nil {
+		// A JSON null decodes to a nil pointer, which would leave the
+		// FakeMetrics interface non-nil while holding nothing to read.
+		return nil
+	}
+	cfg.FakeMetrics = metrics
 	return nil
 }
 
@@ -112,10 +133,8 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 
 // claimYAMLKeys reads this engine's own flat config-file keys out of a config
 // file's raw tree: the two toggles whose flags BindFlags registers, page-size,
-// and the fake-metrics block. A file asking for fake metrics is then refused by
-// ValidateConfig naming the feature rather than reported as an unrecognized
-// key. rawYAML is nil when no --config file was given; indexing and deleting a
-// nil map are both no-ops.
+// and the fake-metrics block. rawYAML is nil when no --config file was given;
+// indexing and deleting a nil map are both no-ops.
 //
 // Only the flat enable-kvcache and page-size keys are claimed. A nested kvcache
 // block carries the rest of the group, whose names this engine cannot commit to
@@ -133,23 +152,21 @@ func claimYAMLKeys(cfg *common.Configuration, rawYAML map[string]any) error {
 	}
 	delete(rawYAML, "page-size")
 
-	if v, ok := rawYAML["fake-metrics"]; ok {
-		// A present but empty block leaves fake metrics unset, as it does for
-		// every engine: reporting fake metrics suppresses every real metric, so
-		// a block with everything commented out must not turn them on.
-		if v != nil {
-			cfg.FakeMetrics = fakeMetrics{}
+	// Unmarshaled into this engine's concrete type here, since encoding/yaml
+	// cannot allocate one into the FakeMetrics interface itself. A present but
+	// empty block carries a nil value and must leave fake metrics unset:
+	// reporting fake metrics suppresses every real metric, so a block with
+	// everything commented out must not turn them on.
+	if v, ok := rawYAML["fake-metrics"]; ok && v != nil {
+		fm := &SGLangFakeMetrics{}
+		if err := common.UnmarshalYAMLKey(rawYAML, "fake-metrics", fm); err != nil {
+			return err
 		}
-		delete(rawYAML, "fake-metrics")
+		cfg.FakeMetrics = fm
 	}
+	// Deleted outside the branch above: an empty block is a supported way to
+	// leave fake metrics unset, so it is claimed even though nothing was read.
+	delete(rawYAML, "fake-metrics")
 
 	return nil
 }
-
-// fakeMetrics stands in for this engine's fake-metrics configuration. It holds
-// nothing: it exists so that a --fake-metrics request is visible to
-// ValidateConfig, which rejects it.
-type fakeMetrics struct{}
-
-func (fakeMetrics) Validate() error         { return nil }
-func (fakeMetrics) New() common.FakeMetrics { return fakeMetrics{} }

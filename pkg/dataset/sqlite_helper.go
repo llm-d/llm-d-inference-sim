@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,12 +58,15 @@ type sqliteHelper struct {
 	tableName string
 	// memDBName is the memdb database holding the in-memory copy, empty for a file-based database
 	memDBName string
+	// validateContent makes verifyDB parse the gen_tokens of every record
+	validateContent bool
 }
 
-func newSqliteHelper(tableName string, logger logr.Logger) *sqliteHelper {
+func newSqliteHelper(tableName string, validateContent bool, logger logr.Logger) *sqliteHelper {
 	return &sqliteHelper{
-		tableName: tableName,
-		logger:    logger,
+		tableName:       tableName,
+		validateContent: validateContent,
+		logger:          logger,
 	}
 }
 
@@ -321,7 +325,36 @@ func (s *sqliteHelper) verifyDB() error {
 		}
 	}
 
+	if s.validateContent {
+		return s.validateRecords()
+	}
 	return nil
+}
+
+// validateRecords parses the gen_tokens of every record, so a malformed record fails
+// startup whatever its position in the table
+func (s *sqliteHelper) validateRecords() error {
+	rows, err := s.db.Query("SELECT " + idCol + ", " + genTokensCol + " FROM " + s.tableName + ";")
+	if err != nil {
+		return fmt.Errorf("failed to query records: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			s.logger.Error(cerr, "failed to close rows after validating records")
+		}
+	}()
+
+	for rows.Next() {
+		var id int64
+		var responseJSON string
+		if err := rows.Scan(&id, &responseJSON); err != nil {
+			return fmt.Errorf("failed to scan row: %w", err)
+		}
+		if _, err := parseGenTokens(responseJSON); err != nil {
+			return fmt.Errorf("record with %s %d: %w", idCol, id, err)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *sqliteHelper) getRecordsCount() (int, error) {
@@ -363,13 +396,43 @@ func unmarshalAllRecords(rows *sql.Rows) ([]api.Tokenized, error) {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 
-		var tokens api.Tokenized
-		if err := json.Unmarshal([]byte(responseJSON), &tokens); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal tokens JSON: %w", err)
+		tokens, err := parseGenTokens(responseJSON)
+		if err != nil {
+			return nil, err
 		}
 		responses = append(responses, tokens)
 	}
 	return responses, nil
+}
+
+// errGenTokensFormat describes the gen_tokens format the simulator reads
+var errGenTokensFormat = errors.New(genTokensCol + " must be an object with exactly the keys Tokens and Strings, both arrays")
+
+// parseGenTokens parses a gen_tokens value. json.Unmarshal into api.Tokenized alone would accept
+// unknown or missing keys and return an empty response, so the keys are checked here.
+func parseGenTokens(responseJSON string) (api.Tokenized, error) {
+	var record struct {
+		Tokens  *[]uint32
+		Strings *[]string
+	}
+	decoder := json.NewDecoder(strings.NewReader(responseJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return api.Tokenized{}, fmt.Errorf("failed to unmarshal tokens JSON: %w: %w", errGenTokensFormat, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return api.Tokenized{}, fmt.Errorf("failed to unmarshal tokens JSON: %w: data after the object", errGenTokensFormat)
+	}
+	if record.Tokens == nil || record.Strings == nil {
+		return api.Tokenized{}, fmt.Errorf("failed to unmarshal tokens JSON: %w: Tokens or Strings is missing or null",
+			errGenTokensFormat)
+	}
+	tokens := api.Tokenized{Tokens: *record.Tokens, Strings: *record.Strings}
+	if len(tokens.Tokens) != len(tokens.Strings) {
+		return tokens, fmt.Errorf("%s must have Tokens and Strings arrays of the same length, got %d tokens and %d strings",
+			genTokensCol, len(tokens.Tokens), len(tokens.Strings))
+	}
+	return tokens, nil
 }
 
 func (s *sqliteHelper) buildQuery(where string, isRand bool, isLimitOne bool) string {

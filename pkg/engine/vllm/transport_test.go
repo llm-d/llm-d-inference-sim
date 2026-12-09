@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
 // vLLM frames an error the same way everywhere except the Messages API, where it
@@ -78,10 +79,41 @@ var _ = Describe("choice decoration", func() {
 	})
 })
 
+var _ = Describe("chat tool-call finish reason", func() {
+	It("should be stop for a named tool and tool_calls otherwise", func() {
+		Expect(New().ChatToolCallsFinishReason(true)).To(Equal(common.StopFinishReason))
+		Expect(New().ChatToolCallsFinishReason(false)).To(Equal(common.ToolsFinishReason))
+	})
+})
+
 var _ = Describe("messages count_tokens decoration", func() {
 	It("should add context_management with the original input tokens", func() {
 		resp := New().DecorateMessagesCountTokens(api.MessagesCountTokensResponse{InputTokens: 7})
 		Expect(resp.InputTokens).To(Equal(7))
 		Expect(resp.ContextManagement).To(Equal(&api.MessagesContextManagement{OriginalInputTokens: 7}))
+	})
+})
+
+// vLLM builds the message_delta usage like the response usage, with the input fields.
+var _ = Describe("messages message_delta usage decoration", func() {
+	It("should add the input fields of the full usage", func() {
+		full := api.MessagesUsage{InputTokens: 3, CacheReadInputTokens: 24, OutputTokens: 5}
+		usage := New().DecorateMessagesDeltaUsage(api.MessagesStreamUsage{OutputTokens: 5}, full)
+		body, err := json.Marshal(usage)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(body).To(MatchJSON(`{"input_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":24,"output_tokens":5}`))
+	})
+})
+
+var _ = Describe("tokenize response decoration", func() {
+	strs := []string{"Hello ", "world"}
+	It("should add the token strings when return_token_strs is set", func() {
+		resp := New().DecorateTokenizeResponse(api.TokenizeResponse{Count: 2},
+			api.TokenizeRequest{ReturnTokenStrs: true}, strs)
+		Expect(resp.TokenStrs).To(Equal(strs))
+	})
+	It("should leave token_strs null otherwise", func() {
+		resp := New().DecorateTokenizeResponse(api.TokenizeResponse{Count: 2}, api.TokenizeRequest{}, strs)
+		Expect(resp.TokenStrs).To(BeNil())
 	})
 })

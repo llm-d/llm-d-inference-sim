@@ -25,21 +25,36 @@ import (
 // ValidateConfig checks the sglang-specific fields of cfg. Called after cfg's
 // common fields have already been validated, and again on every admin-config
 // update.
-//
-// Fake metrics are accepted as a flag but not simulated yet. The wording says
-// so rather than calling the setting invalid, because the setting is one the
-// engine is expected to grow.
 func (Engine) ValidateConfig(cfg *common.Configuration) error {
 	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.TokenBlockSize < 1 {
 			return errors.New("page size must be at least 1")
 		}
 	} else {
-		// Unused while the cache is off, so reported as zero, as in vLLM mode.
-		cfg.KVCache = common.KVCacheConfig{}
+		// Off, the group keeps the geometry the cache metrics report, and the
+		// settings only a running cache reads are reported as zero, as in vLLM
+		// mode.
+		cfg.KVCache = common.KVCacheConfig{
+			KVCacheSize:    cfg.KVCache.KVCacheSize,
+			TokenBlockSize: cfg.KVCache.TokenBlockSize,
+		}
 	}
+
 	if cfg.FakeMetrics != nil {
-		return errors.New("fake metrics are not implemented by the sglang engine yet")
+		if !cfg.EnableMetrics {
+			return errors.New("fake metrics require metrics to be enabled")
+		}
+		if err := cfg.FakeMetrics.Validate(); err != nil {
+			return err
+		}
+		if cfg.FakeMetricsRefreshInterval <= 0 {
+			return errors.New("fake metrics refresh interval must be positive")
+		}
 	}
+
+	if cfg.GlobalCacheHitThreshold < 0 || cfg.GlobalCacheHitThreshold > 1 {
+		return errors.New("global cache hit threshold must be in range [0, 1]")
+	}
+
 	return nil
 }

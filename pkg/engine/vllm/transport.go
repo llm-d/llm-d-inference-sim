@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
 )
@@ -77,10 +78,27 @@ func (e Engine) StreamErrorBody(err api.Error, route api.ErrorRoute) any {
 // matched_stop.
 func (Engine) DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice { return choice }
 
+// ReasoningFieldName reports "reasoning", the field vLLM emits an assistant
+// message's reasoning prefix under. vLLM does not also emit the deprecated
+// "reasoning_content" alongside it.
+func (Engine) ReasoningFieldName() string { return api.ReasoningField }
+
 // DecorateChatChunkChoice adds no fields: vLLM has no equivalent of sglang's
 // matched_stop.
 func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice {
 	return choice
+}
+
+// EmptyModelNotFound is false: vLLM serves an empty model as the served model.
+func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
+
+// ChatToolCallsFinishReason is stop for a call to the function named in
+// tool_choice, as in vLLM's resolve_finish_reason, and tool_calls otherwise.
+func (Engine) ChatToolCallsFinishReason(named bool) string {
+	if named {
+		return common.StopFinishReason
+	}
+	return common.ToolsFinishReason
 }
 
 // DecorateTextChoice adds no fields: vLLM has no equivalent of sglang's
@@ -91,5 +109,23 @@ func (Engine) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice {
 // the same count as input_tokens.
 func (Engine) DecorateMessagesCountTokens(resp api.MessagesCountTokensResponse) api.MessagesCountTokensResponse {
 	resp.ContextManagement = &api.MessagesContextManagement{OriginalInputTokens: resp.InputTokens}
+	return resp
+}
+
+// DecorateMessagesDeltaUsage adds the input fields: vLLM sends the full usage
+// in message_delta.
+func (Engine) DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, full api.MessagesUsage) api.MessagesStreamUsage {
+	usage.InputTokens = &full.InputTokens
+	usage.CacheCreationInputTokens = &full.CacheCreationInputTokens
+	usage.CacheReadInputTokens = &full.CacheReadInputTokens
+	return usage
+}
+
+// DecorateTokenizeResponse adds token_strs when the request sets
+// return_token_strs, as vLLM does.
+func (Engine) DecorateTokenizeResponse(resp api.TokenizeResponse, req api.TokenizeRequest, tokenStrs []string) api.TokenizeResponse {
+	if req.ReturnTokenStrs {
+		resp.TokenStrs = tokenStrs
+	}
 	return resp
 }

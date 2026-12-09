@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
 // fakeTransport is a minimal Transport double for testing the behaviour this
@@ -57,9 +58,23 @@ func (fakeTransport) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api
 	return choice
 }
 
+func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
+
+func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
+
 func (fakeTransport) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice { return choice }
 
 func (fakeTransport) DecorateMessagesCountTokens(resp api.MessagesCountTokensResponse) api.MessagesCountTokensResponse {
+	return resp
+}
+
+func (fakeTransport) DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, _ api.MessagesUsage) api.MessagesStreamUsage {
+	return usage
+}
+
+func (fakeTransport) ReasoningFieldName() string { return api.ReasoningField }
+
+func (fakeTransport) DecorateTokenizeResponse(resp api.TokenizeResponse, _ api.TokenizeRequest, _ []string) api.TokenizeResponse {
 	return resp
 }
 

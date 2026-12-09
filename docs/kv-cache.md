@@ -39,6 +39,9 @@ The defaults below apply only once `enable-kvcache` is true. When it is `false` 
 | `zmq-endpoint` | string | `tcp://127.0.0.1:5557` | ZMQ address to publish events. The simulator either dials (active) or listens on (passive) this address. Addresses with "*", "::", "inproc://", and "ipc://" are assumed passive. |
 | `zmq-topic` | string | `""` (generated) | ZMQ topic KV-cache events are published under. Empty uses `kv@<pod-ip>:<serving-port>@<model>`; a non-empty value replaces it verbatim, matching vLLM's static `KVEventsConfig.topic`. Applies to replayed frames as well. All data-parallel ranks share a static topic. |
 | `event-batch-size` | int | `16` | Maximum number of events bundled into a single ZMQ message |
+| `kv-event-flush-interval` | duration | `1s` | Maximum time to buffer events before flushing a partial batch (`0` flushes immediately per event) |
+| `kv-event-delay` | duration | `0s` | Fixed delay added before publishing each event batch over ZMQ |
+| `kv-event-drop-rate` | float | `0` | Probability `[0, 1]` of skipping a live ZMQ PUB send while still advancing sequence numbers (seeded by `--seed`; retained in the replay queue when replay is enabled) |
 | `use-vllm-map-event-format` | bool | `false` | Encode events as msgpack maps with named fields (vLLM PR #42892 format) instead of positional arrays. Set to `true` when the consumer expects the named-field schema. |
 | `kv-events-replay-endpoint` | string | `""` (disabled) | ZMQ ROUTER address to bind for KV events replay requests. See [KV events replay](#kv-events-replay). |
 | `kv-events-replay-queue-size` | int | `1024` | Maximum number of published event batches retained for replay, oldest dropped when full. |
@@ -182,7 +185,7 @@ Emitted when the cache is fully discarded (see [Sleep mode](#sleep-mode-integrat
 
 Events are buffered and sent together for efficiency. A batch is flushed when either:
 - The number of pending events reaches `event-batch-size`, or
-- 1 second elapses since the last flush.
+- `kv-event-flush-interval` (default `1s`) elapses since the last flush. Setting `kv-event-flush-interval` to `0` flushes each event immediately.
 
 ## KV events replay
 
@@ -208,18 +211,11 @@ Replies for one client are sent from a dedicated goroutine, but this only isolat
 
 When the cache is full and a new block must be stored, the simulator evicts one **unused** block (a block whose last request has already completed). Active blocks — those belonging to a currently running request — are never evicted.
 
-Eviction priority:
-1. Oldest unused block belonging to an **unloaded LoRA adapter**
-2. Oldest unused block belonging to any model (base or loaded LoRA)
-
-This mirrors vLLM's behavior of preferring to keep blocks for loaded adapters resident.
+Unused blocks are evicted in least-recently-freed order across all models, matching vLLM's single free-block queue. When a request releases several blocks together, its deepest block is evicted first to preserve shared prefixes.
 
 ## LoRA awareness
 
-Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. When a LoRA adapter is loaded or unloaded, its blocks shift eviction priority accordingly:
-
-- **Loaded adapter**: its blocks are treated the same as base model blocks (lower eviction priority)
-- **Unloaded adapter**: its blocks become the first eviction candidates
+Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. Loading or unloading an adapter does not change its blocks' eviction priority.
 
 `BlockStored` events carry the adapter's ID and name in `lora_id` and `lora_name` when the request targets a LoRA adapter, allowing subscribers to associate blocks with the correct adapter.
 
@@ -286,7 +282,7 @@ The hit rate at any point is `prefix_cache_hits_total / prefix_cache_queries_tot
 When [sleep mode](http-endpoints.md) is enabled (`--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`), the KV cache is integrated with the `/sleep` and `/wake_up` endpoints:
 
 - **`POST /sleep`**: disables the cache and emits an `AllBlocksCleared` event so that subscribers know all blocks have been released.
-- **`POST /wake_up`** (no `tags` parameter, or `tags=kv_cache`): re-enables the cache.
+- **`POST /wake_up`**: re-enables the cache when the call wakes `kv_cache` (see [`/wake_up`](api.md) for the tags).
 
 ## Kubernetes deployment
 

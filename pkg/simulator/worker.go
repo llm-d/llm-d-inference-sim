@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
@@ -65,37 +66,58 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		// Abandoned before it started, e.g. while queued: release it without running it.
 		s.Context.logger.V(logging.DEBUG).Info("Dropped request, its response is no longer read",
 			"id", req.GetRequestID())
-		if req.IsModelLoRA() {
+		// Only a request that waited in the queue holds a LoRA waiting reference to release.
+		if req.IsModelLoRA() && reqCtx.Queued() {
 			common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
-				metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped}, s.Context.logger)
+				metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
+				s.Context.logger)
+		}
+		reqCtx.SignalDone()
+		return
+	}
+	startTime := time.Now()
+	reportFailed := func(ev metrics.RequestFailed) {
+		ev.E2ELatency = time.Since(reqCtx.StartProcessingTime()).Seconds()
+		ev.InferenceTime = time.Since(startTime).Seconds()
+		ev.QueueTime = reqCtx.QueueTime()
+		ev.IsStreaming = req.IsStream()
+		common.WriteToChannel(s.Context.metricsBus.RequestFailed, ev, s.Context.logger)
+	}
+	respCtx, err := reqCtx.HandleRequest()
+	if err != nil && !reqCtx.Started() {
+		// Rejected before it ran, e.g. a prompt over the context window: vLLM rejects it
+		// before the engine, so it is neither running nor observed as failed.
+		common.WriteToChannel(reqCtx.ResponseChannel(),
+			&endpoint.ResponseInfo{Err: err, ChoiceIdx: reqCtx.ChoiceIndex()}, s.Context.logger)
+		// Only a request that waited in the queue holds a LoRA waiting reference to release.
+		if req.IsModelLoRA() && reqCtx.Queued() {
+			common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
+				metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
+				s.Context.logger)
 		}
 		reqCtx.SignalDone()
 		return
 	}
 	defer s.onResponseProcessingFinished(reqCtx)
-
-	startTime := time.Now()
-	reportFailed := func() {
-		common.WriteToChannel(s.Context.metricsBus.RequestFailed,
-			metrics.RequestFailed{
-				E2ELatency:    time.Since(reqCtx.StartProcessingTime()).Seconds(),
-				InferenceTime: time.Since(startTime).Seconds(),
-			}, s.Context.logger)
-	}
-	respCtx, err := reqCtx.HandleRequest()
 	if err != nil {
 		common.WriteToChannel(reqCtx.ResponseChannel(),
 			&endpoint.ResponseInfo{RespCtx: respCtx, Err: err, ChoiceIdx: reqCtx.ChoiceIndex()},
 			s.Context.logger)
 		// api.Error is a struct wire type (not error interface); drop it here
-		reportFailed()
+		reportFailed(metrics.RequestFailed{
+			PromptTokens: req.TokenizedPrompt().Length(),
+		})
 		return
 	}
 
-	if !s.simulateResponseProcessing(respCtx) {
+	if generated, completed := s.simulateResponseProcessing(respCtx); !completed {
 		s.Context.logger.V(logging.DEBUG).Info("Aborted request, its response is no longer read",
 			"id", req.GetRequestID())
-		reportFailed()
+		reportFailed(metrics.RequestFailed{
+			PromptTokens:       respCtx.UsageData().PromptTokens,
+			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
+			GenerationTokens:   generated,
+		})
 		return
 	}
 	s.Context.logger.V(logging.DEBUG).Info("Finished processing request", "id", req.GetRequestID())
@@ -104,16 +126,20 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	if respCtx.FinishReason() != nil {
 		finishReason = *respCtx.FinishReason()
 	}
+	responseMaxLen, _ := api.ResponseMaxLen(req, s.Context.Config().MaxModelLen)
+	maxTokens := int64(responseMaxLen)
 	common.WriteToChannel(s.Context.metricsBus.RequestSucceeded,
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
+			DoRemotePrefill:    respCtx.DoRemotePrefill(),
 			GenerationTokens:   respCtx.UsageData().CompletionTokens,
 			GenTokensPerChoice: []int{respCtx.UsageData().CompletionTokens},
-			MaxTokens:          req.GetMaxCompletionTokens(),
+			MaxTokens:          &maxTokens,
 			FinishReason:       finishReason,
 			E2ELatency:         time.Since(reqCtx.StartProcessingTime()).Seconds(),
 			InferenceTime:      time.Since(startTime).Seconds(),
+			QueueTime:          reqCtx.QueueTime(),
 			IsStreaming:        req.IsStream(),
 		}, s.Context.logger)
 }

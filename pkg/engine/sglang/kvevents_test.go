@@ -18,7 +18,10 @@ package sglang
 
 import (
 	"bytes"
+	"time"
 
+	"github.com/llm-d/llm-d-router/pkg/kvevents"
+	"github.com/llm-d/llm-d-router/pkg/kvevents/engineadapter"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/vmihailenco/msgpack/v5"
@@ -66,6 +69,34 @@ func decodeField(fields map[string]msgpack.RawMessage, key string, v any) {
 	Expect(msgpack.Unmarshal(fields[key], v)).To(Succeed())
 }
 
+// parseWithRouter encodes evs, wraps them in the batch envelope pkg/kvcache
+// publishes, and decodes the message with the router's SGLangAdapter.
+func parseWithRouter(evs ...kvcache.Event) kvevents.EventBatch {
+	raws := make([]msgpack.RawMessage, 0, len(evs))
+	for _, ev := range evs {
+		raws = append(raws, encodeRaw(ev))
+	}
+	rank := 0
+	batch := struct {
+		//nolint:unused
+		_msgpack         struct{} `msgpack:",as_array"`
+		TS               float64
+		Events           []msgpack.RawMessage
+		DataParallelRank *int
+	}{TS: float64(time.Now().UnixNano()) / 1e9, Events: raws, DataParallelRank: &rank}
+	payload, err := msgpack.Marshal(&batch)
+	Expect(err).NotTo(HaveOccurred())
+
+	adapter, err := engineadapter.NewAdapter(engineadapter.EngineTypeSGLang)
+	Expect(err).NotTo(HaveOccurred())
+	_, _, parsed, err := adapter.ParseMessage(&kvevents.RawMessage{
+		Topic:   kvcache.CreateKVEventsTopic("127.0.0.1", common.DefaultPort, common.TestModelName),
+		Payload: payload,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return parsed
+}
+
 var _ = Describe("sglang KV-event encoder", func() {
 	store := kvcache.Event{
 		Action: kvcache.ActionStore,
@@ -91,7 +122,7 @@ var _ = Describe("sglang KV-event encoder", func() {
 		Expect(hashes).To(Equal([]int64{1, 2}))
 		Expect(tokens).To(Equal(store.Tokens))
 		Expect(blockSize).To(Equal(4))
-		Expect(medium).To(Equal(gpu))
+		Expect(medium).To(Equal(kvcache.MediumGPU))
 
 		loose := encodeLoose(store)
 		Expect(loose["parent_block_hash"]).To(BeNil())
@@ -155,6 +186,47 @@ var _ = Describe("sglang KV-event encoder", func() {
 		Expect(keysOf(cleared)).To(ConsistOf("type"))
 		decodeField(cleared, "type", &tag)
 		Expect(tag).To(Equal("AllBlocksCleared"))
+	})
+
+	// The router's SGLangAdapter is the reader these events exist for.
+	It("round-trips every event through the router's SGLangAdapter", func() {
+		high := uint64(1)<<63 | 5
+		parent := uint64(7)
+		salt := "tenant-a"
+		withParent := store
+		withParent.ParentHash = &parent
+		salted := store
+		salted.Hashes = []uint64{high, 2}
+		salted.CacheSalt = &salt
+
+		batch := parseWithRouter(withParent, salted,
+			kvcache.Event{Action: kvcache.ActionRemove, Hashes: []uint64{3, high}},
+			kvcache.Event{Action: kvcache.ActionAllBlocksCleared})
+		Expect(batch.Events).To(HaveLen(4))
+
+		stored, ok := batch.Events[0].(*kvevents.BlockStoredEvent)
+		Expect(ok).To(BeTrue())
+		Expect(stored.BlockHashes).To(Equal([]uint64{1, 2}))
+		Expect(stored.ParentHash).To(Equal(parent))
+		Expect(stored.Tokens).To(Equal(store.Tokens))
+		Expect(stored.BlockSize).To(Equal(4))
+		Expect(stored.DeviceTier).To(Equal(kvcache.MediumGPU))
+		Expect(stored.LoraID).To(BeNil())
+		Expect(stored.ExtraKeys).To(BeNil())
+
+		// A hash at or above 2^63 comes back as sent, and the salt of a store
+		// without a parent lands on its first block.
+		saltedStored, ok := batch.Events[1].(*kvevents.BlockStoredEvent)
+		Expect(ok).To(BeTrue())
+		Expect(saltedStored.BlockHashes).To(Equal([]uint64{high, 2}))
+		Expect(saltedStored.ExtraKeys).To(Equal([][]any{{salt}, nil}))
+
+		removed, ok := batch.Events[2].(*kvevents.BlockRemovedEvent)
+		Expect(ok).To(BeTrue())
+		Expect(removed.BlockHashes).To(Equal([]uint64{3, high}))
+		Expect(removed.DeviceTier).To(Equal(kvcache.MediumGPU))
+
+		Expect(batch.Events[3]).To(BeAssignableToTypeOf(&kvevents.AllBlocksClearedEvent{}))
 	})
 
 	It("rejects an unknown action", func() {

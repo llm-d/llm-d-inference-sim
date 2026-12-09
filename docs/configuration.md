@@ -37,9 +37,11 @@ declares is the only one it answers to, on the command line and in a config file
 - `config`: the path to a yaml configuration file that can contain the simulator's command line parameters. If a parameter is defined in both the config file and the command line, the command line value overwrites the configuration file value. An example that loads under any engine is [manifests/basic-config.yaml](../manifests/basic-config.yaml); [manifests/vllm-config.yaml](../manifests/vllm-config.yaml) and [manifests/sglang-config.yaml](../manifests/sglang-config.yaml) are written for one engine each and name it in their `engine` key. A key the simulator does not recognize is an error, not a no-op: startup fails naming the key. Since some settings are engine-owned, which keys are recognized depends on the selected engine; see [Engines](engine-backends.md).
 - `port`: the port the simulator listens on, default is 8000
 - `max-request-body-size-mb`: maximum allowed size of an HTTP request body in megabytes, optional, default is 4 (matching the fasthttp built-in default). Must be between 1 and 512.
-- `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints, the metrics subset and the KV cache, and rejects a configuration asking for LoRA adapters, fake metrics, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
+- `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints, the metrics subset with fake metrics, and the KV cache, and rejects a configuration asking for LoRA adapters, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `model`: the currently 'loaded' model, mandatory. Can also be given as the first command-line argument instead of `--model`, as in `vllm serve <model>`; passing both is rejected. If you omit the model on the command line, a non-empty `SIM_MODEL` environment variable can supply the model; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `served-model-name`: model names exposed by the API (a list of space-separated strings)
+- `stream-interval`: number of tokens sent per streamed chunk; the first token is always sent alone. Must be >= 1, default is 1
+- `reasoning-percentage`: percentage (0-100, default 0) of generated chat completion tokens returned as reasoning rather than `content`. The field name follows the engine: vLLM returns them in `reasoning`, SGLang in `reasoning_content` (SGLang does not emit `reasoning`). Applies to `/v1/chat/completions`, for both streaming and non-streaming responses. Disabled for tool calls, for the structured response formats `json_object`, `json_schema` and `structural_tag`, for image emission, and for audio generation; a plain-text answer, including `response_format: {"type": "text"}`, still gets reasoning. Token usage still counts the complete output. No effect at the default value. The `X-Reasoning-Percentage` request header overrides this value for one request, and `POST /admin/config` can change it at runtime.
 - `mode`: the simulator mode, optional, by default `random`
     - `echo`: returns the same text that was sent in the request
     - `random`: returns a sentence chosen at random from a set of pre-defined sentences or a given dataset
@@ -136,15 +138,15 @@ Command-line flag names are as listed below. In a YAML config file, these settin
   - If not set, hardcoded preset responses will be used.
   - If set but the file does not exist the `dataset-url` will be used to download the database to the path specified by `dataset-path`.
   - Responses are retrieved from the dataset by the hash of the conversation history, with a fallback to a random dataset response, constrained by the maximum output tokens and EoS token handling, if no matching history is found.
-  - Refer to [llm-d converted ShareGPT](https://huggingface.co/datasets/hf07397/inference-sim-datasets/blob/0b60737c2dd2c570f486cef2efa7971b02e3efde/README.md) for detailed information on the expected format of the SQLite database file.
+  - The SQLite database file must have the format that the [dataset tool](dataset_tool.md#dataset-structure) creates. [pkg/dataset/.llm-d/test.valid.sqlite3](../pkg/dataset/.llm-d/test.valid.sqlite3) is a small example.
 - `dataset-url`: Optional URL for downloading the SQLite database file used for response generation.
   - This parameter is only used if the `dataset-path` is also set and the file does not exist at that path.
   - If the file needs to be downloaded, it will be saved to the location specified by `dataset-path`.
   - If the file already exists at the `dataset-path`, it will not be downloaded again
   - A request error or non-200 HTTP response leaves the destination absent, so startup can retry the download.
-  - Example URL `https://huggingface.co/datasets/hf07397/inference-sim-datasets/resolve/91ffa7aafdfd6b3b1af228a517edc1e8f22cd274/huggingface/ShareGPT_Vicuna_unfiltered/conversations.sqlite3`
 - `dataset-in-memory`: If true, the entire dataset will be loaded into memory for faster access. This may require significant memory depending on the size of the dataset. Default is false.
 - `dataset-table-name`: Table name for custom dataset, optional, default is 'llmd'
+- `dataset-validate-content`: If true, the `gen_tokens` of every record is checked at startup, and a malformed record stops the simulator from starting. This reads the whole table, so startup takes longer on a large dataset. If false, a malformed record fails only the requests that read it. Default is false.
 
 ### Tokenizer
 - `render-url`: URL of the vLLM render service used for tokenization. Required when the model is a real HuggingFace model; omit for simulated/dummy models. Default is `http://localhost:8082`.
@@ -154,6 +156,11 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 
 ### Embeddings
 - `default-embedding-dimensions`: default size of embedding vectors returned by `/v1/embeddings` when the request does not specify a `dimensions` field, optional, defaults to 384.
+- `max-embedding-dimensions`: largest `dimensions` a `/v1/embeddings` request may ask for; a larger value is rejected with 400, optional, defaults to 65536. Must be at least `default-embedding-dimensions`. Updatable at runtime via `POST /admin/config`.
+
+### Request limits
+- `max-n-sequences`: largest `n` (completions per request) a request may ask for; a larger value is rejected with 400, optional, defaults to 128. In strict mode the vLLM validator's `VLLM_MAX_N_SEQUENCES` limit also applies, so the lower of the two is the effective limit. Updatable at runtime via `POST /admin/config`.
+- `max-images-per-request`: largest `n` a `/v1/images/generations` request may ask for; a larger value is rejected with 400, optional, defaults to 10. Updatable at runtime via `POST /admin/config`.
 
 ### SSL
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `ssl:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.
@@ -191,6 +198,10 @@ the hooks behind this.
 
 ### vLLM
 
+#### Reasoning usage
+
+- `enable-reasoning-parser`, `no-enable-reasoning-parser`: Include or omit `usage.completion_tokens_details.reasoning_tokens` in chat completions. Off by default; when enabled, the details are present even when the reasoning count is zero. This startup setting controls the usage breakdown independently of `reasoning-percentage`, which controls the emitted reasoning/content split and can change per request. With the parser disabled, a nonzero reasoning percentage still emits reasoning text but omits the usage details. SGLang always includes the details and does not accept this flag.
+
 #### Sleep mode and encoder-only mode
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.
@@ -217,6 +228,9 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 - `zmq-endpoint`: ZMQ address to publish events
 - `zmq-topic`: ZMQ topic to publish KV-cache events under. Empty (the default) uses the llm-d convention `kv@<pod-ip>:<serving-port>@<model>`. When set, the value replaces that topic verbatim, matching vLLM's static `KVEventsConfig.topic`, for subscribers that expect a fixed name. Note that a static topic is shared by every rank in a data-parallel deployment, unlike the default.
 - `event-batch-size`: the maximum number of kv-cache events to be sent together, defaults to 16
+- `kv-event-flush-interval`: maximum time to buffer KV-cache events before flushing a partial batch (`0` flushes immediately per event), defaults to `1s`
+- `kv-event-delay`: fixed delay added before publishing each KV-cache event batch over ZMQ, defaults to `0s`
+- `kv-event-drop-rate`: probability `[0, 1]` of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by `--seed`), defaults to `0`
 - `use-vllm-map-event-format`: when `true`, encodes KV cache events as msgpack maps with named fields, matching the format introduced in vLLM PR #42892. When `false` (the default), events are encoded as positional msgpack arrays (legacy format). Use `true` when the event consumer is the llm-d `VLLMAdapter` parsing the new named-field schema.
 - `kv-events-replay-endpoint`: ZMQ ROUTER address to bind for receiving KV events replay requests. Empty (default) disables the replay listener. Example: `tcp://*:5558`. A client that stops draining its socket without closing the connection stalls replay for every other connected client too, not just its own — see [KV events replay](kv-cache.md#kv-events-replay).
 - `kv-events-replay-queue-size`: the max number of event batches held in the replay queue; oldest dropped when full. Defaults to 1024.
@@ -258,12 +272,15 @@ Command-line flag names are as listed below. In a YAML config file, these settin
     - `total-generation-tokens` - initial value for the `vllm:generation_tokens_total` counter (total number of generated tokens).
     - `prefix-cache-hits` - initial value for the `vllm:prefix_cache_hits_total` counter (in tokens).
     - `prefix-cache-queries` - initial value for the `vllm:prefix_cache_queries_total` counter (in tokens).
+    - `prompt-tokens-by-source` - number of prompt tokens per source for the `vllm:prompt_tokens_by_source_total` counter, key: source (`local_compute`, `local_cache_hit`, `external_kv_transfer`). A source left out is reported as 0.
+    - `prompt-tokens-cached` - initial value for the `vllm:prompt_tokens_cached_total` counter (in tokens).
+    - `num-preemptions` - initial value for the `vllm:num_preemptions_total` counter.
     <br>
     **Example:**<br>
       --fake-metrics '{"running-requests":"oscillate:0:10:5s","waiting-requests":30,"kv-cache-usage":0.4,"loras":[{"running":"lora4,lora2","waiting":"lora3","timestamp":1257894567},{"running":"lora4,lora3","waiting":"","timestamp":1257894569}]}'
 - `fake-metrics-refresh-interval`	- defines how often function-based fake metrics are recalculated, the default value is 100ms.
 
-Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total` or `loras`, label values not included in the new value are removed from `/metrics`. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
+Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total`, `prompt-tokens-by-source`, `loras`, or an SGLang metric split by `is_streaming`, the new value replaces the old one as a whole: label values not included in it are removed from both `/metrics` and `GET /admin/config`, except that `request-success-total` reports the finish reasons it always carries as 0, and `prompt-tokens-by-source` its three sources. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
 
 #### Ignored parameters
 The following command line parameters are ignored by the simulator:
@@ -287,14 +304,59 @@ Its names for the three settings each engine names itself are listed under
   for what is reported once it is on.
 
 SGLang's other metrics flags are not accepted: `--enable-mfu-metrics` and `--enable-metrics-for-all-schedulers`
-describe a runtime and a device topology the simulator does not model, `--extra-metric-labels` would add
-labels no simulated value fills, and the `--bucket-*` boundary overrides are replaced by SGLang's defaults,
-listed under [Metrics](metrics.md#sglang).
+describe a runtime and a device topology the simulator does not model, and `--extra-metric-labels`
+together with the `--bucket-*` boundary overrides are listed under [Metrics](metrics.md#sglang) as
+deliberately absent.
+
+#### Fake metrics
+
+- `running-requests` - `sglang:num_running_reqs`. A fixed number or a generator function, in the same
+  `fun:start:end:period` form the [vLLM section](#fake-metrics) describes.
+- `queue-requests` - `sglang:num_queue_reqs`, same shape.
+- `token-usage` - `sglang:token_usage`, same shape, between 0 and 1. The absolute token counts beside it,
+  `sglang:num_used_tokens`, `sglang:kv_used_tokens` and `sglang:kv_available_tokens`, are derived from it
+  and the cache's configured capacity.
+- `total-prompt-tokens`, `total-generation-tokens`, `num-requests-total` - `sglang:prompt_tokens_total`,
+  `sglang:generation_tokens_total` and `sglang:num_requests_total`. SGLang labels these by
+  `is_streaming`, so each takes both series as an object with the keys `streaming` and `non-streaming`.
+  Either key may be omitted, which leaves that series absent from a scrape rather than reporting a zero.
+- `cached-tokens`, `queried-tokens` - the prefix cache's cumulative tallies, in tokens. The first is
+  reported as `sglang:cached_tokens_total`, and the two together as `sglang:cache_hit_rate`, so they must
+  be specified together and the first may not exceed the second.
+
+Each histogram takes an array of bucket sample counts, in bucket order. The array may be shorter than the
+number of buckets, which leaves the trailing ones empty, and may not be longer. Every sample is observed
+at its bucket's upper boundary, so the histogram's `_sum` follows from which buckets are filled rather
+than being configurable on its own. The three SGLang labels by `is_streaming` take one array per series,
+under the same `streaming` / `non-streaming` keys as the counters:
+
+- `ttft-buckets-values` - `sglang:time_to_first_token_seconds`, split.
+- `request-tpot-buckets-values` - `sglang:request_time_per_output_token_seconds`, split.
+- `e2erl-buckets-values` - `sglang:e2e_request_latency_seconds`, split.
+- `itl-buckets-values` - `sglang:inter_token_latency_seconds`.
+- `queue-time-buckets-values` - `sglang:queue_time_seconds`.
+- `prompt-tokens-buckets-values` - `sglang:prompt_tokens_histogram`.
+- `uncached-prompt-tokens-buckets-values` - `sglang:uncached_prompt_tokens_histogram`.
+- `generation-tokens-buckets-values` - `sglang:generation_tokens_histogram`.
+
+The bucket boundaries are SGLang's own defaults, listed in [Metrics](metrics.md#sglang); the simulator
+does not accept the `--bucket-*` flags that override them. Unlike the vLLM engine, no token total is
+derived from a histogram: SGLang splits `prompt_tokens_total` by `is_streaming` but reports
+`prompt_tokens_histogram` without the label, so the totals are set on their own.
+
+The gauges describing the configuration are not fakeable and keep their real values: `sglang:context_len`,
+`sglang:page_size`, `sglang:num_pages` and `sglang:max_total_num_tokens`.
+
+**Example:**<br>
+```
+--fake-metrics '{"running-requests":"oscillate:0:10:5s","queue-requests":30,"token-usage":0.4,"cached-tokens":2000,"queried-tokens":8000,"num-requests-total":{"streaming":412,"non-streaming":1038},"queue-time-buckets-values":[0,2,3],"ttft-buckets-values":{"streaming":[5,3,2],"non-streaming":[0,0,1,4,10]}}'
+```
 
 #### KV cache
 
 - `enable-kvcache`: as under vLLM.
-- `page-size`: the block size of the simulated KV cache, which vLLM calls `block-size`; 1 or more, default 16.
+- `page-size`: the block size of the simulated KV cache, which vLLM calls `block-size`; 1 or more, default 1,
+  as in SGLang. The cache holds 16384 pages, so 16384 tokens at the default page size.
 
 In a YAML config file both keys stay top-level. This engine has no flag yet for the rest of the KV-cache
 settings, which keep their defaults, so it does not accept a nested `kvcache:` block: startup fails naming it.

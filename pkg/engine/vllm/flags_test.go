@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -505,6 +506,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "empty LoRA name",
 		},
 		{
+			name: "lora named after a served model",
+			args: []string{"cmd", "--config", "../../../manifests/vllm-config.yaml",
+				"--lora-modules", "{\"name\":\"model2\",\"path\":\"/path/to/lora\"}"},
+			expectedError: "LoRA 'model2' conflicts with a served model name",
+		},
+		{
 			name:          "invalid max-model-len",
 			args:          []string{"cmd", "--max-model-len", "0", "--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "max model len cannot be less than 1",
@@ -797,6 +804,18 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "max num seqs cannot be less than 1",
 		},
 		{
+			name: "invalid stream-interval zero",
+			args: []string{"cmd", "--stream-interval", "0",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "stream interval cannot be less than 1",
+		},
+		{
+			name: "invalid stream-interval negative",
+			args: []string{"cmd", "--stream-interval", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "stream interval cannot be less than 1",
+		},
+		{
 			name: "invalid max-waiting-queue-length",
 			args: []string{"cmd", "--max-waiting-queue-length", "-1",
 				"--config", "../../../manifests/vllm-config.yaml"},
@@ -861,6 +880,30 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--fake-metrics", "{\"prefix-cache-hits\":100,\"prefix-cache-queries\":50}",
 				"--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "fake metrics prefix-cache-hits cannot exceed prefix-cache-queries",
+		},
+		{
+			name: "invalid fake metrics: negative prompt-tokens-by-source",
+			args: []string{"cmd", "--fake-metrics", "{\"prompt-tokens-by-source\":{\"local_compute\":-1}}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics prompt-tokens-by-source.local_compute cannot be negative",
+		},
+		{
+			name: "invalid fake metrics: unknown source in prompt-tokens-by-source",
+			args: []string{"cmd", "--fake-metrics", "{\"prompt-tokens-by-source\":{\"remote\":1}}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "invalid source in prompt-tokens-by-source: remote",
+		},
+		{
+			name: "invalid fake metrics: negative prompt-tokens-cached",
+			args: []string{"cmd", "--fake-metrics", "{\"prompt-tokens-cached\":-1}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics prompt-tokens-cached cannot be negative",
+		},
+		{
+			name: "invalid fake metrics: negative num-preemptions",
+			args: []string{"cmd", "--fake-metrics", "{\"num-preemptions\":-1}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics num-preemptions cannot be negative",
 		},
 		{
 			name: "invalid echo mode with dataset",
@@ -1135,6 +1178,52 @@ kvcache:
 		Expect(config.KVCache.ZMQTopic).To(Equal("from-flag"))
 	})
 
+	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(time.Second))
+		Expect(config.KVCache.KVEventDelay).To(Equal(time.Duration(0)))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.0))
+	})
+
+	It("populates kv-event flush interval, delay, and drop rate from YAML and lets flags override them", func() {
+		yamlCfg := writeConfig(`
+model: test-model
+kvcache:
+  enable-kvcache: true
+  kv-event-flush-interval: 250ms
+  kv-event-delay: 50ms
+  kv-event-drop-rate: 0.25
+`)
+		config, err := createSimConfig([]string{"cmd", "--config", yamlCfg})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(250 * time.Millisecond))
+		Expect(config.KVCache.KVEventDelay).To(Equal(50 * time.Millisecond))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.25))
+
+		config, err = createSimConfig([]string{"cmd", "--config", yamlCfg,
+			"--kv-event-flush-interval", "0s",
+			"--kv-event-delay", "100ms",
+			"--kv-event-drop-rate", "0.5",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.KVEventFlushInterval).To(Equal(time.Duration(0)))
+		Expect(config.KVCache.KVEventDelay).To(Equal(100 * time.Millisecond))
+		Expect(config.KVCache.KVEventDropRate).To(Equal(0.5))
+	})
+
+	DescribeTable("rejects invalid kv-event flush interval, delay, and drop rate",
+		func(extraArgs ...string) {
+			args := append([]string{"cmd", "--model", "test-model", "--enable-kvcache"}, extraArgs...)
+			_, err := createSimConfig(args)
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("negative flush interval", "--kv-event-flush-interval", "-1ms"),
+		Entry("negative delay", "--kv-event-delay", "-1ms"),
+		Entry("negative drop rate", "--kv-event-drop-rate", "-0.1"),
+		Entry("drop rate above 1", "--kv-event-drop-rate", "1.1"),
+	)
+
 	It("errors when kv-cache settings mix the flat and nested layouts", func() {
 		_, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
 model: test-model
@@ -1397,7 +1486,7 @@ var _ = Describe("Setting names", func() {
 	)
 
 	// vLLM exports its Prometheus metrics unconditionally and spells no flag for
-	// the setting.
+	// the setting, where sglang makes them opt-in behind --enable-metrics.
 	It("should export metrics without registering a flag for them", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
 		Expect(err).NotTo(HaveOccurred())
@@ -1450,6 +1539,24 @@ var _ = Describe("Setting names", func() {
 		Entry("higher max-model-len", 2048, "--max-model-len", "2048"),
 	)
 
+	DescribeTable("should reject a token-bucket array longer than its histogram",
+		func(key string) {
+			const maxModelLen = 1024
+			buckets := metrics.BuildBuckets(maxModelLen, TokenBucketMantissas)
+			samples := strings.TrimRight(strings.Repeat("0,", len(buckets)+2), ",")
+
+			_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+				"--max-model-len", strconv.Itoa(maxModelLen),
+				"--fake-metrics", fmt.Sprintf(`{%q:[%s]}`, key, samples)})
+			Expect(err).To(MatchError(ContainSubstring(
+				fmt.Sprintf("fake metrics %s is too long", key))))
+		},
+		Entry("request-prompt-tokens", "request-prompt-tokens"),
+		Entry("request-generation-tokens", "request-generation-tokens"),
+		Entry("request-params-max-tokens", "request-params-max-tokens"),
+		Entry("request-max-generation-tokens", "request-max-generation-tokens"),
+	)
+
 	It("should read those settings from a config file under vLLM's keys", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(
 			"model: " + common.TestModelName + "\nmax-model-len: 512\n" +
@@ -1477,6 +1584,30 @@ var _ = Describe("Setting names", func() {
 	})
 })
 
+var _ = Describe("reasoning parser setting", func() {
+	It("defaults off and accepts the vLLM flag", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeFalse())
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--enable-reasoning-parser"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeTrue())
+	})
+
+	It("allows the flag to override the YAML value", func() {
+		path := writeConfig("model: " + common.TestModelName + "\nenable-reasoning-parser: true\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeTrue())
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--no-enable-reasoning-parser"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeFalse())
+	})
+})
+
 var _ = Describe("fake metrics YAML", func() {
 	It("reads the total token counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
@@ -1491,5 +1622,24 @@ fake-metrics:
 		Expect(ok).To(BeTrue())
 		Expect(fakeMetrics.TotalPromptTokens).To(HaveValue(BeEquivalentTo(1234)))
 		Expect(fakeMetrics.TotalGenerationTokens).To(HaveValue(BeEquivalentTo(567)))
+	})
+
+	It("reads the prompt token source and preemption counters from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
+model: test-model
+fake-metrics:
+  prompt-tokens-by-source:
+    local_cache_hit: 300
+  prompt-tokens-cached: 400
+  num-preemptions: 2
+`)})
+		Expect(err).NotTo(HaveOccurred())
+
+		fakeMetrics, ok := config.FakeMetrics.(*VLLMFakeMetrics)
+		Expect(ok).To(BeTrue())
+		Expect(fakeMetrics.PromptTokensBySource).To(Equal(map[string]int64{
+			"local_compute": 0, "local_cache_hit": 300, "external_kv_transfer": 0}))
+		Expect(fakeMetrics.PromptTokensCached).To(HaveValue(BeEquivalentTo(400)))
+		Expect(fakeMetrics.NumPreemptions).To(HaveValue(BeEquivalentTo(2)))
 	})
 })

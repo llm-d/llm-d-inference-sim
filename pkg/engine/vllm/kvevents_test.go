@@ -121,7 +121,7 @@ var _ = Describe("vLLM KV-event encoder", func() {
 			Expect(stored.Tokens).To(Equal([]uint32{10, 20}))
 			Expect(stored.ParentHash).To(Equal(parent))
 			Expect(stored.BlockSize).To(Equal(eventsTestBlockSize))
-			Expect(stored.DeviceTier).To(Equal(gpu))
+			Expect(stored.DeviceTier).To(Equal(kvcache.MediumGPU))
 			Expect(stored.LoraName).To(HaveValue(Equal(loraName)))
 			Expect(stored.LoraID).To(HaveValue(Equal(loraID)))
 

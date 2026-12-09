@@ -150,12 +150,16 @@ func (b *MetricsBus) loraCounterLoop(ctx context.Context) {
 			case LoRAWaiting:
 				b.incrementLoraRefCount(ev.Model, &b.waitingLoras)
 			case LoRARunning:
-				b.decrementLoraRefCount(ev.Model, &b.waitingLoras)
+				if ev.Queued {
+					b.decrementLoraRefCount(ev.Model, &b.waitingLoras)
+				}
 				b.incrementLoraRefCount(ev.Model, &b.runningLoras)
 			case LoRADone:
 				b.decrementLoraRefCount(ev.Model, &b.runningLoras)
 			case LoRADropped:
-				b.decrementLoraRefCount(ev.Model, &b.waitingLoras)
+				if ev.Queued {
+					b.decrementLoraRefCount(ev.Model, &b.waitingLoras)
+				}
 			default:
 				// invalid event
 				continue
@@ -234,26 +238,26 @@ type RequestQueued struct {
 }
 
 // RequestDequeued fires when a request is pulled from the waiting queue.
-// Drives num_requests_waiting (-1) and request_queue_time_seconds.
-type RequestDequeued struct {
-	QueueTime float64 // seconds
-}
+// Drives num_requests_waiting (-1).
+type RequestDequeued struct{}
 
 // RequestRunning fires when a worker begins processing a request, before
 // prefill. Drives num_requests_running (+1) and the LoRA waiting->running move.
 type RequestRunning struct {
 }
 
-// PrefillStarted fires at the start of simulated prefill. State marker.
+// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds.
 type PrefillStarted struct {
+	QueueTime float64 // seconds in the waiting queue, zero for a directly dispatched request
 }
 
 // PrefillEnded fires after the simulated prefill delay. Drives
-// request_prefill_time_seconds and time_to_first_token_seconds (same
-// value observed on both histograms).
+// request_prefill_time_seconds (PrefillDuration) and
+// time_to_first_token_seconds (TimeToFirstToken).
 type PrefillEnded struct {
-	PrefillDuration float64 // seconds
-	IsStreaming     bool
+	PrefillDuration  float64 // seconds
+	TimeToFirstToken float64 // seconds since the request arrived, queue time included
+	IsStreaming      bool
 }
 
 // DecodeStarted fires before the per-token generation loop. State marker.
@@ -269,7 +273,8 @@ type TokenGenerated struct {
 
 // DecodeEnded fires after the last token. Drives request_decode_time_seconds
 // (Observe DecodeDuration) and request_time_per_output_token_seconds
-// (Observe DecodeDuration/GenerationTokens when GenerationTokens > 0).
+// (Observe DecodeDuration/GenerationTokens; each engine adapter decides what a
+// single-token output, GenerationTokens 0, reports).
 //
 // GenerationTokens counts the gaps between generated tokens, one fewer than
 // the tokens themselves, so DecodeDuration/GenerationTokens is the time per
@@ -282,28 +287,40 @@ type DecodeEnded struct {
 }
 
 // RequestSucceeded is the terminal event for a request that produced a
-// response. Drives all token, success, and both request-level latency
-// histograms, plus num_requests_running (-1) and LoRA running-set removal.
+// response. Drives all token, success, and request-level latency histograms
+// (e2e, inference and, as in vLLM, queue time), plus num_requests_running (-1)
+// and LoRA running-set removal.
 type RequestSucceeded struct {
 	PromptTokens int
 	// CachedPromptTokens is the part of PromptTokens served from the prefix
 	// cache, zero when the KV cache is disabled.
 	CachedPromptTokens int
+	// DoRemotePrefill is true when a remote prefill instance computed the
+	// prompt, so the tokens beyond CachedPromptTokens were transferred.
+	DoRemotePrefill    bool
 	GenerationTokens   int
 	GenTokensPerChoice []int
-	MaxTokens          *int64
+	MaxTokens          *int64 // limit the request ran with: max_tokens capped by the context window, or what is left of it
 	FinishReason       string
 	E2ELatency         float64 // seconds
 	InferenceTime      float64 // seconds
+	QueueTime          float64 // seconds in the waiting queue, 0 for a request a free worker took right away
 	IsStreaming        bool
 }
 
-// RequestFailed is the terminal event for a request that errored out. Same
-// running-counter, LoRA, and latency bookkeeping as RequestSucceeded, but
-// no token or success counter increments.
+// RequestFailed is the terminal event for a request that errored out after it
+// started. Same running-counter, LoRA, and latency bookkeeping as
+// RequestSucceeded. PromptTokens is the full prompt, CachedPromptTokens and
+// GenerationTokens are zero for a request that failed before generation, and
+// the cached prompt tokens and tokens generated so far for an aborted one.
 type RequestFailed struct {
-	E2ELatency    float64 // seconds
-	InferenceTime float64 // seconds
+	PromptTokens       int
+	CachedPromptTokens int
+	GenerationTokens   int
+	E2ELatency         float64 // seconds
+	InferenceTime      float64 // seconds
+	QueueTime          float64 // seconds
+	IsStreaming        bool
 }
 
 // KVCacheUsageChanged fires when block-cache utilization changes.
@@ -337,6 +354,11 @@ const (
 type LoRAChanged struct {
 	Model string
 	State LoRAState
+	// Queued is true when the request went through the waiting queue and so
+	// emitted LoRAWaiting. Only such a request holds a waiting reference that
+	// LoRARunning or LoRADropped may release; a request that went straight to
+	// a free worker never added one.
+	Queued bool
 }
 
 // LoRASetsChanged is emitted after the bus applies a LoRAChanged event; it

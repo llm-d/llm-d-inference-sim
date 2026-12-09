@@ -57,6 +57,17 @@ type EventEncoder interface {
 	EncodeEvent(ev Event) ([]byte, error)
 }
 
+// MediumGPU is the storage medium both engines report for blocks held in
+// device memory, the only tier the simulated cache has.
+const MediumGPU = "GPU"
+
+// EventTag is embedded by the map-encoded event types of both engines. It
+// carries the event's type name under the "type" key, which vLLM's map format
+// and sglang's both read to tell the events apart.
+type EventTag struct {
+	Tag string `msgpack:"type"`
+}
+
 // msgpackEventBatch is the published batch envelope. Both vLLM and SGLang use
 // this same shape, so it is not part of EventEncoder.
 type msgpackEventBatch struct {
@@ -68,38 +79,49 @@ type msgpackEventBatch struct {
 }
 
 type KVEventSender struct {
-	publisher    *common.Publisher
-	topic        string
-	eventChan    common.Channel[Event]
-	maxBatchSize int
-	delay        time.Duration
-	batch        []msgpack.RawMessage
-	encoder      EventEncoder
-	logger       logr.Logger
-	dpRank       int
-	replayer     *kvEventsReplayer // nil when replay is disabled
+	publisher     *common.Publisher
+	topic         string
+	eventChan     common.Channel[Event]
+	maxBatchSize  int
+	flushInterval time.Duration
+	publishDelay  time.Duration
+	dropRate      float64
+	rng           *common.Random
+	batch         []msgpack.RawMessage
+	encoder       EventEncoder
+	logger        logr.Logger
+	dpRank        int
+	replayer      *kvEventsReplayer // nil when replay is disabled
 }
 
 func NewKVEventSender(publisher *common.Publisher, topic string, ch common.Channel[Event], maxBatchSize int,
-	delay time.Duration, encoder EventEncoder, dpRank int, logger logr.Logger,
-	replayer *kvEventsReplayer) *KVEventSender {
+	flushInterval time.Duration, publishDelay time.Duration, dropRate float64, rng *common.Random,
+	encoder EventEncoder, dpRank int, logger logr.Logger, replayer *kvEventsReplayer) *KVEventSender {
 	return &KVEventSender{
-		publisher:    publisher,
-		topic:        topic,
-		eventChan:    ch,
-		maxBatchSize: maxBatchSize,
-		delay:        delay,
-		batch:        make([]msgpack.RawMessage, 0, maxBatchSize),
-		encoder:      encoder,
-		logger:       logger,
-		dpRank:       dpRank,
-		replayer:     replayer,
+		publisher:     publisher,
+		topic:         topic,
+		eventChan:     ch,
+		maxBatchSize:  maxBatchSize,
+		flushInterval: flushInterval,
+		publishDelay:  publishDelay,
+		dropRate:      dropRate,
+		rng:           rng,
+		batch:         make([]msgpack.RawMessage, 0, maxBatchSize),
+		encoder:       encoder,
+		logger:        logger,
+		dpRank:        dpRank,
+		replayer:      replayer,
 	}
 }
 
 func (s *KVEventSender) Run(ctx context.Context) error {
-	timer := time.NewTimer(s.delay)
-	defer timer.Stop()
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	if s.flushInterval > 0 {
+		timer = time.NewTimer(s.flushInterval)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
 
 	for {
 		select {
@@ -129,29 +151,44 @@ func (s *KVEventSender) Run(ctx context.Context) error {
 			}
 			s.batch = append(s.batch, encoded)
 
-			// check if batch is big enough to be sent
-			if len(s.batch) >= s.maxBatchSize {
+			// Flush immediately when flushInterval == 0 or when the batch reaches maxBatchSize.
+			if s.flushInterval == 0 || len(s.batch) >= s.maxBatchSize {
 				if err := s.publishHelper(ctx); err != nil {
 					return err
 				}
 
-				// reset timer
-				if !timer.Stop() {
-					<-timer.C
+				if timer != nil {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(s.flushInterval)
 				}
-				timer.Reset(s.delay)
 			}
 
-		case <-timer.C:
+		case <-timerCh:
 			if s.publisher == nil {
+				timer.Reset(s.flushInterval)
 				continue
 			}
 			if err := s.publishHelper(ctx); err != nil {
 				return err
 			}
-			timer.Reset(s.delay)
+			timer.Reset(s.flushInterval)
 		}
 	}
+}
+
+func (s *KVEventSender) shouldDrop() bool {
+	if s.dropRate <= 0 {
+		return false
+	}
+	if s.dropRate >= 1 {
+		return true
+	}
+	return s.rng != nil && s.rng.RandomFloat(0, 1) < s.dropRate
 }
 
 // helper to publish collected batch if not empty
@@ -168,13 +205,31 @@ func (s *KVEventSender) publishHelper(ctx context.Context) error {
 		DataParallelRank: &dpRank,
 	}
 
-	seq, payload, err := s.publisher.PublishEvent(ctx, s.topic, batch)
-	if err == nil && s.replayer != nil {
+	seq, payload, err := s.publisher.PrepareEvent(batch)
+	// reset batch
+	s.batch = make([]msgpack.RawMessage, 0, s.maxBatchSize)
+	if err != nil {
+		return err
+	}
+
+	if s.replayer != nil {
 		s.replayer.store(seq, payload)
 	}
 
-	// reset batch
-	s.batch = make([]msgpack.RawMessage, 0, s.maxBatchSize)
+	if s.shouldDrop() {
+		s.logger.V(logging.TRACE).Info("Dropping KV event batch", "topic", s.topic, "seq", seq)
+		return nil
+	}
 
-	return err
+	if s.publishDelay > 0 {
+		timer := time.NewTimer(s.publishDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	return s.publisher.SendEvent(ctx, s.topic, seq, payload)
 }

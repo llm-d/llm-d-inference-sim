@@ -27,6 +27,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/openai/openai-go/v3/packages/param"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -112,13 +113,13 @@ var _ = Describe("sglang engine", func() {
 					sglang.SGLangGenerationTokensTotalMetricName, isStreaming, common.TestModelName)))
 			}
 
-			// The token-length histograms record one observation per request, and
-			// the inter-token latency one per generated token beyond the first.
-			// sglang:queue_time_seconds is absent: a free worker takes a request
-			// without it ever entering the waiting queue, so nothing was queued
-			// here. Its observation is covered by the adapter's own suite.
+			// Both requests started on a free worker and contributed a zero wait.
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_sum{model_name="%s"} 0`,
+				sglang.SGLangQueueTimeMetricName, common.TestModelName)))
 			for _, metric := range []string{
+				sglang.SGLangQueueTimeMetricName,
 				sglang.SGLangPromptTokensHistMetricName,
+				sglang.SGLangUncachedPromptTokensHistMetricName,
 				sglang.SGLangGenerationTokensHistMetricName,
 			} {
 				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{model_name="%s"} 2`,
@@ -127,6 +128,15 @@ var _ = Describe("sglang engine", func() {
 
 			g.Expect(metricsData).To(MatchRegexp(fmt.Sprintf(`%s_count{model_name="%s"} [1-9]`,
 				sglang.SGLangInterTokenLatencyMetricName, common.TestModelName)))
+
+			// With no KV cache, no prompt token is cached, so the uncached
+			// histogram's sum matches the prompt histogram's.
+			metricsLines := strings.Split(metricsData, "\n")
+			promptSum := findFloatMetric(metricsLines, sglang.SGLangPromptTokensHistMetricName+"_sum")
+			uncachedSum := findFloatMetric(metricsLines, sglang.SGLangUncachedPromptTokensHistMetricName+"_sum")
+			g.Expect(promptSum).NotTo(BeNil())
+			g.Expect(*promptSum).To(BeNumerically(">", 0))
+			g.Expect(uncachedSum).To(HaveValue(Equal(*promptSum)))
 		})
 	})
 
@@ -277,4 +287,48 @@ var _ = Describe("sglang engine startup", func() {
 		Entry("turned off explicitly", "--enable-metrics=false"),
 		Entry("turned off by its no- form", "--no-enable-metrics"),
 	)
+})
+
+var _ = Describe("sglang engine failed requests", func() {
+	It("Should not count a rejected request in any finished-request metric", func() {
+		client, err := startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--engine", "sglang", "--model", common.TestModelName, "--mode", common.ModeEcho,
+				"--enable-metrics", "--context-length", "5"})
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiclient, params := getOpenAIClientAndTextParams(client, common.TestModelName, "hi", false)
+		params.MaxTokens = param.NewOpt(int64(1))
+		resp, err := openaiclient.Completions.New(context.TODO(), params)
+		Expect(err).NotTo(HaveOccurred())
+		promptTokens := resp.Usage.PromptTokens
+		generationTokens := resp.Usage.CompletionTokens
+
+		_, params = getOpenAIClientAndTextParams(client, common.TestModelName, strings.Repeat("hello ", 25), false)
+		_, err = openaiclient.Completions.New(context.TODO(), params)
+		Expect(err).To(HaveOccurred())
+
+		eventuallyThenConsistentlyMetrics(client, func(g Gomega, metricsData string) {
+			for _, metric := range []string{
+				sglang.SGLangRequestsTotalMetricName,
+				sglang.SGLangE2EReqLatencyMetricName + "_count",
+			} {
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s{is_streaming="false",model_name="%s"} 1`,
+					metric, common.TestModelName)))
+			}
+			for _, metric := range []string{
+				sglang.SGLangPromptTokensHistMetricName,
+				sglang.SGLangUncachedPromptTokensHistMetricName,
+				sglang.SGLangGenerationTokensHistMetricName,
+			} {
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{model_name="%s"} 1`,
+					metric, common.TestModelName)))
+			}
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s{is_streaming="false",model_name="%s"} %d`,
+				sglang.SGLangPromptTokensTotalMetricName, common.TestModelName, promptTokens)))
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s{is_streaming="false",model_name="%s"} %d`,
+				sglang.SGLangGenerationTokensTotalMetricName, common.TestModelName, generationTokens)))
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{is_streaming="false",model_name="%s"} 1`,
+				sglang.SGLangTTFTMetricName, common.TestModelName)))
+		})
+	})
 })

@@ -119,6 +119,8 @@ type Configuration struct {
 	IP string
 	// Port defines on which port the simulator runs
 	Port int `yaml:"port" json:"port"`
+	// StreamInterval is the number of tokens sent per streamed chunk after the first token
+	StreamInterval int `yaml:"stream-interval" json:"stream-interval"`
 
 	// DisplayModelName defines the model name that will be shown in API responses
 	// If ServedModelNames are not set, it defaults to the value of Model
@@ -263,9 +265,25 @@ type Configuration struct {
 	// StrictRequestValidation enables vLLM-compatible validation for OpenAI completion requests.
 	StrictRequestValidation bool `yaml:"strict" json:"strict"`
 
+	// ReasoningPercentage reserves this share of chat completion tokens for reasoning output.
+	// A zero value preserves the ordinary content-only behavior. The
+	// X-Reasoning-Percentage request header overrides it for a single request,
+	// and POST /admin/config can change it at runtime.
+	ReasoningPercentage int `yaml:"reasoning-percentage" json:"reasoning-percentage" admin:"configurable"`
+	// EnableReasoningParser controls vLLM-style completion token details.
+	// ReasoningPercentage controls the emitted split independently.
+	EnableReasoningParser bool `yaml:"-" json:"enable-reasoning-parser"`
+
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
 	DefaultEmbeddingDimensions int `yaml:"default-embedding-dimensions" json:"default-embedding-dimensions"`
+
+	// MaxNSequences is the largest n (completions per request) a request may ask for. Default is 128.
+	MaxNSequences int `yaml:"max-n-sequences" json:"max-n-sequences" admin:"configurable"`
+	// MaxImagesPerRequest is the largest n a /v1/images/generations request may ask for. Default is 10.
+	MaxImagesPerRequest int `yaml:"max-images-per-request" json:"max-images-per-request" admin:"configurable"`
+	// MaxEmbeddingDimensions is the largest dimensions a /v1/embeddings request may ask for. Default is 65536.
+	MaxEmbeddingDimensions int `yaml:"max-embedding-dimensions" json:"max-embedding-dimensions" admin:"configurable"`
 
 	// MMEncoderOnly defines whether to skip the language component of the model.
 	// Engine-owned (yaml:"-"), like EnableSleepMode: the setting changes the
@@ -355,6 +373,19 @@ type KVCacheConfig struct {
 	// UseVllmMapEventFormat encodes KV cache events as msgpack maps with named fields (vLLM PR #42892 format)
 	// instead of the legacy positional array format. Default is false (legacy array format).
 	UseVllmMapEventFormat bool `json:"use-vllm-map-event-format"`
+
+	// KVEventFlushInterval is the maximum time to buffer KV-cache events before
+	// flushing a partial batch. 0 flushes immediately per event. Defaults to 1s.
+	KVEventFlushInterval time.Duration `json:"kv-event-flush-interval"`
+
+	// KVEventDelay adds a fixed delay before publishing each KV-cache event batch
+	// over ZMQ. Defaults to 0s.
+	KVEventDelay time.Duration `json:"kv-event-delay"`
+
+	// KVEventDropRate is the probability [0, 1] of skipping a live ZMQ PUB send
+	// for an event batch while still advancing its sequence number (seeded by --seed).
+	// Defaults to 0.
+	KVEventDropRate float64 `json:"kv-event-drop-rate"`
 }
 
 // ToolCallConfig groups the tool-call generation parameters.
@@ -419,16 +450,17 @@ type DatasetConfig struct {
 	//   - If set but the file does not exist the `dataset-url` will be used to download the database to the path specified by `dataset-path`.
 	//   - If the file exists but is currently occupied by another process, responses will be randomly generated from preset text (the same behavior as if the path were not set).
 	//   - Responses are retrieved from the dataset by the hash of the conversation history, with a fallback to a random dataset response, constrained by the maximum output tokens and EoS token handling, if no matching history is found.
-	//   - Refer to [llm-d converted ShareGPT](https://huggingface.co/datasets/hf07397/inference-sim-datasets/blob/0b7ac1a4daf0aace1556326964bd75633372299e/README.md) for detailed information on the expected format of the SQLite database file.
+	//   - The SQLite database file must have the format that the dataset tool creates (docs/dataset_tool.md).
 	DatasetPath string `yaml:"dataset-path" json:"dataset-path"`
 	// DatasetURL Optional URL for downloading the SQLite database file used for response generation.
 	//   - This parameter is only used if the `dataset-path` is also set and the file does not exist at that path.
 	//   - If the file needs to be downloaded, it will be saved to the location specified by `dataset-path`.
 	//   - If the file already exists at the `dataset-path`, it will not be downloaded again
-	//   - Example URL `https://huggingface.co/datasets/hf07397/inference-sim-datasets/resolve/91ffa7aafdfd6b3b1af228a517edc1e8f22cd274/huggingface/ShareGPT_Vicuna_unfiltered/conversations.sqlite3`
 	DatasetURL string `yaml:"dataset-url" json:"dataset-url"`
 	// DatasetInMemory defines whether to load the entire dataset into memory for faster access.
 	DatasetInMemory bool `yaml:"dataset-in-memory" json:"dataset-in-memory"`
+	// DatasetValidateContent defines whether to parse the gen_tokens of every record at startup.
+	DatasetValidateContent bool `yaml:"dataset-validate-content" json:"dataset-validate-content"`
 	// DatasetTableName defines custom SQLite dataset table name
 	DatasetTableName string `yaml:"dataset-table-name" json:"dataset-table-name"`
 }
@@ -497,6 +529,7 @@ func NewConfig() *Configuration {
 		IP:                    os.Getenv(podIPEnv),
 		Port:                  DefaultPort,
 		MaxNumSeqs:            5,
+		StreamInterval:        1,
 		MaxWaitingQueueLength: 1000,
 		MaxModelLen:           1024,
 		Mode:                  ModeRandom,
@@ -515,6 +548,9 @@ func NewConfig() *Configuration {
 		Rank:                       -1,
 		Dataset:                    DatasetConfig{DatasetTableName: DefaultDSTableName},
 		DefaultEmbeddingDimensions: 384,
+		MaxNSequences:              128,
+		MaxImagesPerRequest:        10,
+		MaxEmbeddingDimensions:     65536,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
 		RenderURL:                  "",
@@ -694,6 +730,9 @@ func (c *Configuration) validate() error {
 	if c.Mode != ModeEcho && c.Mode != ModeRandom {
 		return fmt.Errorf("invalid mode '%s', valid values are 'random' and 'echo'", c.Mode)
 	}
+	if c.ReasoningPercentage < 0 || c.ReasoningPercentage > 100 {
+		return fmt.Errorf("reasoning-percentage must be between 0 and 100, got %d", c.ReasoningPercentage)
+	}
 	if c.Port <= 0 || c.Port > 65535 {
 		return fmt.Errorf("invalid port '%d'", c.Port)
 	}
@@ -772,6 +811,10 @@ func (c *Configuration) validate() error {
 
 	if c.MaxNumSeqs < 1 {
 		return errors.New("max num seqs cannot be less than 1")
+	}
+
+	if c.StreamInterval < 1 {
+		return errors.New("stream interval cannot be less than 1")
 	}
 
 	if c.MaxWaitingQueueLength < 0 {
@@ -863,6 +906,18 @@ func (c *Configuration) validate() error {
 
 	if c.DefaultEmbeddingDimensions < 1 {
 		return errors.New("default embedding dimensions must be at least 1")
+	}
+
+	if c.MaxNSequences < 1 {
+		return errors.New("max n sequences must be at least 1")
+	}
+
+	if c.MaxImagesPerRequest < 1 {
+		return errors.New("max images per request must be at least 1")
+	}
+
+	if c.MaxEmbeddingDimensions < c.DefaultEmbeddingDimensions {
+		return errors.New("max embedding dimensions must be at least the default embedding dimensions")
 	}
 
 	if c.MaxRequestBodySizeMB < 1 || c.MaxRequestBodySizeMB > 512 {
@@ -1145,11 +1200,46 @@ func (c *Configuration) Update(body []byte) (*Configuration, *Configuration, boo
 	if err := json.Unmarshal(body, next); err != nil {
 		return nil, nil, false, fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
+	if bodyHasFakeMetrics {
+		if next.FakeMetrics, err = replaceFakeMetricsFields(c.FakeMetrics, raw["fake-metrics"]); err != nil {
+			return nil, nil, false, err
+		}
+	}
 
 	if err := next.validate(); err != nil {
 		return nil, nil, false, err
 	}
 	return next, update, latencyChanged, nil
+}
+
+// replaceFakeMetricsFields returns a copy of current with each field partial
+// names replaced as a whole, so a labeled metric keeps only the label values
+// partial gives it. A field partial sets to null keeps its current value.
+func replaceFakeMetricsFields(current FakeMetrics, partial json.RawMessage) (FakeMetrics, error) {
+	data, err := json.Marshal(current)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal fake metrics: %w", err)
+	}
+	var fields, partialFields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics: %w", err)
+	}
+	if err := json.Unmarshal(partial, &partialFields); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics payload: %w", err)
+	}
+	for name, value := range partialFields {
+		if strings.TrimSpace(string(value)) != "null" {
+			fields[name] = value
+		}
+	}
+	if data, err = json.Marshal(fields); err != nil {
+		return nil, fmt.Errorf("failed to marshal fake metrics: %w", err)
+	}
+	replaced := current.New()
+	if err := json.Unmarshal(data, replaced); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal fake metrics: %w", err)
+	}
+	return replaced, nil
 }
 
 // BodyRequestsFakeMetrics reports whether body is a JSON object that includes

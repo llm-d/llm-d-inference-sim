@@ -18,6 +18,7 @@ package communication
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -52,6 +53,10 @@ func (stubEngine) NewKVEventEncoder(_ common.Configuration) (kvcache.EventEncode
 }
 
 func (stubEngine) NewFakeMetrics() common.FakeMetrics { return nil }
+
+func (stubEngine) EmbeddingInputLimit(_ *api.EmbeddingRequest, _ int) (func(int, bool) (int, *api.Error), *api.Error) {
+	return func(tokenCount int, _ bool) (int, *api.Error) { return tokenCount, nil }, nil
+}
 
 // newRunningSim builds and starts a real Simulator (echo mode), so
 // HandleRequest produces genuine ResponseInfo entries -- including real,
@@ -375,6 +380,258 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 			`{"model":%q,"messages":[{"role":"user","content":"hello there my friend"}],"stream":true%s}`,
 			func() endpoint.Request { return &endpoint.ChatCompletionsRequest{} },
 			&chatComplHTTPRespBuilder{transport: fakeTransport{}}),
+	)
+
+	It("ends a tool-call choice with tool_calls when a text choice streams first", func() {
+		ctx := context.Background()
+		sim := newRunningSim(ctx)
+
+		// Choice 0 answers in text and streams first, choice 1 calls a tool.
+		tools := `[{"type":"function","function":{"name":"get_weather","parameters":` +
+			`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]`
+		merged := common.Channel[*endpoint.ResponseInfo]{
+			Channel: make(chan *endpoint.ResponseInfo, 100),
+			Name:    "merged",
+		}
+		for choiceIdx, toolChoice := range []string{"none", "required"} {
+			req := &endpoint.ChatCompletionsRequest{}
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello there my friend"}],`+
+				`"stream":true,"tools":%s,"tool_choice":%q}`, common.TestModelName, tools, toolChoice)
+			Expect(req.Unmarshal([]byte(body))).To(Succeed())
+			req.SetRequestID(fmt.Sprintf("tools-%d", choiceIdx))
+			_, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+			Expect(topErr).To(BeNil())
+			for response := range respChan.Channel {
+				response.ChoiceIdx = choiceIdx
+				merged.Channel <- response
+			}
+		}
+		close(merged.Channel)
+		first := <-merged.Channel
+
+		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+		httpCtx := &fasthttp.RequestCtx{}
+		c.sendStream(httpCtx, merged, &chatComplHTTPRespBuilder{transport: fakeTransport{}}, 2, first, func() {})
+
+		out, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(out)).To(ContainSubstring(`"index":0,"finish_reason":"stop"`))
+		Expect(string(out)).To(ContainSubstring(`"tool_calls":[`))
+		Expect(string(out)).To(ContainSubstring(`"finish_reason":"tool_calls"`))
+		Expect(string(out)).To(ContainSubstring("[DONE]"))
+	})
+
+	DescribeTable("takes a tool-call choice's finish reason from the engine",
+		func(stream bool, toolChoice string, expected string) {
+			ctx := context.Background()
+			sim := newRunningSim(ctx)
+
+			tools := `[{"type":"function","function":{"name":"get_weather","parameters":` +
+				`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]`
+			req := &endpoint.ChatCompletionsRequest{}
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello there my friend"}],`+
+				`"stream":%t,"tools":%s,"tool_choice":%s}`, common.TestModelName, stream, tools, toolChoice)
+			Expect(req.Unmarshal([]byte(body))).To(Succeed())
+			req.SetRequestID("named-tool")
+			numChoices, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+			Expect(topErr).To(BeNil())
+
+			transport := namedToolStopTransport{}
+			c := &Communication{logger: klog.Background(), transport: transport}
+			builder := &chatComplHTTPRespBuilder{transport: transport}
+			httpCtx := &fasthttp.RequestCtx{}
+			var out []byte
+			if stream {
+				first := <-respChan.Channel
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				var err error
+				out, err = io.ReadAll(httpCtx.Response.BodyStream())
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				c.sendNonStream(httpCtx, *respChan, builder, numChoices)
+				out = httpCtx.Response.Body()
+			}
+			Expect(string(out)).To(ContainSubstring(`"tool_calls":[`))
+			Expect(strings.Count(string(out), `"finish_reason":"`)).To(Equal(1), string(out))
+			Expect(string(out)).To(ContainSubstring(`"finish_reason":"`+expected+`"`), string(out))
+		},
+		Entry("named tool", false, `{"type":"function","function":{"name":"get_weather"}}`, common.StopFinishReason),
+		Entry("named tool, streaming", true, `{"type":"function","function":{"name":"get_weather"}}`,
+			common.StopFinishReason),
+		Entry("required", false, `"required"`, common.ToolsFinishReason),
+		Entry("required, streaming", true, `"required"`, common.ToolsFinishReason),
+	)
+})
+
+// namedToolStopTransport ends a call to a tool named in tool_choice with stop.
+type namedToolStopTransport struct {
+	fakeTransport
+}
+
+func (namedToolStopTransport) ChatToolCallsFinishReason(named bool) string {
+	if named {
+		return common.StopFinishReason
+	}
+	return common.ToolsFinishReason
+}
+
+var _ = Describe("sendStream responses events", func() {
+	It("numbers every event and carries output_index and content_index 0", func() {
+		ctx := context.Background()
+		sim := newRunningSim(ctx)
+
+		req := &endpoint.ResponsesRequest{}
+		Expect(req.Unmarshal([]byte(fmt.Sprintf(
+			`{"model":%q,"input":"hello there my friend","stream":true}`, common.TestModelName)))).To(Succeed())
+		req.SetRequestID("seq")
+		_, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+		Expect(topErr).To(BeNil())
+		first := <-respChan.Channel
+
+		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+		httpCtx := &fasthttp.RequestCtx{}
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+
+		out, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+
+		withContentIndex := map[string]bool{
+			api.ResponsesEventContentPartAdded: true,
+			api.ResponsesEventTextDelta:        true,
+			api.ResponsesEventTextDone:         true,
+			api.ResponsesEventContentPartDone:  true,
+		}
+		responseEvents := map[string]bool{
+			api.ResponsesEventCreated:    true,
+			api.ResponsesEventInProgress: true,
+			api.ResponsesEventCompleted:  true,
+		}
+		var types []string
+		for _, line := range strings.Split(string(out), "\n") {
+			data, ok := strings.CutPrefix(line, api.SSEDataPrefix)
+			if !ok {
+				continue
+			}
+			var event map[string]any
+			Expect(json.Unmarshal([]byte(data), &event)).To(Succeed())
+			eventType, _ := event["type"].(string)
+			Expect(event).To(HaveKeyWithValue("sequence_number", BeNumerically("==", len(types))), eventType)
+			if responseEvents[eventType] {
+				Expect(event).NotTo(HaveKey("output_index"), eventType)
+			} else {
+				Expect(event).To(HaveKeyWithValue("output_index", BeNumerically("==", 0)), eventType)
+			}
+			if withContentIndex[eventType] {
+				Expect(event).To(HaveKeyWithValue("content_index", BeNumerically("==", 0)), eventType)
+			} else {
+				Expect(event).NotTo(HaveKey("content_index"), eventType)
+			}
+			if part, ok := event["part"].(map[string]any); ok {
+				Expect(part).To(HaveKeyWithValue("text", BeAssignableToTypeOf("")), eventType)
+				Expect(part).To(HaveKeyWithValue("annotations", Equal([]any{})), eventType)
+			}
+			if eventType == api.ResponsesEventContentPartAdded {
+				Expect(event).To(HaveKeyWithValue("part", HaveKeyWithValue("text", "")))
+			}
+			types = append(types, eventType)
+		}
+		Expect(types).To(ContainElements(api.ResponsesEventCreated, api.ResponsesEventOutputItemAdded,
+			api.ResponsesEventContentPartAdded, api.ResponsesEventTextDelta, api.ResponsesEventTextDone,
+			api.ResponsesEventContentPartDone, api.ResponsesEventOutputItemDone, api.ResponsesEventCompleted))
+	})
+})
+
+var _ = DescribeTable("Responses usage on the wire", func(usage api.Usage, cached int) {
+	ctx := &cachedPromptRespCtx{usage: usage}
+	contexts := []endpoint.ResponseContext{ctx}
+	builder := &responsesHTTPRespBuilder{}
+	full := builder.createResponse(contexts, []api.Tokenized{{}}).(*api.ResponsesResponse)
+	chunk := builder.createUsageChunk(contexts).(*namedEventChunk)
+	terminal := chunk.data[0].(*api.ResponsesResponseEvent)
+	Expect(terminal.Type).To(Equal(api.ResponsesEventCompleted))
+
+	expected := fmt.Sprintf(`{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d,
+		"input_tokens_details":{"cached_tokens":%d,"cache_write_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}`,
+		usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, cached)
+	for _, response := range []*api.ResponsesResponse{full, terminal.Response} {
+		Expect(json.Marshal(response.Usage)).To(MatchJSON(expected))
+	}
+},
+	Entry("reports cached prompt tokens", api.Usage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15,
+		PromptTokensDetails: &api.PromptTokensDetails{CachedTokens: 8}}, 8),
+	Entry("includes zero counts when token details are absent", api.Usage{}, 0),
+)
+
+var _ = Describe("responses status at the token limit", func() {
+	// send returns the last streamed event's type and response, or an empty
+	// type and the response body when not streaming.
+	send := func(maxOutputTokens string, stream bool) (string, map[string]any) {
+		ctx := context.Background()
+		sim := newRunningSim(ctx)
+
+		req := &endpoint.ResponsesRequest{}
+		Expect(req.Unmarshal([]byte(fmt.Sprintf(`{"model":%q,"input":"hello there my friend","stream":%t%s}`,
+			common.TestModelName, stream, maxOutputTokens)))).To(Succeed())
+		req.SetRequestID("status")
+		_, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+		Expect(topErr).To(BeNil())
+
+		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+		httpCtx := &fasthttp.RequestCtx{}
+		if !stream {
+			c.sendNonStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1)
+			var resp map[string]any
+			Expect(json.Unmarshal(httpCtx.Response.Body(), &resp)).To(Succeed())
+			return "", resp
+		}
+
+		first := <-respChan.Channel
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+		out, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+		var lastType string
+		var lastResp map[string]any
+		for _, line := range strings.Split(string(out), "\n") {
+			data, ok := strings.CutPrefix(line, api.SSEDataPrefix)
+			if !ok {
+				continue
+			}
+			var event map[string]any
+			Expect(json.Unmarshal([]byte(data), &event)).To(Succeed())
+			lastType, _ = event["type"].(string)
+			lastResp, _ = event["response"].(map[string]any)
+		}
+		return lastType, lastResp
+	}
+
+	DescribeTable("is incomplete when max_output_tokens cuts the answer",
+		func(stream bool, wantEvent string) {
+			eventType, resp := send(`,"max_output_tokens":1`, stream)
+			Expect(eventType).To(Equal(wantEvent))
+			Expect(resp).To(HaveKeyWithValue("status", api.ResponsesStatusIncomplete))
+			Expect(resp).To(HaveKeyWithValue("usage", And(
+				HaveKeyWithValue("input_tokens_details", And(
+					HaveKeyWithValue("cached_tokens", float64(0)),
+					HaveKeyWithValue("cache_write_tokens", float64(0)),
+				)),
+				HaveKeyWithValue("output_tokens_details", HaveKeyWithValue("reasoning_tokens", float64(0))),
+			)))
+			Expect(resp).To(HaveKeyWithValue("incomplete_details",
+				HaveKeyWithValue("reason", api.ResponsesIncompleteMaxTokens)))
+		},
+		Entry("non-streamed", false, ""),
+		Entry("streamed", true, api.ResponsesEventIncomplete),
+	)
+
+	DescribeTable("stays completed when the answer ends before the limit",
+		func(stream bool, wantEvent string) {
+			eventType, resp := send("", stream)
+			Expect(eventType).To(Equal(wantEvent))
+			Expect(resp).To(HaveKeyWithValue("status", api.ResponsesStatusCompleted))
+			Expect(resp).NotTo(HaveKey("incomplete_details"))
+		},
+		Entry("non-streamed", false, ""),
+		Entry("streamed", true, api.ResponsesEventCompleted),
 	)
 })
 

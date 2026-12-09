@@ -18,6 +18,7 @@ package kvcache
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"sync"
 	"testing"
@@ -715,7 +716,7 @@ var _ = Describe("KV cache", Ordered, func() {
 
 	})
 
-	Context("model-aware eviction", func() {
+	Context("LRU eviction", func() {
 		const lora1 = "lora1"
 		const lora2 = "lora2"
 
@@ -741,15 +742,6 @@ var _ = Describe("KV cache", Ordered, func() {
 			_, err = blockCache.startRequest(&seed, seed.blockHashes, seed.tokens)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(blockCache.finishRequest(seed.id)).To(Succeed())
-
-			order := func(hash uint64) uint64 {
-				o, exists := blockCache.unused.orderOf(blockKey{hash: hash, modelName: common.TestModelName})
-				Expect(exists).To(BeTrue())
-				return o
-			}
-			block1Order, block2Order, block3Order := order(1), order(2), order(3)
-			Expect(block1Order).To(BeNumerically(">", block2Order))
-			Expect(block2Order).To(BeNumerically(">", block3Order))
 
 			replacement := testRequest{
 				id:          "replacement",
@@ -881,7 +873,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			Expect(exists).To(BeTrue(), "the most recently used block should remain cached")
 		})
 
-		It("should evict unloaded lora blocks before loaded lora blocks", func() {
+		It("evicts older base-model blocks before newer LoRA blocks", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -895,10 +887,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			bCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// lora1 is loaded, lora2 is not
-			bCache.setModelLoaded(lora1)
-
-			reqL1 := testRequest{id: "reqL1", model: lora1, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
+			reqL1 := testRequest{id: "reqL1", model: common.TestModelName, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
 			reqL2 := testRequest{id: "reqL2", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
 
 			_, err = bCache.startRequest(&reqL1, reqL1.blockHashes, reqL1.tokens)
@@ -912,19 +901,19 @@ var _ = Describe("KV cache", Ordered, func() {
 			err = bCache.finishRequest(reqL2.id)
 			Expect(err).NotTo(HaveOccurred())
 
-			// add a new block - should evict from lora2 (unloaded) first
+			// The older base-model chain is evicted first, irrespective of model.
 			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{50}, tokens: [][]uint32{{50}}}
 			_, err = bCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
 			Expect(err).NotTo(HaveOccurred())
 
-			// lora2 block 30 or 40 should be evicted
-			verifySingleBlockEviction(bCache, lora2, reqL2.blockHashes)
-
-			// lora1 blocks should still exist
-			verifyAllBlocksRetained(bCache, lora1, reqL1.blockHashes)
+			// The deepest block of the older chain is the exact victim.
+			verifySingleBlockEviction(bCache, common.TestModelName, reqL1.blockHashes)
+			_, exists := bCache.getBlockInfo(blockKey{hash: 20, modelName: common.TestModelName})
+			Expect(exists).To(BeFalse())
+			verifyAllBlocksRetained(bCache, lora2, reqL2.blockHashes)
 		})
 
-		It("should fall back to oldest loaded-model block when no unloaded blocks exist", func() {
+		It("evicts the deepest block when all cached blocks belong to one LoRA", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -938,16 +927,14 @@ var _ = Describe("KV cache", Ordered, func() {
 			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			blockCache.setModelLoaded(lora1)
-
-			// fill cache with lora1 blocks only (all loaded)
+			// Fill the cache with one LoRA chain.
 			req1 := testRequest{id: "req1", model: lora1, blockHashes: []uint64{1, 2, 3}, tokens: [][]uint32{{1}, {2}, {3}}}
 			_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
 			Expect(err).NotTo(HaveOccurred())
 			err = blockCache.finishRequest(req1.id)
 			Expect(err).NotTo(HaveOccurred())
 
-			// add a new block - must evict from loaded model (only option)
+			// A new block evicts the deepest block in the completed chain.
 			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{99}, tokens: [][]uint32{{99}}}
 			_, err = blockCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
 			Expect(err).NotTo(HaveOccurred())
@@ -961,9 +948,11 @@ var _ = Describe("KV cache", Ordered, func() {
 				}
 			}
 			Expect(surviving).To(Equal(2), "expected exactly 1 eviction out of 3 blocks")
+			_, exists := blockCache.getBlockInfo(blockKey{hash: 3, modelName: lora1})
+			Expect(exists).To(BeFalse())
 		})
 
-		It("should prefer newly unloaded model blocks after setModelUnloaded", func() {
+		It("preserves active shared blocks and emits removal events in cross-model LRU order", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -973,40 +962,53 @@ var _ = Describe("KV cache", Ordered, func() {
 				Model:   common.TestModelName,
 				KVCache: common.KVCacheConfig{KVCacheSize: 4},
 			}
-
-			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+			bc, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// both loras loaded
-			blockCache.setModelLoaded(lora1)
-			blockCache.setModelLoaded(lora2)
+			older := testRequest{id: "older", blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
+			shared := testRequest{id: "shared", blockHashes: []uint64{10}, tokens: [][]uint32{{10}}}
+			newer := testRequest{id: "newer", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
+			for _, req := range []testRequest{older, shared, newer} {
+				_, err = bc.startRequest(&req, req.blockHashes, req.tokens)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(bc.finishRequest(older.id)).To(Succeed())
+			Expect(bc.finishRequest(newer.id)).To(Succeed())
 
-			reqL1 := testRequest{id: "reqL1", model: lora1, blockHashes: []uint64{10, 20}, tokens: [][]uint32{{10}, {20}}}
-			reqL2 := testRequest{id: "reqL2", model: lora2, blockHashes: []uint64{30, 40}, tokens: [][]uint32{{30}, {40}}}
+			// The event sender is not running in this test. Drain the two initial stores.
+			for i := 0; i < 2; i++ {
+				var event Event
+				Expect(bc.eventChan.Channel).To(Receive(&event))
+				Expect(event.Action).To(Equal(ActionStore))
+			}
+			Expect(bc.eventChan.Channel).NotTo(Receive())
 
-			_, err = blockCache.startRequest(&reqL1, reqL1.blockHashes, reqL1.tokens)
-			Expect(err).NotTo(HaveOccurred())
-			_, err = blockCache.startRequest(&reqL2, reqL2.blockHashes, reqL2.tokens)
-			Expect(err).NotTo(HaveOccurred())
-
-			err = blockCache.finishRequest(reqL1.id)
-			Expect(err).NotTo(HaveOccurred())
-			err = blockCache.finishRequest(reqL2.id)
-			Expect(err).NotTo(HaveOccurred())
-
-			// unload lora2 - its blocks become low-priority eviction candidates
-			blockCache.setModelUnloaded(lora2)
-
-			// force eviction
-			reqNew := testRequest{id: "reqNew", model: lora1, blockHashes: []uint64{50}, tokens: [][]uint32{{50}}}
-			_, err = blockCache.startRequest(&reqNew, reqNew.blockHashes, reqNew.tokens)
+			replacement := testRequest{id: "replacement", model: lora1, blockHashes: []uint64{50, 60}, tokens: [][]uint32{{50}, {60}}}
+			_, err = bc.startRequest(&replacement, replacement.blockHashes, replacement.tokens)
 			Expect(err).NotTo(HaveOccurred())
 
-			// one of lora2 blocks (unloaded) should be evicted first
-			verifySingleBlockEviction(blockCache, lora2, reqL2.blockHashes)
+			for _, hash := range []uint64{20, 40} {
+				var event Event
+				Expect(bc.eventChan.Channel).To(Receive(&event))
+				Expect(event.Action).To(Equal(ActionRemove))
+				Expect(event.Hashes).To(Equal([]uint64{hash}))
+				Expect(event.Tokens).To(Equal([]uint32{uint32(hash)}))
+			}
+			var event Event
+			Expect(bc.eventChan.Channel).To(Receive(&event))
+			Expect(event.Action).To(Equal(ActionStore))
+			Expect(event.Hashes).To(Equal([]uint64{50, 60}))
+			Expect(bc.eventChan.Channel).NotTo(Receive())
 
-			// lora1 blocks should remain
-			verifyAllBlocksRetained(blockCache, lora1, reqL1.blockHashes)
+			refCount, exists := bc.getBlockInfo(blockKey{hash: 10, modelName: common.TestModelName})
+			Expect(exists).To(BeTrue())
+			Expect(refCount).To(Equal(1))
+			_, exists = bc.getBlockInfo(blockKey{hash: 30, modelName: lora2})
+			Expect(exists).To(BeTrue())
+			_, exists = bc.getBlockInfo(blockKey{hash: 20, modelName: common.TestModelName})
+			Expect(exists).To(BeFalse())
+			_, exists = bc.getBlockInfo(blockKey{hash: 40, modelName: lora2})
+			Expect(exists).To(BeFalse())
 		})
 	})
 
@@ -1261,6 +1263,260 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].Hashes).To(Equal([]uint64{3}))
 		Expect(storedEvents[1].ParentHash).To(HaveValue(Equal(uint64(2))))
 		Expect(storedEvents[1].CacheSalt).To(BeNil())
+	})
+
+	It("events / flushes immediately per event when kv-event-flush-interval is 0", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: 0,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically("<", 500*time.Millisecond))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / flushes partial batch after custom kv-event-flush-interval", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		flushInterval := 80 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: flushInterval,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		// Must flush much faster than the default 1s interval.
+		Expect(time.Since(start)).To(BeNumerically("<", 500*time.Millisecond))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / delays publishing by kv-event-delay", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		publishDelay := 150 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       1,
+				KVEventFlushInterval: 0,
+				KVEventDelay:         publishDelay,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		req1 := testRequest{id: "req1", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = blockCache.startRequest(&req1, req1.blockHashes, req1.tokens)
+		Expect(err).NotTo(HaveOccurred())
+
+		msg, err := sub.Recv()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically(">=", publishDelay))
+		stored := decodeStubStoredEvents(msg.Frames, topic, 0)
+		Expect(stored).To(HaveLen(1))
+		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
+	})
+
+	It("events / drops live frames deterministically by seed while advancing sequence numbers and populating replay", func() {
+		collectSeqs := func(seed int64, dropRate float64, totalEvents int) ([]uint64, int) {
+			ctx, cancel := context.WithCancel(context.Background())
+
+			config := &common.Configuration{
+				IP:    localhost,
+				Port:  1234,
+				Model: "model",
+				Seed:  seed,
+				KVCache: common.KVCacheConfig{
+					KVCacheSize:             64,
+					EventBatchSize:          1,
+					KVEventFlushInterval:    0,
+					KVEventDropRate:         dropRate,
+					KVEventsReplayEndpoint:  "tcp://127.0.0.1:0",
+					KVEventsReplayQueueSize: 64,
+				},
+			}
+
+			topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+			sub, endpoint := common.CreateSub(ctx, topic)
+			config.KVCache.ZMQEndpoint = endpoint
+			//nolint
+			defer sub.Close()
+
+			blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+			Expect(err).NotTo(HaveOccurred())
+
+			wg := sync.WaitGroup{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				blockCache.start(ctx)
+			}()
+			defer func() {
+				cancel()
+				wg.Wait()
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+
+			for i := range totalEvents {
+				req := testRequest{
+					id:          fmt.Sprintf("req-%d", i),
+					blockHashes: []uint64{uint64(i + 1)},
+					tokens:      [][]uint32{{uint32(i + 1)}},
+				}
+				_, err := blockCache.startRequest(&req, req.blockHashes, req.tokens)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			// Wait until all events have been processed by the sender into the replay queue.
+			Eventually(func() int {
+				return blockCache.eventSender.replayer.queue.len()
+			}, 2*time.Second, 10*time.Millisecond).Should(Equal(totalEvents))
+
+			// Drain any live PUB frames received within a short window.
+			received := make([]uint64, 0)
+			recvDone := make(chan struct{})
+			go func() {
+				defer close(recvDone)
+				for {
+					msg, err := sub.Recv()
+					if err != nil {
+						return
+					}
+					Expect(msg.Frames).To(HaveLen(3))
+					received = append(received, binary.BigEndian.Uint64(msg.Frames[1]))
+				}
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+			_ = sub.Close()
+			<-recvDone
+
+			return received, blockCache.eventSender.replayer.queue.len()
+		}
+
+		// dropRate = 1.0 drops all live PUB frames while storing every batch in replay.
+		seqsAllDropped, replayCount := collectSeqs(42, 1.0, 5)
+		Expect(seqsAllDropped).To(BeEmpty())
+		Expect(replayCount).To(Equal(5))
+
+		// dropRate = 0.5 with a fixed seed produces identical non-contiguous sequence numbers.
+		seqsRun1, replayCount1 := collectSeqs(42, 0.5, 20)
+		seqsRun2, replayCount2 := collectSeqs(42, 0.5, 20)
+		Expect(replayCount1).To(Equal(20))
+		Expect(replayCount2).To(Equal(20))
+		Expect(seqsRun1).To(Equal(seqsRun2))
+		Expect(seqsRun1).ToNot(BeEmpty())
+		Expect(len(seqsRun1)).To(BeNumerically("<", 20))
+
+		// Verify at least one sequence gap (seq > prev + 1 or seq[0] > 0).
+		hasGap := seqsRun1[0] > 0
+		for i := 1; i < len(seqsRun1); i++ {
+			Expect(seqsRun1[i]).To(BeNumerically(">", seqsRun1[i-1]))
+			if seqsRun1[i] > seqsRun1[i-1]+1 {
+				hasGap = true
+			}
+		}
+		Expect(hasGap).To(BeTrue())
 	})
 })
 
