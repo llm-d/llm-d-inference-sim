@@ -45,7 +45,7 @@ The simulator exposes `GET` and `POST` on `/admin/config` for runtime configurat
 - **`POST /admin/config`** applies a partial JSON update and returns the new configuration. The request body must be a JSON object whose keys are a subset of the admin-configurable fields:
   - `failure-injection-rate` — integer in `[0, 100]`
   - `failure-types` — array of strings from `rate_limit`, `invalid_api_key`, `context_length`, `server_error`, `invalid_request`, `model_not_found`
-  - `max-n-sequences`, `max-images-per-request` — integers, at least 1; see [request limits](configuration.md#request-limits)
+  - `max-n-sequences`, `max-images-per-request`, `max-completion-prompts` — integers, at least 1; see [request limits](configuration.md#request-limits)
   - `max-embedding-dimensions` — integer, at least `default-embedding-dimensions`
   - `max-logprobs` — integer, at least 0
   - `image-emission-rate` — integer in `[0, 100]`; probability that each `/v1/chat/completions` request emits a synthetic image chunk when the simulator is running with `--omni`. 0 disables the rate mechanism (the `X-Send-Image` header still works); 100 means every request gets an image.

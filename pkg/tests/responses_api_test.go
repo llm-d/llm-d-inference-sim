@@ -318,10 +318,9 @@ var _ = Describe("Simulator", forEachEngine(func() {
 					case api.ResponsesEventTextDelta:
 						delta := event.AsResponseOutputTextDelta()
 						Expect(delta.Delta).NotTo(BeEmpty())
+						Expect(delta.JSON.Logprobs.Valid()).To(BeTrue())
 						deltaCount++
 						if includeLogprobs {
-							Expect(delta.JSON.Logprobs.Valid()).To(BeTrue(),
-								"delta event should have logprobs field present")
 							Expect(delta.Logprobs).NotTo(BeEmpty(),
 								"delta event should have non-empty logprobs when requested")
 							for _, lp := range delta.Logprobs {
@@ -339,15 +338,8 @@ var _ = Describe("Simulator", forEachEngine(func() {
 					case api.ResponsesEventTextDone:
 						done := event.AsResponseOutputTextDone()
 						Expect(done.Text).NotTo(BeEmpty())
-						if includeLogprobs {
-							Expect(done.JSON.Logprobs.Valid()).To(BeTrue(),
-								"done event should have logprobs field present (as [])")
-							Expect(done.Logprobs).To(BeEmpty(),
-								"done event logprobs should be empty array, not populated")
-						} else {
-							Expect(done.JSON.Logprobs.Valid()).To(BeFalse(),
-								"done event should not have logprobs field when not requested")
-						}
+						Expect(done.JSON.Logprobs.Valid()).To(BeTrue())
+						Expect(done.Logprobs).To(BeEmpty())
 					}
 				}
 				Expect(stream.Err()).NotTo(HaveOccurred())
@@ -436,7 +428,7 @@ var _ = Describe("Simulator", forEachEngine(func() {
 						checkLogprobEmpty(partObj, eventType, false)
 
 					case api.ResponsesEventTextDelta:
-						// logprobs: populated when requested, absent when not
+						// Text deltas carry an empty array unless logprobs are requested.
 						if includeLogprobs {
 							logprobsArr, _ := event["logprobs"].([]any)
 							Expect(logprobsArr).NotTo(BeEmpty(), "text.delta: logprobs must be non-empty")
@@ -450,11 +442,11 @@ var _ = Describe("Simulator", forEachEngine(func() {
 							}
 							deltaLogprobs = append(deltaLogprobs, logprobsArr...)
 						} else {
-							checkLogprobsMissing(event, eventType)
+							Expect(event).To(HaveKeyWithValue("logprobs", []any{}))
 						}
 
 					case api.ResponsesEventTextDone:
-						checkLogprobEmpty(event, eventType, false)
+						Expect(event).To(HaveKeyWithValue("logprobs", []any{}))
 
 					case api.ResponsesEventContentPartDone:
 						// part.logprobs: null when requested (signals per-token entries already streamed), absent when not
@@ -511,7 +503,7 @@ var _ = Describe("Simulator", forEachEngine(func() {
 			},
 			Entry(nil, true, 2),  // logprobs with 2 top alternatives
 			Entry(nil, true, 0),  // logprobs with no top alternatives
-			Entry(nil, false, 0), // no logprobs: logprobs fields must be absent in all chunks
+			Entry(nil, false, 0), // Empty arrays on text events.
 		)
 	})
 

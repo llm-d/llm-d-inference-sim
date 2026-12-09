@@ -33,31 +33,38 @@ var _ = Describe("Named tool_choice not in tools", func() {
 	const chatTools = `"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{}}}}]`
 	const messagesTools = `"tools":[{"name":"get_weather","input_schema":{"type":"object","properties":{}}}]`
 
-	DescribeTable("is rejected with 400",
-		func(path string, fields string) {
-			client, err := startServer(context.TODO(), common.ModeRandom)
-			Expect(err).NotTo(HaveOccurred())
+	expectRejected := func(path string, fields string) {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
 
-			reqBody := fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":%q}],%s}`,
-				common.TestModelName, testUserMessage, fields)
-			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
-			Expect(err).NotTo(HaveOccurred())
-			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
-			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+		reqBody := fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":%q}],%s}`,
+			common.TestModelName, testUserMessage, fields)
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 
-			body, err := io.ReadAll(resp.Body)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(string(body)).To(ContainSubstring(notInTools))
-		},
-		Entry("chat completions", "/v1/chat/completions",
-			chatTools+`,"tool_choice":{"type":"function","function":{"name":"get_time"}}`),
-		Entry("streaming chat completions", "/v1/chat/completions",
-			chatTools+`,"tool_choice":{"type":"function","function":{"name":"get_time"}},"stream":true`),
-		Entry("messages", "/v1/messages",
-			messagesTools+`,"tool_choice":{"type":"tool","name":"get_time"}`),
-		Entry("chat completions render", "/v1/chat/completions/render",
-			chatTools+`,"tool_choice":{"type":"function","function":{"name":"get_time"}}`),
-	)
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(body)).To(ContainSubstring(notInTools))
+	}
+
+	const chatChoice = chatTools + `,"tool_choice":{"type":"function","function":{"name":"get_time"}}`
+
+	Context("shared endpoints", forEachEngine(func() {
+		DescribeTable("is rejected with 400", expectRejected,
+			Entry("chat completions", "/v1/chat/completions", chatChoice),
+			Entry("streaming chat completions", "/v1/chat/completions", chatChoice+`,"stream":true`),
+			Entry("messages", "/v1/messages",
+				messagesTools+`,"tool_choice":{"type":"tool","name":"get_time"}`),
+		)
+	}))
+
+	Context("render endpoint", withEngine(vllmEngine, func() {
+		It("is rejected with 400", func() {
+			expectRejected("/v1/chat/completions/render", chatChoice)
+		})
+	}))
 })
 
 var _ = Describe("Chat completions tool_choice checks", func() {

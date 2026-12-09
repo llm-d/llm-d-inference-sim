@@ -39,6 +39,20 @@ func ValidateN(req api.Request, maxN int) *api.Error {
 	return nil
 }
 
+// ValidatePromptCount rejects a /v1/completions request carrying more than
+// maxPrompts prompts. Split creates n sub-requests per prompt, so an unbounded
+// prompt array allocates without limit, as an unbounded n does.
+func ValidatePromptCount(req api.Request, maxPrompts int) *api.Error {
+	t, ok := req.(*TextCompletionsParsedRequest)
+	if !ok || len(t.Prompt) <= maxPrompts {
+		return nil
+	}
+	param := "prompt"
+	err := api.NewError(fmt.Sprintf("prompt list length %d exceeds the maximum allowed count of %d.",
+		len(t.Prompt), maxPrompts), fasthttp.StatusBadRequest, &param)
+	return &err
+}
+
 // ValidateLogprobs rejects a requested number of logprobs above maxLogprobs.
 // The value sizes the per-token logprobs, so an unbounded value can crash the
 // process or keep a worker busy without limit.

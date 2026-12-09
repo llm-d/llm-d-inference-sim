@@ -547,6 +547,7 @@ var _ = Describe("admin struct tags", func() {
 			"image-emission-rate":               "",
 			"max-n-sequences":                   "",
 			"max-images-per-request":            "",
+			"max-completion-prompts":            "",
 			"max-embedding-dimensions":          "",
 			"max-logprobs":                      "",
 			"reasoning-percentage":              "",

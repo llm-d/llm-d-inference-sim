@@ -94,6 +94,8 @@ Structure of requests/responses
         - usage
           - prompt_tokens
           - completion_tokens
+          - completion_tokens_details (always present for SGLang; present for vLLM only with `--enable-reasoning-parser`)
+            - reasoning_tokens (sum of tokens emitted as reasoning across choices, zero when none)
           - total_tokens
           - prompt_tokens_details
             - cached_tokens
@@ -199,7 +201,8 @@ Structure of requests/responses
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
-        - input (string, array of strings, array of token ids, or array of arrays of token ids)
+        - input (string, array of strings, array of token ids, or array of arrays of token ids). Under the vLLM engine, a request with an empty token sequence, or with an input sequence longer than the [context window](configuration.md), is rejected with `400 Bad Request`
+        - truncate_prompt_tokens (vLLM only; each input sequence keeps at most this many of its leading tokens, or as many as the context window holds when `-1`, and `usage` and the vector come from the tokens kept. `truncation_side` is not supported. `0`, a value below `-1`, a value above the context window and a value that is not a JSON integer are rejected with `400 Bad Request`. The setting is not forwarded to the render service, so with `--render-url` a text longer than the render service's context window is still rejected)
         - dimensions
         - encoding_format (`float` (default) or `base64`)
         - user
@@ -361,8 +364,9 @@ Structure of requests/responses
             - an empty `input` (`[]` or `""`) is rejected with `400 Bad Request`
         - instructions
         - max_output_tokens
-        - tools (array of function tools; flat Responses shape: `type`, `name`, `description`, `parameters`)
+        - tools (function tools with `type`, `name`, and `parameters`, plus optional `description` and `strict`. `--skip-tool-validation` allows omitted `parameters`.)
         - tool_choice (`none`, `auto`, `required`, `{"type":"function","name":"..."}`, or wire shapes `allowed_tools` / `custom` — the latter two are accepted but not enforced)
+        - parallel_tool_calls (echoed as a boolean. Omitted or null uses `true`. Accepts booleans, numeric `0` or `1`, and the case-insensitive boolean strings accepted by vLLM and SGLang, such as `"false"` and `"on"`. Invalid values return `400 Bad Request`.)
         - text
           - format
             - type (`text`, `json_object`, `json_schema`)
@@ -383,7 +387,10 @@ Structure of requests/responses
         - created_at
         - status (`completed`, `in_progress`)
         - instructions
-        - output (array of output items)
+        - parallel_tool_calls
+        - tool_choice (both engine modes follow vLLM's response defaults of `none` with no tools and `auto` with tools. An explicit `allowed_tools` object is echoed in Responses format.)
+        - tools (function tools in Responses format, or `[]`)
+        - output (array of output items, `[]` in the initial streaming events)
             - type (`message` or `function_call`)
             - id
             - role (`assistant`) — for `message`
@@ -593,6 +600,8 @@ curl -N -X POST http://localhost:8000/v1/responses \
 ```
 
 The streaming response uses Server-Sent Events (SSE) and emits the following event types in order: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, one or more `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`.
+
+Text delta events carry token log probabilities when requested and an empty `logprobs` array by default. The text done event carries `logprobs: []`.
 
 When the turn is a tool call (`tools` present and `tool_choice` is not `none`, and `input` has no `function_call_output`), the stream instead emits: `response.created`, `response.in_progress`, `response.output_item.added` (item type `function_call`), one or more `response.function_call_arguments.delta`, `response.function_call_arguments.done`, `response.output_item.done`, `response.completed` (with a single `function_call` in `output`).
 

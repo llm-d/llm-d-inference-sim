@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -35,6 +34,8 @@ const (
 	topicNamePrefix    = "kv"
 	topicNameSeparator = "@"
 )
+
+var errCapacity = errors.New(capacityError)
 
 // Request defines the interface for requests that can be stored in the block cache
 // contains sub-set of openai server api request fields that are relevant for the block cache
@@ -58,7 +59,6 @@ type blockCache struct {
 	usedBlocks      map[blockKey]int      // block hash -> reference count
 	unused          *unusedBlocks         // blocks no running request uses, in eviction order
 	blockToTokens   map[blockKey][]uint32 // block hash -> block tokens
-	loadedModels    map[string]struct{}   // models currently loaded (base model + loaded loras)
 	maxBlocks       int                   // maximum number of blocks in the cache
 	eventSender     *KVEventSender        // emits kv events
 	eventChan       common.Channel[Event] // channel for asynchronous event processing
@@ -116,19 +116,11 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 		usedBlocks:      make(map[blockKey]int),
 		unused:          newUnusedBlocks(),
 		blockToTokens:   make(map[blockKey][]uint32),
-		loadedModels:    make(map[string]struct{}),
 		maxBlocks:       kvCfg.KVCacheSize,
 		eventChan:       eChan,
 		metrics:         metrics,
 		eventSender:     eventSender,
 		logger:          logger,
-	}
-
-	// mark the base model and all it aliases as always loaded,
-	// so its blocks will be evicted with lower priority than blocks of unloaded loras
-	bCache.setModelLoaded(config.Model)
-	for _, modelName := range config.ServedModelNames {
-		bCache.setModelLoaded(modelName)
 	}
 
 	return &bCache, nil
@@ -192,7 +184,6 @@ func (bc *blockCache) cachedBlocks(modelName string, blockHashes []uint64) int {
 
 // startRequest adds a request with its associated block hashes to the cache
 // and returns the number of blocks that were already in the cache
-// model name is the name of the model for the current request, used for eviction policy
 func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockTokens [][]uint32) (int, error) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
@@ -207,6 +198,75 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		return 0, fmt.Errorf("request already exists for id %s", req.GetRequestID())
 	}
 
+	numCached, err := bc.storeBlocks(req, nil, blockHashes, blockTokens)
+	if err != nil {
+		return 0, err
+	}
+
+	// store the request mapping
+	// store blockKeys and not only plain uint64
+	bc.requestToBlocks[req.GetRequestID()] = make([]blockKey, len(blockHashes))
+	for i, blockHash := range blockHashes {
+		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
+		bc.requestToBlocks[req.GetRequestID()][i] = bKey
+	}
+
+	return numCached, nil
+}
+
+// requestBlocks returns the number of blocks associated with a request and the
+// last block hash. If the request does not exist, returns false in the third
+// return value
+func (bc *blockCache) requestBlocks(requestID string) (count int, last uint64, exists bool) {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	blocks, requestExists := bc.requestToBlocks[requestID]
+	if requestExists && len(blocks) > 0 {
+		return len(blocks), blocks[len(blocks)-1].hash, true
+	}
+	return 0, 0, requestExists
+}
+
+// appendBlocks adds new blocks to the cache for a request, and updates the
+// request's block list.
+// numCached is the block count the caller read before computing the new
+// blocks; if the request's blocks changed since, nothing is stored.
+func (bc *blockCache) appendBlocks(req Request, parent *uint64, numCached int, blockHashes []uint64, blockTokens [][]uint32) error {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
+	if bc.disabled {
+		bc.logger.V(logging.TRACE).Info("KV cache is disabled, blocks are not added to the kv cache")
+		return nil
+	}
+
+	blocks, requestExists := bc.requestToBlocks[req.GetRequestID()]
+	if !requestExists || len(blocks) != numCached {
+		return nil
+	}
+
+	_, err := bc.storeBlocks(req, parent, blockHashes, blockTokens)
+	if err != nil {
+		if errors.Is(err, errCapacity) {
+			// the missing blocks are retried on the next token
+			bc.logger.V(logging.DEBUG).Info("KV cache full, generated blocks not stored", "request-id", req.GetRequestID())
+			return nil
+		}
+		return err
+	}
+
+	for _, blockHash := range blockHashes {
+		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
+		bc.requestToBlocks[req.GetRequestID()] = append(bc.requestToBlocks[req.GetRequestID()], bKey)
+	}
+
+	return nil
+}
+
+// storeBlocks adds the given blocks to the cache and returns how many were
+// already cached. parent is the hash of the block before them, or nil if they
+// start the chain. The caller must hold bc.mu.
+func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uint64, blockTokens [][]uint32) (numCached int, err error) {
 	if len(blockHashes) != len(blockTokens) {
 		return 0, fmt.Errorf("invalid input parameters, %d block hashes, %d block tokens", len(blockHashes), len(blockTokens))
 	}
@@ -252,7 +312,7 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 	}
 
 	if len(bc.usedBlocks)+len(blocksToAdd)+len(blockToMoveToUsed) > bc.maxBlocks {
-		return 0, errors.New(capacityError)
+		return 0, errCapacity
 	}
 
 	// for blocks that are already in use - update the reference
@@ -266,9 +326,7 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		bc.unused.remove(block)
 	}
 
-	// for new block - add them, if there is no empty slots - evict a block using priority:
-	// 1. oldest unused block of an unloaded model
-	// 2. oldest unused block of any model
+	// Evict the least recently freed unused block when the cache is full.
 	hashes := []uint64{}
 	tokens := []uint32{}
 
@@ -276,7 +334,7 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		if len(bc.usedBlocks)+bc.unused.len() == bc.maxBlocks {
 			// cache is full but contains unused blocks (the capacity check above ensures it) -
 			// evict one block
-			evictHash, _ := bc.unused.evict(bc.loadedModels)
+			evictHash, _ := bc.unused.evict()
 			common.WriteToChannel(bc.eventChan,
 				Event{Action: ActionRemove, Hashes: []uint64{evictHash.hash},
 					Tokens: bc.blockToTokens[evictHash]},
@@ -300,6 +358,8 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		if lastCachedIdx >= 0 {
 			ph := blockHashes[lastCachedIdx]
 			parentHash = &ph
+		} else {
+			parentHash = parent
 		}
 		// The salt belongs to the request's first block only; a store event that
 		// continues a cached prefix inherits it through the parent hash.
@@ -317,14 +377,6 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 				LoraID:     req.GetLoraID(),
 				CacheSalt:  cacheSalt,
 			}, bc.logger)
-	}
-
-	// store the request mapping
-	// store blockKeys and not only plain uint64
-	bc.requestToBlocks[req.GetRequestID()] = make([]blockKey, len(blockHashes))
-	for i, blockHash := range blockHashes {
-		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
-		bc.requestToBlocks[req.GetRequestID()][i] = bKey
 	}
 
 	if bc.metrics != nil {
@@ -369,7 +421,7 @@ func (bc *blockCache) finishRequest(requestID string) error {
 			errBlocks = append(errBlocks, blockHash)
 		}
 	}
-	bc.unused.add(freed, time.Now())
+	bc.unused.add(freed)
 
 	if bc.metrics != nil {
 		perc := float64(len(bc.usedBlocks)) / float64(bc.maxBlocks)
@@ -421,18 +473,6 @@ func (bc *blockCache) getBlockInfo(blockHash blockKey) (int, bool) {
 	}
 
 	return 0, false
-}
-
-func (bc *blockCache) setModelLoaded(model string) {
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-	bc.loadedModels[model] = struct{}{}
-}
-
-func (bc *blockCache) setModelUnloaded(model string) {
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-	delete(bc.loadedModels, model)
 }
 
 // CreateKVEventsTopic builds the default ZMQ topic used to publish KV-cache

@@ -36,6 +36,8 @@ type EmbeddingRequest struct {
 	EncodingFormat string `json:"encoding_format,omitempty"`
 	// User: optional end-user identifier for abuse monitoring.
 	User string `json:"user,omitempty"`
+	// TruncatePromptTokens is vLLM's truncate_prompt_tokens, kept raw so that only the vLLM engine reads it.
+	TruncatePromptTokens json.RawMessage `json:"truncate_prompt_tokens,omitempty"`
 }
 
 // EmbeddingInput represents input per OpenAI spec: string, []string, []number (token ids), or [][]number.

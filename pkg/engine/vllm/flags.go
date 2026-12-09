@@ -86,6 +86,10 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	if err := unmarshalYAMLGroups(cfg, rawYAML); err != nil {
 		return err
 	}
+	if err := common.UnmarshalYAMLKey(rawYAML, "enable-reasoning-parser", &cfg.EnableReasoningParser); err != nil {
+		return err
+	}
+	delete(rawYAML, "enable-reasoning-parser")
 
 	registerFlags(f, cfg)
 
@@ -138,6 +142,8 @@ func declareFields(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[stri
 func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	common.AddToggle(f, &cfg.StrictRequestValidation,
 		"strict", "Validate OpenAI completion requests against vLLM-compatible constraints", "Disable strict request validation")
+	common.AddToggle(f, &cfg.EnableReasoningParser,
+		"enable-reasoning-parser", "Include reasoning token details in chat completion usage", "Omit reasoning token details from chat completion usage")
 	f.IntVar(&cfg.Lora.MaxLoras, "max-loras", cfg.Lora.MaxLoras, "Maximum number of LoRAs in a single batch")
 	f.IntVar(&cfg.Lora.MaxCPULoras, "max-cpu-loras", cfg.Lora.MaxCPULoras, "Maximum number of LoRAs to store in CPU memory")
 

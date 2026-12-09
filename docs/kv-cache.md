@@ -4,7 +4,7 @@ The simulator includes a prefix-cache subsystem that mimics vLLM's KV cache beha
 
 ## What the KV cache simulation does
 
-- **Prefix cache tracking**: incoming prompts are tokenized and split into fixed-size blocks. Blocks already present in the cache are counted as cache hits and do not need to be prefilled.
+- **Prefix cache tracking**: incoming prompts are tokenized and split into fixed-size blocks. Blocks already present in the cache are counted as cache hits and do not need to be prefilled. Blocks filled by output tokens are cached too, once the token after them is generated.
 - **ZMQ event emission**: `BlockStored`, `BlockRemoved`, and `AllBlocksCleared` events are published over ZMQ so that external consumers (e.g., the llm-d KV cache router) can maintain an accurate view of which blocks each pod holds.
 - **Latency simulation**: when `prefill-time-per-token` is configured, cache hits reduce the simulated TTFT proportionally — only non-cached tokens contribute to prefill time.
 - **Prometheus metrics**: `vllm:kv_cache_usage_perc`, `vllm:prefix_cache_hits_total`, and `vllm:prefix_cache_queries_total` are reported.
@@ -211,18 +211,11 @@ Replies for one client are sent from a dedicated goroutine, but this only isolat
 
 When the cache is full and a new block must be stored, the simulator evicts one **unused** block (a block whose last request has already completed). Active blocks — those belonging to a currently running request — are never evicted.
 
-Eviction priority:
-1. Oldest unused block belonging to an **unloaded LoRA adapter**
-2. Oldest unused block belonging to any model (base or loaded LoRA)
-
-This mirrors vLLM's behavior of preferring to keep blocks for loaded adapters resident.
+Unused blocks are evicted in least-recently-freed order across all models, matching vLLM's single free-block queue. When a request releases several blocks together, its deepest block is evicted first to preserve shared prefixes.
 
 ## LoRA awareness
 
-Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. When a LoRA adapter is loaded or unloaded, its blocks shift eviction priority accordingly:
-
-- **Loaded adapter**: its blocks are treated the same as base model blocks (lower eviction priority)
-- **Unloaded adapter**: its blocks become the first eviction candidates
+Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. Loading or unloading an adapter does not change its blocks' eviction priority.
 
 `BlockStored` events carry the adapter's ID and name in `lora_id` and `lora_name` when the request targets a LoRA adapter, allowing subscribers to associate blocks with the correct adapter.
 

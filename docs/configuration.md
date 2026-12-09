@@ -161,6 +161,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 ### Request limits
 - `max-n-sequences`: largest `n` (completions per request) a request may ask for; a larger value is rejected with 400, optional, defaults to 128. In strict mode the vLLM validator's `VLLM_MAX_N_SEQUENCES` limit also applies, so the lower of the two is the effective limit. Updatable at runtime via `POST /admin/config`.
 - `max-images-per-request`: largest `n` a `/v1/images/generations` request may ask for; a larger value is rejected with 400, optional, defaults to 10. Updatable at runtime via `POST /admin/config`.
+- `max-completion-prompts`: largest number of prompts a `/v1/completions` request may carry; more are rejected with 400, optional, defaults to 128. Each prompt is processed as `n` sub-requests, so this bounds the work a single request can queue. In strict mode the vLLM validator's `VLLM_MAX_COMPLETION_PROMPTS` limit also applies, so the lower of the two is the effective limit. Updatable at runtime via `POST /admin/config`.
 - `max-logprobs`: largest number of logprobs a request may ask for (`top_logprobs` on `/v1/chat/completions` and `/v1/responses`, `logprobs` on `/v1/completions`); a larger value is rejected with 400, as vLLM does with its `--max-logprobs`. Optional, defaults to 20. Updatable at runtime via `POST /admin/config`. This is a simulator-wide safety limit that applies under every engine: SGLang does not cap `top_logprobs` at 20 (it bounds it by the vocabulary size), so raise `max-logprobs` to accept larger values with `--engine sglang`. Unlike vLLM's `--max-logprobs`, `-1` (vocabulary size) is not supported; the value must be at least 0.
 
 ### SSL
@@ -198,6 +199,10 @@ fails startup naming the key rather than being quietly ignored. See [Engines](en
 the hooks behind this.
 
 ### vLLM
+
+#### Reasoning usage
+
+- `enable-reasoning-parser`, `no-enable-reasoning-parser`: Include or omit `usage.completion_tokens_details.reasoning_tokens` in chat completions. Off by default; when enabled, the details are present even when the reasoning count is zero. This startup setting controls the usage breakdown independently of `reasoning-percentage`, which controls the emitted reasoning/content split and can change per request. With the parser disabled, a nonzero reasoning percentage still emits reasoning text but omits the usage details. SGLang always includes the details and does not accept this flag.
 
 #### Sleep mode and encoder-only mode
 

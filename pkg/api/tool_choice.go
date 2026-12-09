@@ -20,9 +20,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 // ToolChoice is a wrapper around ChatCompletionToolChoiceOptionUnionParam that
@@ -104,11 +106,23 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 		if err := customChoice.UnmarshalJSON(data); err != nil {
 			return err
 		}
+		if customChoice.Custom.Name == "" {
+			var flat openai.ChatCompletionNamedToolChoiceCustomCustomParam
+			if err := flat.UnmarshalJSON(data); err == nil {
+				customChoice.Custom = flat
+			}
+		}
 		t.OfCustomToolChoice = &customChoice
 	case "allowed_tools":
 		var allowedToolsChoice openai.ChatCompletionAllowedToolChoiceParam
 		if err := allowedToolsChoice.UnmarshalJSON(data); err != nil {
 			return err
+		}
+		if allowedToolsChoice.AllowedTools.Mode == "" && allowedToolsChoice.AllowedTools.Tools == nil {
+			var flat openai.ChatCompletionAllowedToolsParam
+			if err := flat.UnmarshalJSON(data); err == nil {
+				allowedToolsChoice.AllowedTools = flat
+			}
 		}
 		t.OfAllowedTools = &allowedToolsChoice
 	default:
@@ -116,6 +130,48 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 	}
 
 	return nil
+}
+
+func (t ToolChoice) responsesChoice(hasTools bool) responses.ResponseNewParamsToolChoiceUnion {
+	if fn := t.GetFunction(); fn != nil {
+		return responses.ResponseNewParamsToolChoiceUnion{
+			OfFunctionTool: &responses.ToolChoiceFunctionParam{Name: fn.Name},
+		}
+	}
+	if custom := t.OfCustomToolChoice; custom != nil && custom.Custom.Name != "" {
+		return responses.ResponseNewParamsToolChoiceUnion{
+			OfCustomTool: &responses.ToolChoiceCustomParam{Name: custom.Custom.Name},
+		}
+	}
+	if allowed := t.OfAllowedTools; allowed != nil {
+		settings := allowed.AllowedTools
+		if settings.Mode == toolChoiceAutoValue || settings.Mode == toolChoiceRequiredValue {
+			tools := make([]map[string]any, len(settings.Tools))
+			for i, tool := range settings.Tools {
+				tools[i] = tool
+				nested, _ := tool["function"].(map[string]any)
+				if name, ok := nested["name"].(string); tool["type"] == toolChoiceTypeFunction && ok && name != "" {
+					tools[i] = maps.Clone(tool)
+					delete(tools[i], "function")
+					tools[i]["name"] = name
+				}
+			}
+			return responses.ResponseNewParamsToolChoiceUnion{
+				OfAllowedTools: &responses.ToolChoiceAllowedParam{
+					Mode:  responses.ToolChoiceAllowedMode(settings.Mode),
+					Tools: tools,
+				},
+			}
+		}
+	}
+	mode := t.OfAuto.Or(toolChoiceAutoValue)
+	if mode != toolChoiceNoneValue && mode != toolChoiceRequiredValue {
+		mode = toolChoiceNoneValue
+		if hasTools {
+			mode = toolChoiceAutoValue
+		}
+	}
+	return responses.ResponseNewParamsToolChoiceUnion{OfToolChoiceMode: param.NewOpt(responses.ToolChoiceOptions(mode))}
 }
 
 func NewToolChoiceAuto() ToolChoice {

@@ -36,6 +36,39 @@ import (
 var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 
 	Context("generate API", func() {
+
+		streamUsage := func(client *http.Client, body string) *api.Usage {
+			resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			reader := bufio.NewReader(resp.Body)
+			for {
+				line, err := reader.ReadString('\n')
+				if err == io.EOF {
+					return nil
+				}
+				Expect(err).NotTo(HaveOccurred())
+				data := strings.TrimSpace(strings.TrimPrefix(line, api.SSEDataPrefix))
+				if !strings.HasPrefix(line, api.SSEDataPrefix) || data == api.SSEDoneMarker {
+					continue
+				}
+				var chunk api.GenerateStreamResponse
+				Expect(json.Unmarshal([]byte(data), &chunk)).To(Succeed())
+				if chunk.Usage != nil {
+					return chunk.Usage
+				}
+			}
+		}
+
+		tokenIDsJSON := func(ids []uint32) string {
+			b, err := json.Marshal(ids)
+			Expect(err).NotTo(HaveOccurred())
+			return string(b)
+		}
+
 		DescribeTable("Should return correct response to /inference/v1/generate",
 			func(model string) {
 				ctx := context.TODO()
@@ -261,12 +294,6 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 					imageA, hashes[0], imageB, hashes[1])
 			}
 
-			tokenIDsJSON := func(ids []uint32) string {
-				b, err := json.Marshal(ids)
-				Expect(err).NotTo(HaveOccurred())
-				return string(b)
-			}
-
 			prefillBody := func(collapsed []uint32, hashes []string) string {
 				return fmt.Sprintf(`{
 					"model": "%s",
@@ -276,32 +303,6 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 					"stream": true,
 					"stream_options": {"include_usage": true}
 				}`, common.TestModelName, tokenIDsJSON(collapsed), contentParts(hashes))
-			}
-
-			streamUsage := func(client *http.Client, body string) *api.Usage {
-				resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(body))
-				Expect(err).NotTo(HaveOccurred())
-				defer func() {
-					Expect(resp.Body.Close()).To(Succeed())
-				}()
-				Expect(resp.StatusCode).To(Equal(http.StatusOK))
-				reader := bufio.NewReader(resp.Body)
-				for {
-					line, err := reader.ReadString('\n')
-					if err == io.EOF {
-						return nil
-					}
-					Expect(err).NotTo(HaveOccurred())
-					data := strings.TrimSpace(strings.TrimPrefix(line, api.SSEDataPrefix))
-					if !strings.HasPrefix(line, api.SSEDataPrefix) || data == api.SSEDoneMarker {
-						continue
-					}
-					var chunk api.GenerateStreamResponse
-					Expect(json.Unmarshal([]byte(data), &chunk)).To(Succeed())
-					if chunk.Usage != nil {
-						return chunk.Usage
-					}
-				}
 			}
 
 			It("returns ec_transfer_params keyed by content part uuid in MMEncoderOnly mode", func() {
@@ -413,6 +414,89 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				Expect(usage).NotTo(BeNil())
 				Expect(usage.PromptTokensDetails).NotTo(BeNil())
 				Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(len(rendered.TokenIDs) / blockSize * blockSize))
+			})
+		})
+
+		Describe("generated-token blocks", func() {
+			getResponseTokens := func(resp *http.Response) []uint32 {
+				defer func() {
+					Expect(resp.Body.Close()).To(Succeed())
+				}()
+				Expect(resp.StatusCode).To(Equal(http.StatusOK))
+				var genResp api.GenerateResponse
+				Expect(json.NewDecoder(resp.Body).Decode(&genResp)).To(Succeed())
+				Expect(genResp.Choices).To(HaveLen(1))
+				return genResp.Choices[0].TokenIDs
+			}
+
+			It("caches blocks filled by output tokens", func() {
+				const blockSize = 16
+				client, err := startServerWithArgsAndEnv(context.TODO(), "", []string{"cmd", "--model", common.TestModelName,
+					"--enable-kvcache", "--block-size", strconv.Itoa(blockSize), "--zmq-endpoint", ""},
+					map[string]string{"POD_IP": "localhost"})
+				Expect(err).NotTo(HaveOccurred())
+
+				promptIDs := []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+				firstReqBody := fmt.Sprintf(`{
+					"model": "%s",
+					"token_ids": %s,
+					"sampling_params": {"min_tokens": 32, "max_tokens": 32}
+				}`, common.TestModelName, tokenIDsJSON(promptIDs))
+
+				resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(firstReqBody))
+				Expect(err).NotTo(HaveOccurred())
+
+				generatedTokens := getResponseTokens(resp)
+				Expect(generatedTokens).To(HaveLen(32))
+				secondIDs := slices.Concat(promptIDs, generatedTokens)
+
+				secondReqBody := fmt.Sprintf(`{
+					"model": "%s",
+					"token_ids": %s,
+					"sampling_params": {"max_tokens": 1},
+					"stream": true,
+					"stream_options": {"include_usage": true}
+				}`, common.TestModelName, tokenIDsJSON(secondIDs))
+
+				usage := streamUsage(client, secondReqBody)
+				Expect(usage).NotTo(BeNil())
+				Expect(usage.PromptTokensDetails).NotTo(BeNil())
+				Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(32))
+			})
+
+			It("does not cache the block ending in the last output token", func() {
+				const blockSize = 16
+				client, err := startServerWithArgsAndEnv(context.TODO(), "", []string{"cmd", "--model", common.TestModelName,
+					"--enable-kvcache", "--block-size", strconv.Itoa(blockSize), "--zmq-endpoint", ""},
+					map[string]string{"POD_IP": "localhost"})
+				Expect(err).NotTo(HaveOccurred())
+
+				promptIDs := []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+				firstReqBody := fmt.Sprintf(`{
+					"model": "%s",
+					"token_ids": %s,
+					"sampling_params": {"min_tokens": 16, "max_tokens": 16}
+				}`, common.TestModelName, tokenIDsJSON(promptIDs))
+
+				resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(firstReqBody))
+				Expect(err).NotTo(HaveOccurred())
+
+				generatedTokens := getResponseTokens(resp)
+				Expect(generatedTokens).To(HaveLen(16))
+				secondIDs := slices.Concat(promptIDs, generatedTokens, []uint32{101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116})
+
+				secondReqBody := fmt.Sprintf(`{
+					"model": "%s",
+					"token_ids": %s,
+					"sampling_params": {"max_tokens": 1},
+					"stream": true,
+					"stream_options": {"include_usage": true}
+				}`, common.TestModelName, tokenIDsJSON(secondIDs))
+
+				usage := streamUsage(client, secondReqBody)
+				Expect(usage).NotTo(BeNil())
+				Expect(usage.PromptTokensDetails).NotTo(BeNil())
+				Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(16))
 			})
 		})
 
