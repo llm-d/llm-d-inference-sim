@@ -24,6 +24,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 )
 
 // MessagesRequest handles /v1/messages (Anthropic Messages API).
@@ -33,6 +34,7 @@ import (
 type MessagesRequest struct {
 	ChatCompletionsRequest
 	orig api.MessagesRequest // retains original Anthropic fields for validation
+	body []byte              // the body as the client sent it, for rendering
 }
 
 // Unmarshal parses the Anthropic Messages API body and converts it to a
@@ -47,7 +49,23 @@ func (m *MessagesRequest) Unmarshal(data []byte) error {
 		return err
 	}
 	m.renderTools = renderTools
+	// data is the HTTP request's buffer, which is reused once the handler returns
+	m.body = bytes.Clone(data)
 	return nil
+}
+
+func (m *MessagesRequest) anthropicRequest() tokenizer.AnthropicRequest {
+	return tokenizer.AnthropicRequest{Body: m.body, Messages: m.Messages, Tools: m.renderTools}
+}
+
+// Render tokenizes the request for /v1/messages/render and
+// /v1/messages/count_tokens.
+func (m *MessagesRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
+	tokens, _, features, err := tk.RenderAnthropicMessages(m.anthropicRequest(), mmPayload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return [][]uint32{tokens}, features, nil
 }
 
 // messagesRenderTools converts the request's tools and tool_choice to the
@@ -213,13 +231,27 @@ func (m *MessagesRequest) Split() []Request {
 
 func (m *MessagesRequest) BuildRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo],
 	choiceIdx int, doneFn func()) RequestContext {
-	reqCtx := &chatCompletionReqCtx{
-		baseRequestContext: newBaseRequestContext(runtime, channel, choiceIdx, doneFn),
-		req:                &m.ChatCompletionsRequest,
-		toolIDPrefix:       common.MessagesToolIDPrefix,
+	reqCtx := &messagesReqCtx{
+		chatCompletionReqCtx: chatCompletionReqCtx{
+			baseRequestContext: newBaseRequestContext(runtime, channel, choiceIdx, doneFn),
+			req:                &m.ChatCompletionsRequest,
+			toolIDPrefix:       common.MessagesToolIDPrefix,
+		},
+		messagesReq: m,
 	}
 	reqCtx.RequestContext = reqCtx
 	return reqCtx
+}
+
+// messagesReqCtx processes a /v1/messages request as a chat completions
+// request, except that it renders the client's body.
+type messagesReqCtx struct {
+	chatCompletionReqCtx
+	messagesReq *MessagesRequest
+}
+
+func (c *messagesReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
+	return c.runtime.GetTokenizer().RenderAnthropicMessages(c.messagesReq.anthropicRequest(), "")
 }
 
 var _ RenderableRequest = (*MessagesRequest)(nil)

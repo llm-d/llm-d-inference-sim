@@ -47,7 +47,7 @@ var _ = Describe("Messages render tools", func() {
 			`,"tool_choice":{"type":"none"}}`))).To(Succeed())
 		tk := &recordingTokenizer{}
 		reqCtx := req.BuildRequestContext(&fakeRuntime{tokenizer: tk}, common.Channel[*ResponseInfo]{}, 0, func() {})
-		_, _, _, err := reqCtx.(*chatCompletionReqCtx).encode()
+		_, _, _, err := reqCtx.(*messagesReqCtx).encode()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tk.calls).To(Equal(1))
 		Expect(string(tk.tools.Tools)).To(Equal(chatTools))
@@ -100,6 +100,42 @@ var _ = Describe("Messages render tools", func() {
 		got := render(`{"model":"m",` + messages + `}`)
 		Expect(got.Tools).To(BeNil())
 		Expect(got.ToolChoice).To(BeNil())
+	})
+})
+
+var _ = Describe("Messages rendering of the client's body", func() {
+	const body = `{"model":"m","max_tokens":5,"system":"S","messages":[{"role":"user","content":"hi"}]}`
+	chatMessages := []api.Message{
+		{Role: "system", Content: api.ChatComplContent{Raw: "S"}},
+		{Role: "user", Content: api.ChatComplContent{Raw: "hi"}},
+	}
+
+	It("renders a copy of the body with its chat conversion for render and count_tokens", func() {
+		data := []byte(body)
+		var req MessagesRequest
+		Expect(req.Unmarshal(data)).To(Succeed())
+		copy(data, "XXXX")
+		tk := &recordingTokenizer{}
+		tokens, _, err := req.Render(tk, api.MMPayloadNone)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tokens).To(Equal([][]uint32{{7}}))
+		Expect(string(tk.anthropic.Body)).To(Equal(body))
+		Expect(tk.anthropic.Messages).To(Equal(chatMessages))
+		Expect(tk.mmPayload).To(Equal(api.MMPayloadNone))
+	})
+
+	It("renders the body for generation", func() {
+		var req MessagesRequest
+		Expect(req.Unmarshal([]byte(body))).To(Succeed())
+		tk := &recordingTokenizer{}
+		reqCtx := req.BuildRequestContext(&fakeRuntime{tokenizer: tk}, common.Channel[*ResponseInfo]{}, 0, func() {})
+		Expect(reqCtx.Request()).To(BeIdenticalTo(&req.ChatCompletionsRequest))
+		_, _, _, err := reqCtx.(*messagesReqCtx).encode()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tk.calls).To(Equal(1))
+		Expect(string(tk.anthropic.Body)).To(Equal(body))
+		Expect(tk.anthropic.Messages).To(Equal(chatMessages))
+		Expect(tk.mmPayload).To(BeEmpty())
 	})
 })
 
