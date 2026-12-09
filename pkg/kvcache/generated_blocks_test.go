@@ -106,4 +106,25 @@ var _ = Describe("Generated blocks", func() {
 			Expect(helper.OnRequestEnd(req.GetRequestID())).To(Succeed())
 		}
 	})
+	It("does not store generated blocks after the cache is discarded and reactivated", func() {
+		helper, err := NewKVCacheHelper(context.Background(), &common.Configuration{
+			IP: localhost, Model: common.TestModelName,
+			KVCache: common.KVCacheConfig{KVCacheSize: 64, TokenBlockSize: 4, EventBatchSize: 1},
+		}, logr.Discard(), nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		var req api.ChatCompletionsRequest
+		req.SetDisplayedModel("model-a")
+		req.SetRequestID("0")
+		req.SetTokenizedPrompt(&api.Tokenized{Tokens: []uint32{1, 2}})
+		_, _, err = helper.OnRequestStart(&req, 0)
+		Expect(err).NotTo(HaveOccurred())
+		numCached, _, _ := helper.blockCache.requestBlocks(req.GetRequestID())
+		helper.Discard()
+		helper.Activate()
+
+		Expect(helper.blockCache.appendBlocks(&req, nil, numCached, []uint64{1}, [][]uint32{{1, 2, 3, 4}})).To(Succeed())
+		_, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+		Expect(exists).To(BeFalse())
+	})
 })

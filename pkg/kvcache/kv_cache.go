@@ -222,7 +222,7 @@ func (h *KVCacheHelper) OnTokenGenerated(req api.Request, outputTokens []uint32)
 	if numCached > 0 {
 		eventParent = &lastHash
 	}
-	err = h.blockCache.appendBlocks(req, eventParent, blockHashes, blockTokens)
+	err = h.blockCache.appendBlocks(req, eventParent, numCached, blockHashes, blockTokens)
 	if err != nil {
 		return fmt.Errorf("failed to append block to cache: %w", err)
 	}

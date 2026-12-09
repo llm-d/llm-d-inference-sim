@@ -503,6 +503,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
 		} else {
 			interval := s.Context.Config().StreamInterval
+			kvcacheEnabled := s.Context.Config().KVCache.EnableKVCache
 			buf := &api.Tokenized{Tokens: []uint32{}, Strings: []string{}}
 			// The first token is sent alone, the rest are grouped into chunks of up to interval tokens.
 			// A chunk never spans two tool calls.
@@ -533,7 +534,9 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 					}
 					generated++
 
-					reqCtx.KVCacheOnTokenGenerated(respCtx.ResponseTokens().Tokens[:i])
+					if kvcacheEnabled {
+						reqCtx.KVCacheOnTokenGenerated(respCtx.ResponseTokens().Tokens[:i])
+					}
 					flush(i, n, nil, i == n-1)
 				}
 			} else {
@@ -555,8 +558,10 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						buf.Strings = append(buf.Strings, args.Strings[i])
 						generated++
 
-						reqCtx.KVCacheOnTokenGenerated(emitted)
-						emitted = append(emitted, token)
+						if kvcacheEnabled {
+							reqCtx.KVCacheOnTokenGenerated(emitted)
+							emitted = append(emitted, token)
+						}
 						flush(i, n, &toolCalls[tcIdx], tcIdx == len(toolCalls)-1 && i == n-1)
 					}
 				}

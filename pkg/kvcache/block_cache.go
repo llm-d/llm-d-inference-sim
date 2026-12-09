@@ -240,12 +240,19 @@ func (bc *blockCache) requestBlocks(requestID string) (count int, last uint64, e
 
 // appendBlocks adds new blocks to the cache for a request, and updates the
 // request's block list.
-func (bc *blockCache) appendBlocks(req Request, parent *uint64, blockHashes []uint64, blockTokens [][]uint32) error {
+// numCached is the block count the caller read before computing the new
+// blocks; if the request's blocks changed since, nothing is stored.
+func (bc *blockCache) appendBlocks(req Request, parent *uint64, numCached int, blockHashes []uint64, blockTokens [][]uint32) error {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
 	if bc.disabled {
-		bc.logger.V(logging.TRACE).Info("KV cache is disabled, request is not added to the kv cache")
+		bc.logger.V(logging.TRACE).Info("KV cache is disabled, blocks are not added to the kv cache")
+		return nil
+	}
+
+	blocks, requestExists := bc.requestToBlocks[req.GetRequestID()]
+	if !requestExists || len(blocks) != numCached {
 		return nil
 	}
 
