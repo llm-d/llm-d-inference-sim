@@ -90,12 +90,33 @@ var _ = Describe("HF tokenizer RenderAnthropicMessages", func() {
 		Expect(features.MMHashes).To(Equal(map[string][]string{"image": {"h"}}))
 	})
 
-	It("adds the max_tokens /v1/messages/render requires when the body has none", func() {
-		req.Body = []byte(`{"model":"m","messages":[{"role":"user","content":"Hi"}]}`)
+	It("sends a count_tokens body with only the fields vLLM's count_tokens reads", func() {
+		req.CountTokens = true
+		req.Body = []byte(`{"model":"m","max_tokens":10000000,"temperature":5,"stream":true,"system":"S",` +
+			`"tools":[],"tool_choice":{"type":"auto"},"output_config":{},"chat_template_kwargs":{"k":1},` +
+			`"messages":[{"role":"user","content":"Hi"}]}`)
 		_, _, _, err := hft.RenderAnthropicMessages(req, "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(body).To(MatchJSON(`{"model":"base-model","max_tokens":1,"messages":[{"role":"user","content":"Hi"}]}`))
+		Expect(body).To(MatchJSON(`{"model":"base-model","max_tokens":1,"system":"S",` +
+			`"tools":[],"tool_choice":{"type":"auto"},"output_config":{},"chat_template_kwargs":{"k":1},` +
+			`"messages":[{"role":"user","content":"Hi"}]}`))
 	})
+
+	DescribeTable("gives a count_tokens body a max_tokens above its thinking budget",
+		func(thinking string, expectedThinking string, expectedMaxTokens string) {
+			req.CountTokens = true
+			req.Body = []byte(`{"model":"m","thinking":` + thinking + `,"messages":[]}`)
+			_, _, _, err := hft.RenderAnthropicMessages(req, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(body).To(MatchJSON(`{"model":"base-model","max_tokens":` + expectedMaxTokens +
+				`,"thinking":` + expectedThinking + `,"messages":[]}`))
+		},
+		Entry("enabled", `{"type":"enabled","budget_tokens":32000,"display":"omitted"}`,
+			`{"type":"enabled","budget_tokens":1024,"display":"omitted"}`, "1025"),
+		Entry("enabled with a budget vLLM rejects", `{"type":"enabled","budget_tokens":500}`,
+			`{"type":"enabled","budget_tokens":500}`, "1"),
+		Entry("disabled", `{"type":"disabled"}`, `{"type":"disabled"}`, "1"),
+	)
 
 	DescribeTable("sends only the resolved mm_payload",
 		func(clientFields string, mmPayload string, expected string) {

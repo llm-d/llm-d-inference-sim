@@ -103,7 +103,7 @@ func (hft *HFTokenizer) RenderAnthropicMessages(req AnthropicRequest, mmPayload 
 	if !hft.renderVersionAtLeast(minMessagesRenderVersion) {
 		return hft.RenderMessages(req.Messages, req.Tools, mmPayload)
 	}
-	payload, err := hft.messagesRenderPayload(req.Body, mmPayload)
+	payload, err := hft.messagesRenderPayload(req, mmPayload)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -115,22 +115,32 @@ func (hft *HFTokenizer) RenderAnthropicMessages(req AnthropicRequest, mmPayload 
 	return tokenIDs, hft.splitIntoTokens(FlattenMessages(req.Messages), len(tokenIDs)), features, nil
 }
 
-// messagesRenderPayload returns body with the base model and mmPayload. vLLM
-// requires max_tokens, which /v1/messages/count_tokens bodies do not carry, so
-// a body without one gets 1; it does not change the rendered prompt.
-func (hft *HFTokenizer) messagesRenderPayload(body []byte, mmPayload string) ([]byte, error) {
+// countTokensFields are the fields vLLM's /v1/messages/count_tokens reads. It
+// ignores the rest, which /v1/messages/render would validate.
+var countTokensFields = []string{"model", "messages", "system", "tools", "tool_choice", "thinking",
+	"output_config", "chat_template_kwargs"}
+
+// minThinkingBudget is the smallest thinking.budget_tokens vLLM accepts.
+const minThinkingBudget = 1024
+
+// messagesRenderPayload returns the request's body with the base model and
+// mmPayload.
+func (hft *HFTokenizer) messagesRenderPayload(req AnthropicRequest, mmPayload string) ([]byte, error) {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	if err := json.Unmarshal(req.Body, &fields); err != nil {
 		return nil, err
+	}
+	if req.CountTokens {
+		var err error
+		if fields, err = countTokensRenderFields(fields); err != nil {
+			return nil, err
+		}
 	}
 	model, err := json.Marshal(hft.baseModel)
 	if err != nil {
 		return nil, err
 	}
 	fields["model"] = model
-	if maxTokens := fields["max_tokens"]; len(maxTokens) == 0 || string(maxTokens) == "null" {
-		fields["max_tokens"] = json.RawMessage("1")
-	}
 	delete(fields, "mm_payload")
 	delete(fields, "return_mm_kwargs")
 	if mmPayload != "" {
@@ -140,6 +150,37 @@ func (hft *HFTokenizer) messagesRenderPayload(body []byte, mmPayload string) ([]
 		}
 	}
 	return json.Marshal(fields)
+}
+
+// countTokensRenderFields returns the count_tokens fields of a body, with the
+// max_tokens /v1/messages/render requires. vLLM requires max_tokens to exceed
+// an enabled thinking budget, so a valid budget is lowered to the minimum; the
+// budget does not change the rendered prompt.
+func countTokensRenderFields(body map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	fields := map[string]json.RawMessage{"max_tokens": json.RawMessage("1")}
+	for _, name := range countTokensFields {
+		if v, found := body[name]; found {
+			fields[name] = v
+		}
+	}
+	var thinking map[string]json.RawMessage
+	if json.Unmarshal(fields["thinking"], &thinking) != nil {
+		return fields, nil
+	}
+	var thinkingType string
+	var budget int64
+	if json.Unmarshal(thinking["type"], &thinkingType) != nil || thinkingType != "enabled" ||
+		json.Unmarshal(thinking["budget_tokens"], &budget) != nil || budget < minThinkingBudget {
+		return fields, nil
+	}
+	thinking["budget_tokens"] = json.RawMessage(strconv.Itoa(minThinkingBudget))
+	b, err := json.Marshal(thinking)
+	if err != nil {
+		return nil, err
+	}
+	fields["thinking"] = b
+	fields["max_tokens"] = json.RawMessage(strconv.Itoa(minThinkingBudget + 1))
+	return fields, nil
 }
 
 // Detokenize decodes token ids through the render service's

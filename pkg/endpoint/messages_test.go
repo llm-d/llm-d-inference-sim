@@ -110,9 +110,9 @@ var _ = Describe("Messages rendering of the client's body", func() {
 		{Role: "user", Content: api.ChatComplContent{Raw: "hi"}},
 	}
 
-	It("renders a copy of the body with its chat conversion for render and count_tokens", func() {
+	It("renders a copy of the body with its chat conversion for render", func() {
 		data := []byte(body)
-		var req MessagesRequest
+		var req MessagesRenderRequest
 		Expect(req.Unmarshal(data)).To(Succeed())
 		copy(data, "XXXX")
 		tk := &recordingTokenizer{}
@@ -121,7 +121,18 @@ var _ = Describe("Messages rendering of the client's body", func() {
 		Expect(tokens).To(Equal([][]uint32{{7}}))
 		Expect(string(tk.anthropic.Body)).To(Equal(body))
 		Expect(tk.anthropic.Messages).To(Equal(chatMessages))
+		Expect(tk.anthropic.CountTokens).To(BeFalse())
 		Expect(tk.mmPayload).To(Equal(api.MMPayloadNone))
+	})
+
+	It("marks a count_tokens request", func() {
+		var req MessagesCountTokensRequest
+		Expect(req.Unmarshal([]byte(body))).To(Succeed())
+		tk := &recordingTokenizer{}
+		_, _, err := req.Render(tk, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(tk.anthropic.Body)).To(Equal(body))
+		Expect(tk.anthropic.CountTokens).To(BeTrue())
 	})
 
 	It("renders the body for generation", func() {
@@ -135,6 +146,7 @@ var _ = Describe("Messages rendering of the client's body", func() {
 		Expect(tk.calls).To(Equal(1))
 		Expect(string(tk.anthropic.Body)).To(Equal(body))
 		Expect(tk.anthropic.Messages).To(Equal(chatMessages))
+		Expect(tk.anthropic.CountTokens).To(BeFalse())
 		Expect(tk.mmPayload).To(BeEmpty())
 	})
 })

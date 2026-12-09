@@ -216,7 +216,7 @@ func (c *Communication) HandleMessagesRender(ctx *fasthttp.RequestCtx) {
 
 // HandleMessagesCountTokens http handler for /v1/messages/count_tokens
 func (c *Communication) HandleMessagesCountTokens(ctx *fasthttp.RequestCtx) {
-	c.handleRender(&endpoint.MessagesRequest{}, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
+	c.handleRender(&endpoint.MessagesCountTokensRequest{}, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
 }
 
 // handleRender parses and renders a request without generating a response.

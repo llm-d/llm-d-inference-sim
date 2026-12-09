@@ -128,7 +128,8 @@ var _ = Describe("HF tokenizer tools against a real vLLM renderer", Ordered, fun
 		Expect(want.TokenIDs).NotTo(BeEmpty())
 
 		// a count_tokens body, which has no max_tokens, naming a LoRA
-		got, _, _, err := tk.RenderAnthropicMessages(AnthropicRequest{Body: []byte(`{"model":"lora-1",` + fields)}, "")
+		got, _, _, err := tk.RenderAnthropicMessages(
+			AnthropicRequest{Body: []byte(`{"model":"lora-1",` + fields), CountTokens: true}, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(got).To(Equal(want.TokenIDs))
 	})

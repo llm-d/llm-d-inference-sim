@@ -66,6 +66,8 @@ type AnthropicRequest struct {
 	// renderers that do not take the Anthropic form.
 	Messages []api.Message
 	Tools    api.RenderTools
+	// CountTokens marks a /v1/messages/count_tokens request.
+	CountTokens bool
 }
 
 type baseTokenizer struct {

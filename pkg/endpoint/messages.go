@@ -54,14 +54,17 @@ func (m *MessagesRequest) Unmarshal(data []byte) error {
 	return nil
 }
 
-func (m *MessagesRequest) anthropicRequest() tokenizer.AnthropicRequest {
-	return tokenizer.AnthropicRequest{Body: m.body, Messages: m.Messages, Tools: m.renderTools}
+func (m *MessagesRequest) anthropicRequest(countTokens bool) tokenizer.AnthropicRequest {
+	return tokenizer.AnthropicRequest{Body: m.body, Messages: m.Messages, Tools: m.renderTools, CountTokens: countTokens}
 }
 
-// Render tokenizes the request for /v1/messages/render and
-// /v1/messages/count_tokens.
+// Render tokenizes the request for /v1/messages/render.
 func (m *MessagesRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
-	tokens, _, features, err := tk.RenderAnthropicMessages(m.anthropicRequest(), mmPayload)
+	return m.render(tk, mmPayload, false)
+}
+
+func (m *MessagesRequest) render(tk tokenizer.Tokenizer, mmPayload string, countTokens bool) ([][]uint32, *api.RenderMMFeatures, error) {
+	tokens, _, features, err := tk.RenderAnthropicMessages(m.anthropicRequest(countTokens), mmPayload)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -251,14 +254,14 @@ type messagesReqCtx struct {
 }
 
 func (c *messagesReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
-	return c.runtime.GetTokenizer().RenderAnthropicMessages(c.messagesReq.anthropicRequest(), "")
+	return c.runtime.GetTokenizer().RenderAnthropicMessages(c.messagesReq.anthropicRequest(false), "")
 }
 
 var _ RenderableRequest = (*MessagesRequest)(nil)
 
 // MessagesRenderRequest is the request type for /v1/messages/render. vLLM parses
 // its body as a /v1/messages request, so max_tokens is required here, unlike on
-// /v1/messages/count_tokens, which takes a MessagesRequest as is.
+// /v1/messages/count_tokens.
 type MessagesRenderRequest struct {
 	MessagesRequest
 }
@@ -272,3 +275,15 @@ func (r *MessagesRenderRequest) ValidateBody() *api.Error {
 }
 
 var _ RenderableRequest = (*MessagesRenderRequest)(nil)
+
+// MessagesCountTokensRequest is the request type for /v1/messages/count_tokens.
+type MessagesCountTokensRequest struct {
+	MessagesRequest
+}
+
+// Render tokenizes the request for /v1/messages/count_tokens.
+func (r *MessagesCountTokensRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
+	return r.render(tk, mmPayload, true)
+}
+
+var _ RenderableRequest = (*MessagesCountTokensRequest)(nil)
