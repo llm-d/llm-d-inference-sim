@@ -486,6 +486,19 @@ func (s *SimContext) KVCacheOnRequestStart(req api.Request, minHitRate float64) 
 	return stat, started, nil
 }
 
+// KVCacheOnTokenGenerated caches the blocks completed by the request's prompt and
+// outputTokens, the output tokens already fed back as input. The last emitted
+// token is never fed back, so callers exclude it.
+func (s *SimContext) KVCacheOnTokenGenerated(req api.Request, outputTokens []uint32) {
+	if !s.Config().KVCache.EnableKVCache {
+		return
+	}
+	err := s.kvcacheHelper.OnTokenGenerated(req, outputTokens)
+	if err != nil {
+		s.logger.Error(err, "kv cache failed to append generated blocks")
+	}
+}
+
 // KVCacheOnRequestEnd records the request's completion in the KV cache, if enabled.
 func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 	if !s.Config().KVCache.EnableKVCache {

@@ -52,14 +52,15 @@ func (f *fakeRuntime) KVCacheOnRequestStart(req api.Request, minHitRate float64)
 	*api.Error) {
 	return metrics.PrefixCacheQueried{}, true, nil
 }
-func (f *fakeRuntime) KVCacheOnRequestEnd(requestID string)            {}
-func (f *fakeRuntime) Sleep() bool                                     { return false }
-func (f *fakeRuntime) WakeUp(tags []string)                            {}
-func (f *fakeRuntime) IsSleeping() bool                                { return false }
-func (f *fakeRuntime) ValidateModel(model string) *api.Error           { return nil }
-func (f *fakeRuntime) ValidateBaseModel(model, _ string) *api.Error    { return nil }
-func (f *fakeRuntime) ShouldSendImage(headerOverride bool) bool        { return headerOverride }
-func (f *fakeRuntime) MooncakeEngineMap() map[string]map[string]string { return nil }
+func (f *fakeRuntime) KVCacheOnTokenGenerated(req api.Request, tokens []uint32) {}
+func (f *fakeRuntime) KVCacheOnRequestEnd(requestID string)                     {}
+func (f *fakeRuntime) Sleep() bool                                              { return false }
+func (f *fakeRuntime) WakeUp(tags []string)                                     {}
+func (f *fakeRuntime) IsSleeping() bool                                         { return false }
+func (f *fakeRuntime) ValidateModel(model string) *api.Error                    { return nil }
+func (f *fakeRuntime) ValidateBaseModel(model, _ string) *api.Error             { return nil }
+func (f *fakeRuntime) ShouldSendImage(headerOverride bool) bool                 { return headerOverride }
+func (f *fakeRuntime) MooncakeEngineMap() map[string]map[string]string          { return nil }
 func (f *fakeRuntime) CreateEmbeddings(req *api.EmbeddingRequest) (*api.EmbeddingResponse, *api.Error) {
 	return nil, nil
 }
