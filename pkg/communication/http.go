@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"strconv"
 	"strings"
@@ -183,6 +184,41 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 
 func (c *Communication) HandleSystemOne(ctx *fasthttp.RequestCtx) {
 	c.handleDecision(ctx, endpoint.SystemOneProtocol)
+}
+
+// HandleSGLangSystemOne serves the SGLang-specific System One wire contract.
+func (c *Communication) HandleSGLangSystemOne(ctx *fasthttp.RequestCtx) {
+	if !sglangDecisionJSON(ctx) {
+		writeSystemOneSchemaError(ctx, &endpoint.SGLangSystemOneSchemaError{
+			Type: "value_error", Loc: []any{"header", "content-type"},
+			Msg: "Unsupported Media Type: Only 'application/json' is allowed",
+		})
+		return
+	}
+	c.handleDecision(ctx, endpoint.SGLangSystemOneProtocol)
+}
+
+func sglangDecisionJSON(ctx *fasthttp.RequestCtx) bool {
+	mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
+	return err == nil && mediaType == "application/json"
+}
+
+func writeSystemOneSchemaError(ctx *fasthttp.RequestCtx, schemaErr *endpoint.SGLangSystemOneSchemaError) {
+	body, _ := json.Marshal(struct {
+		Detail []*endpoint.SGLangSystemOneSchemaError `json:"detail"`
+	}{Detail: []*endpoint.SGLangSystemOneSchemaError{schemaErr}})
+	ctx.SetStatusCode(fasthttp.StatusUnprocessableEntity)
+	ctx.SetContentType("application/json")
+	ctx.SetBody(body)
+}
+
+func (c *Communication) HandleSGLangDecisions(ctx *fasthttp.RequestCtx) {
+	if !sglangDecisionJSON(ctx) {
+		err := api.NewError("Unsupported Media Type: Only 'application/json' is allowed", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &err, false)
+		return
+	}
+	c.handleDecision(ctx, endpoint.SGLangDecisionsProtocol)
 }
 
 func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
@@ -372,6 +408,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
+		var schemaErr *endpoint.SGLangSystemOneSchemaError
+		if path == "/v1/systemone" && errors.As(err, &schemaErr) {
+			writeSystemOneSchemaError(ctx, schemaErr)
+			return
+		}
 		c.logger.Error(err, "failed to read and parse request body")
 		errToSend := api.NewError("Failed to read and parse request body, "+err.Error(), fasthttp.StatusBadRequest, nil)
 		c.sendError(ctx, &errToSend, false)
