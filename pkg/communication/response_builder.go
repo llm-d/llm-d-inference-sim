@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/valyala/fasthttp"
+
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
@@ -972,7 +974,9 @@ var _ responseBuilder = (*responsesHTTPRespBuilder)(nil)
 
 type decisionHTTPRespBuilder struct {
 	baseRespBuilder
-	request *endpoint.DecisionRequest
+	request    *endpoint.DecisionRequest
+	build      func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any
+	parseError func(*fasthttp.RequestCtx, error) bool
 }
 
 func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseContext, _ []api.Tokenized) any {
@@ -987,27 +991,11 @@ func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseCon
 		}
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	model := contexts[0].DisplayModel()
-	if b.request.Protocol == endpoint.DecisionsProtocol {
-		return api.DecisionsResponse{
-			Model: model, Answers: b.request.DecisionAnswers(),
-			Usage: api.OpenAIDecisionUsage{
-				DecisionUsage:      api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens},
-				InputTokensDetails: api.InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
-				TotalTokens:        usage.TotalTokens,
-			},
-		}
-	}
-	answers, diagnostics := b.request.SystemOneAnswers()
-	return api.SystemOneResponse{
-		ID:          "decision-" + b.request.GetRequestID(),
-		Object:      "structured_decision",
-		Created:     time.Now().Unix(),
-		Model:       model,
-		Answers:     answers,
-		Diagnostics: diagnostics,
-		Usage:       api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens},
-	}
+	return b.build(b.request, contexts[0].DisplayModel(), api.OpenAIDecisionUsage{
+		DecisionUsage:      api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens},
+		InputTokensDetails: api.InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
+		TotalTokens:        usage.TotalTokens,
+	})
 }
 
 func (*decisionHTTPRespBuilder) createUsageChunk([]endpoint.ResponseContext) sseChunk { return nil }

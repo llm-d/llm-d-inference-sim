@@ -43,9 +43,13 @@ func (d *DecisionRequest) DecisionAnswers() []api.DecisionAnswer {
 	return answers
 }
 
-func systemOneAnswer(q decisionQuestion, probabilities []float64, labelMass float64) api.SystemOneAnswer {
+func systemOneConfidence(probabilities []float64, labelMass float64) (int, float64) {
 	top := slices.Index(probabilities, slices.Max(probabilities))
-	confidence := probabilities[top] * labelMass
+	return top, probabilities[top] * labelMass
+}
+
+func systemOneAnswer(q decisionQuestion, probabilities []float64, labelMass float64) api.SystemOneAnswer {
+	top, confidence := systemOneConfidence(probabilities, labelMass)
 	answer := api.SystemOneAnswer{
 		Type: q.kind, Confidence: &confidence,
 		Probabilities: make(map[string]float64, len(q.values)),

@@ -181,17 +181,21 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 	c.handleHTTP(&endpoint.GenerateRequest{}, &generateHTTPRespBuilder{}, ctx)
 }
 
-func (c *Communication) HandleSystemOne(ctx *fasthttp.RequestCtx) {
-	c.handleDecision(ctx, endpoint.SystemOneProtocol)
+// DecisionHandler shares request execution while the engine owns the response format.
+func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
+	build func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any,
+	parseError func(*fasthttp.RequestCtx, error) bool,
+) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.Config().DisplayModelName}
+		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, build: build, parseError: parseError}, ctx)
+	}
 }
 
 func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
-	c.handleDecision(ctx, endpoint.DecisionsProtocol)
-}
-
-func (c *Communication) handleDecision(ctx *fasthttp.RequestCtx, protocol endpoint.DecisionProtocol) {
-	req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.runtime.Config().DisplayModelName}
-	c.handleHTTP(req, &decisionHTTPRespBuilder{request: req}, ctx)
+	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
+		return api.DecisionsResponse{Model: model, Answers: req.DecisionAnswers(), Usage: usage}
+	}, nil)(ctx)
 }
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render
@@ -372,6 +376,10 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
+		if decision, ok := respBuilder.(*decisionHTTPRespBuilder); ok &&
+			decision.parseError != nil && decision.parseError(ctx, err) {
+			return
+		}
 		c.logger.Error(err, "failed to read and parse request body")
 		errToSend := api.NewError("Failed to read and parse request body, "+err.Error(), fasthttp.StatusBadRequest, nil)
 		c.sendError(ctx, &errToSend, false)
