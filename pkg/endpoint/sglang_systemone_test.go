@@ -26,6 +26,82 @@ import (
 	"testing"
 )
 
+func TestSGLangSystemOneAnswersPreserveOrder(t *testing.T) {
+	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+	if err := req.Unmarshal([]byte(`{"model":"m","state":"test","questions":{
+		"z-last-alphabetically":{"type":"noul","instructions":"z"},
+		"q\"quoted":{"type":"noul","instructions":"quote"},
+		"a-first-alphabetically":{"type":"noul","instructions":"a"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(req.SGLangSystemOneAnswers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		t.Fatalf("expected JSON object, got %v (%v)", token, err)
+	}
+	for _, want := range []string{"z-last-alphabetically", "q\"quoted", "a-first-alphabetically"} {
+		if key, err := dec.Token(); err != nil || key != want {
+			t.Fatalf("expected key %q, got %v (%v); answers: %s", want, key, err, raw)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dec.More() {
+		t.Fatal("unexpected trailing answer")
+	}
+}
+
+func TestSGLangSystemOneAnswersOmitXLabelMass(t *testing.T) {
+	body := []byte(`{"model":"m","state":"test","questions":{
+		"choice":{"type":"choice","criteria":{"first":null,"second":"other"}},
+		"score":{"type":"score","criteria":[{"label":"low"},"high"]},
+		"noul":{"type":"noul","instructions":"Is this a test?"}}}`)
+	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+	if err := req.Unmarshal(body); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(req.SGLangSystemOneAnswers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"choice", "score", "noul"} {
+		t.Run(kind, func(t *testing.T) {
+			answer, ok := answers[kind]
+			if !ok {
+				t.Fatalf("missing %s answer", kind)
+			}
+			if _, present := answer["x_label_mass"]; present {
+				t.Fatalf("unexpected x_label_mass in %s answer: %s", kind, raw)
+			}
+		})
+	}
+}
+
+func TestSGLangSystemOneConfidenceMatchesVLLM(t *testing.T) {
+	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+	if err := req.Unmarshal([]byte(`{"model":"m","state":"test","questions":{
+		"choice":{"type":"choice","criteria":{"first":null,"second":null}},
+		"score":{"type":"score","criteria":["low","mid","high"]}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	actual := req.SGLangSystemOneAnswers()
+	want, _ := req.SystemOneAnswers()
+	for i, answer := range actual {
+		if answer.Confidence == nil || *answer.Confidence != *want[i].Confidence {
+			t.Errorf("%s confidence: got %v, want %v", answer.ID, answer.Confidence, *want[i].Confidence)
+		}
+	}
+}
+
 func TestSGLangSystemOneChoiceLimits(t *testing.T) {
 	for _, count := range []int{1, 255, 256} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
@@ -46,7 +122,11 @@ func TestSGLangSystemOneChoiceLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := req.SGLangSystemOneAnswers()["q"]
+			answers := req.SGLangSystemOneAnswers()
+			if len(answers) != 1 || answers[0].ID != "q" {
+				t.Fatalf("expected one answer for q: %+v", answers)
+			}
+			answer := answers[0].SGLangSystemOneAnswer
 			if answer.Choice == nil || *answer.Choice != fmt.Sprintf("option-%03d", count) {
 				t.Fatalf("choice did not preserve request order: %+v", answer)
 			}
@@ -86,7 +166,11 @@ func TestSGLangSystemOneScoreLimits(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			answer := req.SGLangSystemOneAnswers()["q"]
+			answers := req.SGLangSystemOneAnswers()
+			if len(answers) != 1 || answers[0].ID != "q" {
+				t.Fatalf("expected one answer for q: %+v", answers)
+			}
+			answer := answers[0].SGLangSystemOneAnswer
 			wantScore := float64(count-1) / 3
 			if answer.Score == nil || math.Abs(*answer.Score-wantScore) > 1e-9 || len(answer.Legend) != count {
 				t.Fatalf("expected weighted score %v and %d legend entries, got %+v", wantScore, count, answer)

@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"strconv"
 	"strings"
@@ -179,43 +178,21 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 	c.handleHTTP(&endpoint.GenerateRequest{}, &generateHTTPRespBuilder{}, ctx)
 }
 
-func (c *Communication) HandleSystemOne(ctx *fasthttp.RequestCtx) {
-	c.handleDecision(ctx, endpoint.SystemOneProtocol)
-}
-
-// HandleSGLangSystemOne serves the SGLang-specific System One wire contract.
-func (c *Communication) HandleSGLangSystemOne(ctx *fasthttp.RequestCtx) {
-	if !sglangDecisionJSON(ctx) {
-		writeSystemOneSchemaError(ctx, &endpoint.SGLangSystemOneSchemaError{
-			Type: "value_error", Loc: []any{"header", "content-type"},
-			Msg: "Unsupported Media Type: Only 'application/json' is allowed",
-		})
-		return
+// DecisionHandler shares request execution while the engine owns the response format.
+func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
+	build func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any,
+	parseError func(*fasthttp.RequestCtx, error) bool,
+) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.Config().DisplayModelName}
+		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, build: build, parseError: parseError}, ctx)
 	}
-	c.handleDecision(ctx, endpoint.SGLangSystemOneProtocol)
-}
-
-func sglangDecisionJSON(ctx *fasthttp.RequestCtx) bool {
-	mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
-	return err == nil && mediaType == "application/json"
-}
-
-func writeSystemOneSchemaError(ctx *fasthttp.RequestCtx, schemaErr *endpoint.SGLangSystemOneSchemaError) {
-	body, _ := json.Marshal(struct {
-		Detail []*endpoint.SGLangSystemOneSchemaError `json:"detail"`
-	}{Detail: []*endpoint.SGLangSystemOneSchemaError{schemaErr}})
-	ctx.SetStatusCode(fasthttp.StatusUnprocessableEntity)
-	ctx.SetContentType("application/json")
-	ctx.SetBody(body)
 }
 
 func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
-	c.handleDecision(ctx, endpoint.DecisionsProtocol)
-}
-
-func (c *Communication) handleDecision(ctx *fasthttp.RequestCtx, protocol endpoint.DecisionProtocol) {
-	req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.runtime.Config().DisplayModelName}
-	c.handleHTTP(req, &decisionHTTPRespBuilder{request: req}, ctx)
+	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
+		return api.DecisionsResponse{Model: model, Answers: req.DecisionAnswers(), Usage: usage}
+	}, nil)(ctx)
 }
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render
@@ -396,9 +373,8 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
-		var schemaErr *endpoint.SGLangSystemOneSchemaError
-		if errors.As(err, &schemaErr) {
-			writeSystemOneSchemaError(ctx, schemaErr)
+		if decision, ok := respBuilder.(*decisionHTTPRespBuilder); ok &&
+			decision.parseError != nil && decision.parseError(ctx, err) {
 			return
 		}
 		c.logger.Error(err, "failed to read and parse request body")

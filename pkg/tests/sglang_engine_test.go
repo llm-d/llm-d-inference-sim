@@ -31,6 +31,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine/sglang"
 )
 
@@ -258,7 +259,9 @@ var _ = Describe("sglang engine", func() {
 		Expect(json.Unmarshal(result["answers"], &answers)).To(Succeed())
 		Expect(answers).To(HaveLen(3))
 		Expect(string(answers["choice"]["choice"])).To(Equal(`"first"`))
-		Expect(string(answers["choice"]["x_label_mass"])).To(Equal("1"))
+		for _, kind := range []string{"choice", "score", "noul"} {
+			Expect(answers[kind]).NotTo(HaveKey("x_label_mass"), "answer: %s", kind)
+		}
 		Expect(string(answers["choice"]["probabilities"])).To(MatchJSON(`{"first":0.6666666666666666,"second":0.3333333333333333}`))
 		Expect(string(answers["score"]["legend"])).To(MatchJSON(`{"0":{"label":"low"},"1":"high"}`))
 		Expect(answers["noul"]).To(HaveKey("noul"))
@@ -308,7 +311,9 @@ var _ = Describe("sglang engine", func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		var result api.SGLangSystemOneResponse
+		var result struct {
+			Answers map[string]endpoint.SGLangSystemOneAnswer `json:"answers"`
+		}
 		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
 		Expect(result.Answers).To(HaveLen(65))
 		Expect(result.Answers["q64"].Noul).NotTo(BeNil())

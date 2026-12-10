@@ -152,21 +152,3 @@ type DecisionsResponse struct {
 	Answers []DecisionAnswer    `json:"answers"`
 	Usage   OpenAIDecisionUsage `json:"usage"`
 }
-
-// SGLangSystemOneResponse is the System One wire format served by SGLang.
-type SGLangSystemOneResponse struct {
-	Model   string                           `json:"model"`
-	Answers map[string]SGLangSystemOneAnswer `json:"answers"`
-	Usage   DecisionUsage                    `json:"usage"`
-}
-
-type SGLangSystemOneAnswer struct {
-	Type          string                     `json:"type"`
-	Noul          *float64                   `json:"noul,omitempty"`
-	Choice        *string                    `json:"choice,omitempty"`
-	Score         *float64                   `json:"score,omitempty"`
-	Confidence    *float64                   `json:"confidence,omitempty"`
-	Legend        map[string]json.RawMessage `json:"legend,omitempty"`
-	Probabilities map[string]float64         `json:"probabilities,omitempty"`
-	XLabelMass    float64                    `json:"x_label_mass"`
-}

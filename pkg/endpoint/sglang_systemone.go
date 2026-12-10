@@ -21,13 +21,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 )
+
+// SGLangSystemOneResponse is the System One wire format served by SGLang.
+type SGLangSystemOneResponse struct {
+	Model   string                 `json:"model"`
+	Answers SGLangSystemOneAnswers `json:"answers"`
+	Usage   api.DecisionUsage      `json:"usage"`
+}
+
+type SGLangSystemOneAnswer struct {
+	Type          string                     `json:"type"`
+	Noul          *float64                   `json:"noul,omitempty"`
+	Choice        *string                    `json:"choice,omitempty"`
+	Score         *float64                   `json:"score,omitempty"`
+	Confidence    *float64                   `json:"confidence,omitempty"`
+	Legend        map[string]json.RawMessage `json:"legend,omitempty"`
+	Probabilities map[string]float64         `json:"probabilities,omitempty"`
+}
+
+type SGLangSystemOneAnswerEntry struct {
+	ID string `json:"-"`
+	SGLangSystemOneAnswer
+}
+
+// SGLangSystemOneAnswers encodes an object in request order.
+type SGLangSystemOneAnswers []SGLangSystemOneAnswerEntry
+
+func (a SGLangSystemOneAnswers) MarshalJSON() ([]byte, error) {
+	var result bytes.Buffer
+	result.WriteByte('{')
+	for i, entry := range a {
+		if i > 0 {
+			result.WriteByte(',')
+		}
+		key, err := json.Marshal(entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		value, err := json.Marshal(entry.SGLangSystemOneAnswer)
+		if err != nil {
+			return nil, err
+		}
+		result.Write(key)
+		result.WriteByte(':')
+		result.Write(value)
+	}
+	result.WriteByte('}')
+	return result.Bytes(), nil
+}
+
+// sglangSystemOneRequest holds raw wire fields for schema-specific diagnostics.
+type sglangSystemOneRequest struct {
+	model, state, questions json.RawMessage
+	chatOptions, images     json.RawMessage
+}
 
 // SGLangSystemOneSchemaError is one entry in SGLang's FastAPI validation detail list.
 // The simulator reports the first invalid field without echoing its input.
@@ -84,33 +137,37 @@ func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
 		}
 	}
 
-	if fields["model"] == nil {
+	wire := sglangSystemOneRequest{
+		model: fields["model"], state: fields["state"], questions: fields["questions"],
+		chatOptions: fields["chat_template_kwargs"], images: fields["images"],
+	}
+	if wire.model == nil {
 		return systemOneSchemaError("missing", "Field required", "model")
 	}
 	var model string
-	if isNullDecisionValue(fields["model"]) || json.Unmarshal(fields["model"], &model) != nil {
+	if isNullDecisionValue(wire.model) || json.Unmarshal(wire.model, &model) != nil {
 		return systemOneSchemaError("string_type", "Input should be a valid string", "model")
 	}
 	// SGLang answers with the served model regardless of the requested name.
 	d.Model = d.DefaultModel
 	d.sglang.requestModel = model
 
-	if fields["state"] == nil {
+	if wire.state == nil {
 		return systemOneSchemaError("missing", "Field required", "state")
 	}
-	if !validSystemOneText(fields["state"], false, false) {
+	if !validSystemOneText(wire.state, false, false) {
 		return systemOneSchemaError("value_error", "State must be a string, object or array", "state")
 	}
-	d.input = decisionText(fields["state"])
+	d.input = decisionText(wire.state)
 
-	if schemaErr := d.sglang.parse(fields); schemaErr != nil {
+	if schemaErr := d.sglang.parse(wire); schemaErr != nil {
 		return schemaErr
 	}
 
-	if fields["questions"] == nil {
+	if wire.questions == nil {
 		return systemOneSchemaError("missing", "Field required", "questions")
 	}
-	questions, err := parseDecisionObject(fields["questions"])
+	questions, err := parseDecisionObject(wire.questions)
 	if err != nil {
 		return systemOneSchemaError("dict_type", "Questions must be an object", "questions")
 	}
@@ -251,13 +308,13 @@ func isNullDecisionValue(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
 }
 
-func (controls *sglangDecisionControls) parse(fields map[string]json.RawMessage) *SGLangSystemOneSchemaError {
-	if raw, ok := fields["chat_template_kwargs"]; ok {
+func (controls *sglangDecisionControls) parse(wire sglangSystemOneRequest) *SGLangSystemOneSchemaError {
+	if raw := wire.chatOptions; raw != nil {
 		if isNullDecisionValue(raw) || json.Unmarshal(raw, &controls.chatOptions) != nil {
 			return systemOneSchemaError("dict_type", "Input should be a valid dictionary", "chat_template_kwargs")
 		}
 	}
-	if raw, ok := fields["images"]; ok {
+	if raw := wire.images; raw != nil {
 		var images []json.RawMessage
 		if isNullDecisionValue(raw) || json.Unmarshal(raw, &images) != nil {
 			return systemOneSchemaError("list_type", "Input should be a valid list", "images")
@@ -327,44 +384,35 @@ func validateSGLangOptionName(name string, previous []string) error {
 
 // SGLangSystemOneAnswers keeps the engine-specific wire shape separate while
 // using the same deterministic synthetic probabilities as the vLLM endpoint.
-func (d *DecisionRequest) SGLangSystemOneAnswers() map[string]api.SGLangSystemOneAnswer {
-	answers := make(map[string]api.SGLangSystemOneAnswer, len(d.questions))
+func (d *DecisionRequest) SGLangSystemOneAnswers() SGLangSystemOneAnswers {
+	answers := make(SGLangSystemOneAnswers, 0, len(d.questions))
 	for _, q := range d.questions {
 		p := decisionProbabilities(len(q.values))
-		// The synthetic distribution assigns all mass to answer labels.
-		answer := api.SGLangSystemOneAnswer{Type: q.kind, XLabelMass: 1}
+		answer := SGLangSystemOneAnswer{Type: q.kind}
 		if q.kind == "noul" {
 			answer.Noul = &p[0]
-			answers[q.id] = answer
+			answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
 			continue
 		}
 		answer.Probabilities = make(map[string]float64, len(p))
 		for i, value := range q.values {
 			answer.Probabilities[value.(string)] = p[i]
 		}
-		confidence := 1.0
+		top, confidence := systemOneConfidence(p, 1)
 		if q.kind == "choice" {
-			choice := q.values[0].(string)
+			choice := q.values[top].(string)
 			answer.Choice = &choice
-			if len(p) > 1 {
-				confidence = (float64(len(p))*p[0] - 1) / float64(len(p)-1)
-			}
 		} else {
 			score := 0.0
-			uniformSpread := 0.0
 			answer.Legend = make(map[string]json.RawMessage, len(p))
 			for i, prob := range p {
 				score += float64(i) * prob
-				uniformSpread += math.Abs(float64(i) - float64(len(p)-1)/2)
 				answer.Legend[q.values[i].(string)] = q.legend[i]
 			}
 			answer.Score = &score
-			if len(p) > 1 {
-				confidence = math.Max(0, 1-score/(uniformSpread/float64(len(p))))
-			}
 		}
 		answer.Confidence = &confidence
-		answers[q.id] = answer
+		answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
 	}
 	return answers
 }
