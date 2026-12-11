@@ -20,8 +20,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -191,11 +193,11 @@ var _ = Describe("Simulator for /v1/embeddings", forEachEngine(func() {
 	)
 }))
 
-// postEmbeddingsWithContextWindow starts a server whose context window is 4
-// tokens and posts a /v1/embeddings request made of the given body fields.
-func postEmbeddingsWithContextWindow(ctx context.Context, fields string) (int, []byte) {
+// postEmbeddingsWithContextWindow starts a server with the given context
+// window and posts a /v1/embeddings request made of the given body fields.
+func postEmbeddingsWithContextWindow(ctx context.Context, window int, fields string) (int, []byte) {
 	client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName,
-		"--mode", common.ModeRandom, engineFlag(common.FieldContextWindow), "4"})
+		"--mode", common.ModeRandom, engineFlag(common.FieldContextWindow), strconv.Itoa(window)})
 	Expect(err).NotTo(HaveOccurred())
 
 	resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
@@ -216,7 +218,7 @@ var _ = Describe("vLLM /v1/embeddings with a context window of 4 tokens", withEn
 	})
 
 	embed := func(fields string) api.EmbeddingResponse {
-		status, body := postEmbeddingsWithContextWindow(ctx, fields)
+		status, body := postEmbeddingsWithContextWindow(ctx, 4, fields)
 		Expect(status).To(Equal(http.StatusOK), "response body: %s", string(body))
 
 		var embeddings api.EmbeddingResponse
@@ -256,7 +258,7 @@ var _ = Describe("vLLM /v1/embeddings with a context window of 4 tokens", withEn
 
 	DescribeTable("rejects inputs over the limit",
 		func(fields string, expectedCount string) {
-			status, body := postEmbeddingsWithContextWindow(ctx, fields)
+			status, body := postEmbeddingsWithContextWindow(ctx, 4, fields)
 			Expect(status).To(Equal(http.StatusBadRequest), "response body: %s", string(body))
 
 			apiErr := apiErrorFromBody(body)
@@ -275,7 +277,7 @@ var _ = Describe("vLLM /v1/embeddings with a context window of 4 tokens", withEn
 
 	DescribeTable("rejects a truncate_prompt_tokens it cannot apply",
 		func(fields string, expectedParam string, expectedMessage string) {
-			status, body := postEmbeddingsWithContextWindow(ctx, fields)
+			status, body := postEmbeddingsWithContextWindow(ctx, 4, fields)
 			Expect(status).To(Equal(http.StatusBadRequest), "response body: %s", string(body))
 
 			apiErr := apiErrorFromBody(body)
@@ -301,20 +303,43 @@ var _ = Describe("vLLM /v1/embeddings with a context window of 4 tokens", withEn
 	)
 }))
 
-var _ = Describe("SGLang /v1/embeddings with a context window of 4 tokens", withEngine("sglang", func() {
-	DescribeTable("embeds every token, whatever truncate_prompt_tokens holds",
+var _ = Describe("SGLang /v1/embeddings with a context length of 16 tokens", withEngine("sglang", func() {
+	DescribeTable("accepts inputs of up to 10 tokens, whatever truncate_prompt_tokens holds",
 		func(fields string, expectedPromptTokens int) {
-			status, body := postEmbeddingsWithContextWindow(context.TODO(), fields)
+			status, body := postEmbeddingsWithContextWindow(context.TODO(), 16, fields)
 			Expect(status).To(Equal(http.StatusOK), "response body: %s", string(body))
 
 			var embeddings api.EmbeddingResponse
 			Expect(json.Unmarshal(body, &embeddings)).To(Succeed())
 			Expect(embeddings.Usage.PromptTokens).To(Equal(expectedPromptTokens))
 		},
-		Entry("a value inside the window", `"input":[1, 2, 3],"truncate_prompt_tokens":2`, 3),
-		Entry("a value above the window", `"input":[1, 2, 3],"truncate_prompt_tokens":99`, 3),
-		Entry("a value below -1", `"input":[1, 2, 3],"truncate_prompt_tokens":-2`, 3),
-		Entry("a value that is not an integer", `"input":[1, 2, 3],"truncate_prompt_tokens":"abc"`, 3),
-		Entry("an input longer than the window", `"input":[1, 2, 3, 4, 5, 6]`, 6),
+		Entry("token ids at the limit", `"input":[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]`, 10),
+		Entry("text at the limit", `"input":"one two three four five six seven eight nine ten"`, 10),
+		Entry("sequences that each fit", `"input":[[1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6]]`, 12),
+		Entry("truncate_prompt_tokens inside the limit", `"input":[1, 2, 3],"truncate_prompt_tokens":2`, 3),
+		Entry("truncate_prompt_tokens above the limit", `"input":[1, 2, 3],"truncate_prompt_tokens":99`, 3),
+		Entry("truncate_prompt_tokens below -1", `"input":[1, 2, 3],"truncate_prompt_tokens":-2`, 3),
+		Entry("truncate_prompt_tokens that is not an integer", `"input":[1, 2, 3],"truncate_prompt_tokens":"abc"`, 3),
+	)
+
+	DescribeTable("rejects inputs of more than 10 tokens",
+		func(fields string, inputLength int) {
+			status, body := postEmbeddingsWithContextWindow(context.TODO(), 16, fields)
+			Expect(status).To(Equal(http.StatusBadRequest), "response body: %s", string(body))
+
+			apiErr := apiErrorFromBody(body)
+			Expect(apiErr.Message).To(Equal(fmt.Sprintf("Input length (%d tokens) exceeds the maximum allowed length "+
+				"(10 tokens). This model's maximum context length is 10 tokens on this server. "+
+				"Use a shorter input or enable --allow-auto-truncate.", inputLength)))
+			Expect(apiErr.Type).To(Equal("BadRequestError"))
+			Expect(apiErr.Param).To(BeNil())
+		},
+		Entry("token ids one over the limit", `"input":[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]`, 11),
+		Entry("one of several token sequences over the limit",
+			`"input":[[1, 2], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]]`, 12),
+		Entry("text over the limit",
+			`"input":"one two three four five six seven eight nine ten eleven twelve thirteen"`, 13),
+		Entry("one of several texts over the limit",
+			`"input":["one two", "one two three four five six seven eight nine ten eleven"]`, 11),
 	)
 }))

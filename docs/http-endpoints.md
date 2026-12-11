@@ -201,7 +201,7 @@ Structure of requests/responses
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
-        - input (string, array of strings, array of token ids, or array of arrays of token ids). Under the vLLM engine, a request with an empty token sequence, or with an input sequence longer than the [context window](configuration.md), is rejected with `400 Bad Request`
+        - input (string, array of strings, array of token ids, or array of arrays of token ids). Under the vLLM engine, a request with an empty token sequence, or with an input sequence longer than the [context window](configuration.md), is rejected with `400 Bad Request`. Under the SGLang engine, a request with an input sequence longer than the configured context length less 6 tokens is rejected with `400 Bad Request`; a context length of 6 or less, with which SGLang does not start, applies no limit
         - truncate_prompt_tokens (vLLM only; each input sequence keeps at most this many of its leading tokens, or as many as the context window holds when `-1`, and `usage` and the vector come from the tokens kept. `truncation_side` is not supported. `0`, a value below `-1`, a value above the context window and a value that is not a JSON integer are rejected with `400 Bad Request`. With `--render-url`, text is tokenized as [`/tokenize`](tokenization.md) requests are, so a render service on vLLM `v0.24.0` or later does not apply its own context window to it; an older one rejects a text longer than that window)
         - dimensions
         - encoding_format (`float` (default) or `base64`)

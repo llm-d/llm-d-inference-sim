@@ -16,11 +16,30 @@ limitations under the License.
 
 package sglang
 
-import "github.com/llm-d/llm-d-inference-sim/pkg/api"
+import (
+	"fmt"
 
-// EmbeddingInputLimit embeds every token of every input. SGLang's embeddings
-// request has no truncate_prompt_tokens, so that field is ignored whatever it
-// holds. docs/engine-backends.md lists the input length limit as a gap.
-func (Engine) EmbeddingInputLimit(*api.EmbeddingRequest, int) (func(int, bool) (int, *api.Error), *api.Error) {
-	return func(tokenCount int, _ bool) (int, *api.Error) { return tokenCount, nil }, nil
+	"github.com/valyala/fasthttp"
+
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+)
+
+// EmbeddingInputLimit rejects an input longer than SGLang's input limit.
+// SGLang's embeddings request has no truncate_prompt_tokens, so that field is
+// ignored whatever it holds.
+func (Engine) EmbeddingInputLimit(_ *api.EmbeddingRequest, contextLen int) (func(int, bool) (int, *api.Error), *api.Error) {
+	// SGLang keeps one token for the first output and five more out of the
+	// context length. It does not start when that leaves no room for an input,
+	// so there is no limit to apply then.
+	maxInputLen := contextLen - 6
+	return func(tokenCount int, _ bool) (int, *api.Error) {
+		if tokenCount <= maxInputLen || maxInputLen < 1 {
+			return tokenCount, nil
+		}
+		err := api.NewError(fmt.Sprintf("Input length (%d tokens) exceeds the maximum allowed length (%d tokens). "+
+			"This model's maximum context length is %d tokens on this server. "+
+			"Use a shorter input or enable --allow-auto-truncate.", tokenCount, maxInputLen, maxInputLen),
+			fasthttp.StatusBadRequest, nil)
+		return 0, &err
+	}, nil
 }
