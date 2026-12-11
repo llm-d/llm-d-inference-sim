@@ -113,10 +113,10 @@ type SimContext struct {
 }
 
 // Engine is the part of the active engine the simulator core calls: its
-// configuration checks, its metrics and KV-event formats, and its embeddings
-// input limit. Structurally satisfied by engine.Engine; declared here
-// because pkg/simulator cannot import pkg/engine without closing an import
-// cycle through pkg/communication's tests.
+// configuration checks, its metrics and KV-event formats, its queue-full
+// status, and its embeddings input limit. Structurally satisfied by
+// engine.Engine; declared here because pkg/simulator cannot import pkg/engine
+// without closing an import cycle through pkg/communication's tests.
 type Engine interface {
 	ValidateConfig(cfg *common.Configuration) error
 	NewMetricsAdapter(ctx context.Context, registry *prometheus.Registry,
@@ -127,6 +127,9 @@ type Engine interface {
 	// was started without --fake-metrics. Engines that do not support fake
 	// metrics return nil.
 	NewFakeMetrics() common.FakeMetrics
+	// QueueFullStatus is the HTTP status of a request rejected because the
+	// waiting queue is full.
+	QueueFullStatus() int
 	// EmbeddingInputLimit is documented on engine.Engine.
 	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }

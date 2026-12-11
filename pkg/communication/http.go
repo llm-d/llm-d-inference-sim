@@ -464,14 +464,20 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 // the status code can no longer change afterwards. Peeking lets a request
 // that fails before producing any content (e.g. queue full, or a validation
 // error caught only once processing starts) still be reported with its real
-// HTTP status instead of being forced into a 200 SSE error frame. It reports
-// whether it handed the response to sendStream.
+// HTTP status instead of being forced into a 200 SSE error frame, unless the
+// engine sends that error in band. It reports whether it handed the response
+// to sendStream.
 func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
 	respBuilder responseBuilder, numChoices int, abort context.CancelFunc) bool {
 	first := <-channel.Channel
 	if first != nil && first.Err != nil {
-		c.sendError(ctx, first.Err, false)
-		return false
+		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(string(ctx.Path()))) {
+			c.sendError(ctx, first.Err, false)
+			return false
+		}
+		// The request has failed: stop its other sub-requests without waiting
+		// for the client to read the error frame.
+		abort()
 	}
 
 	ctx.SetStatusCode(fasthttp.StatusOK)
