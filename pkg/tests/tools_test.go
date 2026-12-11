@@ -450,8 +450,12 @@ var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func
 				chunk = stream.Current()
 				for _, choice := range chunk.Choices {
 					if choice.Delta.Role != "" {
+						Expect(role).To(BeEmpty(), "only the opening delta carries a role")
+						Expect(choice.Delta.JSON.Content.Raw()).To(Equal(`""`))
+						Expect(choice.Delta.ToolCalls).To(BeEmpty())
 						role = choice.Delta.Role
 					} else if choice.FinishReason == "" || choice.FinishReason == common.ToolsFinishReason {
+						Expect(choice.Delta.JSON.Content.Raw()).To(Equal(respjson.Omitted))
 						toolCalls := choice.Delta.ToolCalls
 						Expect(toolCalls).To(HaveLen(1))
 						tc := toolCalls[0]
@@ -476,6 +480,7 @@ var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func
 				}
 				Expect(string(chunk.Object)).To(Equal(api.ChatCompletionChunkObject))
 			}
+			Expect(stream.Err()).NotTo(HaveOccurred())
 
 			Expect(numberOfChunksWithUsage).To(Equal(1))
 			Expect(chunk.Usage.PromptTokens).To(Equal(userMsgTokens))
@@ -483,6 +488,7 @@ var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func
 			Expect(chunk.Usage.TotalTokens).To(Equal(chunk.Usage.PromptTokens + chunk.Usage.CompletionTokens))
 
 			Expect(role).Should(Equal("assistant"))
+			Expect(args).NotTo(BeEmpty())
 
 			for functionName, callArgs := range args {
 				joinedArgs := strings.Join(callArgs, "")

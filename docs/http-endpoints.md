@@ -86,6 +86,13 @@ Structure of requests/responses
 	            - id
               - type
               - index (sglang only; vLLM sends it only in streamed deltas)
+          - delta (streaming only; takes the place of `message` in each streamed choice)
+            - before a choice's first token batch, the simulator sends `delta:{"role":"assistant","content":""}`
+              with `finish_reason:null` on the choice. With the default `add_generation_prompt=true` and response
+              role `assistant`, vLLM v0.34.0 opens each choice the same way. Choices producing no token batch,
+              including `cache_threshold` responses, have no opener.
+            - subsequent deltas omit `role`. They may contain text, reasoning, tool calls or structured content.
+              Ordinary text ends with `delta:{}` and a finish reason. Usage-only chunks have `choices:[]`.
           - logprobs
             - content
               - token
