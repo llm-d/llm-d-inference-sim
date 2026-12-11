@@ -1,0 +1,9 @@
+# vllm/vllm-openai:v0.34.0 /metrics before any request, model Qwen/Qwen3-0.6B.
+# The engine="0" label is dropped: the simulator does not export it.
+# HELP vllm:request_success_total Count of successfully processed requests.
+# TYPE vllm:request_success_total counter
+vllm:request_success_total{finished_reason="stop",model_name="Qwen/Qwen3-0.6B"} 0.0
+vllm:request_success_total{finished_reason="length",model_name="Qwen/Qwen3-0.6B"} 0.0
+vllm:request_success_total{finished_reason="abort",model_name="Qwen/Qwen3-0.6B"} 0.0
+vllm:request_success_total{finished_reason="error",model_name="Qwen/Qwen3-0.6B"} 0.0
+vllm:request_success_total{finished_reason="repetition",model_name="Qwen/Qwen3-0.6B"} 0.0

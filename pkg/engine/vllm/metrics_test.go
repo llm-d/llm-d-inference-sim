@@ -25,6 +25,7 @@ package vllm
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -117,6 +118,17 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			Expect(testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected),
 				VLLMNumPreemptionsTotalMetricName, VLLMPromptTokensBySourceTotalMetricName,
 				VLLMPromptTokensCachedTotalMetricName)).To(Succeed())
+		})
+
+		It("exports the same request_success_total series as vLLM before the first request", func() {
+			cfg := newTestConfig()
+			cfg.DisplayModelName = "Qwen/Qwen3-0.6B"
+			adapter, _ := newTestAdapter(cfg)
+
+			golden, err := os.Open("testdata/vllm-request-success-startup.prom")
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(golden.Close)
+			Expect(testutil.GatherAndCompare(adapter.registry, golden, VLLMSuccessTotalMetricName)).To(Succeed())
 		})
 	})
 
@@ -226,7 +238,11 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			expected := fmt.Sprintf(`
 # HELP vllm:request_success_total Count of successfully processed requests.
 # TYPE vllm:request_success_total counter
-vllm:request_success_total{finished_reason="stop",model_name=%q} 1
+vllm:request_success_total{finished_reason="abort",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="error",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="length",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="repetition",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="stop",model_name=%[1]q} 1
 `, common.TestModelName)
 			Eventually(func() error {
 				return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected), VLLMSuccessTotalMetricName)
@@ -241,7 +257,11 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			expected := fmt.Sprintf(`
 # HELP vllm:request_success_total Count of successfully processed requests.
 # TYPE vllm:request_success_total counter
-vllm:request_success_total{finished_reason="stop",model_name=%q} 1
+vllm:request_success_total{finished_reason="abort",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="error",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="length",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="repetition",model_name=%[1]q} 0
+vllm:request_success_total{finished_reason="stop",model_name=%[1]q} 1
 `, common.TestModelName)
 			Eventually(func() error {
 				return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected), VLLMSuccessTotalMetricName)
@@ -477,7 +497,7 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
 			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(secondTotal)))
 			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")).Should(Equal(float64(1)))
 			Expect(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "length")()).To(Equal(float64(0)))
-			Expect(testutil.CollectAndCount(adapter.requestSuccessTotal)).To(Equal(len(common.RequiredFinishReasons)))
+			Expect(testutil.CollectAndCount(adapter.requestSuccessTotal)).To(Equal(len(vllmFinishReasons)))
 
 			Expect(adapter.ttft).To(BeIdenticalTo(ttft))
 			Expect(adapter.promptTokensTotal).To(BeIdenticalTo(promptTokensTotal))

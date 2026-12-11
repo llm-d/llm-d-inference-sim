@@ -910,14 +910,15 @@ var _ = Describe("Fake metrics", Ordered, withEngine(vllmEngine, func() {
 			eventuallyThenConsistentlyMetrics(client, func(g Gomega, metricsData string) {
 				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`vllm:request_success_total{finished_reason="stop",model_name="%s"} 7`, common.TestModelName)))
 				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`vllm:request_success_total{finished_reason="length",model_name="%s"} 0`, common.TestModelName)))
-				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`vllm:request_success_total{finished_reason="tool_calls",model_name="%s"} 0`, common.TestModelName)))
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`vllm:request_success_total{finished_reason="abort",model_name="%s"} 0`, common.TestModelName)))
+				g.Expect(metricsData).NotTo(ContainSubstring(`finished_reason="tool_calls"`))
 				g.Expect(metricsData).To(ContainSubstring(`vllm:lora_requests_info{max_lora="1",running_lora_adapters="lora3",waiting_lora_adapters=""} 2.000000001e+09`))
 				g.Expect(metricsData).NotTo(ContainSubstring("lora1"))
 			})
 
 			fakeMetrics := getFakeMetricsConfig(client)
 			Expect(fakeMetrics["request-success-total"]).To(MatchJSON(
-				`{"stop":7,"length":0,"tool_calls":0,"remote_decode":0,"cache_threshold":0}`))
+				`{"stop":7,"length":0,"abort":0,"error":0,"repetition":0}`))
 			Expect(fakeMetrics["loras"]).To(MatchJSON(`[{"running":"lora3","waiting":"","timestamp":2000000001}]`))
 		})
 

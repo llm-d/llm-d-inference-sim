@@ -281,11 +281,11 @@ var _ = Describe("Simulator configuration", func() {
 		RequestParamsMaxTokens:     []int{128, 256, 512},
 		RequestMaxGenerationTokens: []int{0, 0, 10, 20},
 		RequestSuccessTotal: map[string]int64{
-			common.StopFinishReason:           20,
-			common.LengthFinishReason:         0,
-			common.ToolsFinishReason:          0,
-			common.RemoteDecodeFinishReason:   0,
-			common.CacheThresholdFinishReason: 0,
+			common.StopFinishReason:       20,
+			common.LengthFinishReason:     0,
+			common.AbortFinishReason:      0,
+			common.ErrorFinishReason:      0,
+			common.RepetitionFinishReason: 0,
 		},
 	}
 	test = testCase{
