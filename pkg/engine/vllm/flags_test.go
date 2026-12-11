@@ -1584,6 +1584,30 @@ var _ = Describe("Setting names", func() {
 	})
 })
 
+var _ = Describe("reasoning parser setting", func() {
+	It("defaults off and accepts the vLLM flag", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeFalse())
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--enable-reasoning-parser"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeTrue())
+	})
+
+	It("allows the flag to override the YAML value", func() {
+		path := writeConfig("model: " + common.TestModelName + "\nenable-reasoning-parser: true\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeTrue())
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--no-enable-reasoning-parser"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnableReasoningParser).To(BeFalse())
+	})
+})
+
 var _ = Describe("fake metrics YAML", func() {
 	It("reads the total token counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`

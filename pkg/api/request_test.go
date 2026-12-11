@@ -377,6 +377,31 @@ var _ = Describe("InputMessage PlainText with content types", func() {
 })
 
 var _ = Describe("ResponsesRequest tools and function call input", func() {
+
+	DescribeTable("coerces parallel_tool_calls using the upstream boolean forms",
+		func(values []string, expected bool) {
+			for _, value := range values {
+				var req ResponsesRequest
+				body := []byte(`{"input":"hello","parallel_tool_calls":` + value + `}`)
+				Expect(json.Unmarshal(body, &req)).To(Succeed(), "parallel_tool_calls: %s", value)
+				Expect(req.ParallelToolCalls).To(HaveValue(Equal(expected)), "parallel_tool_calls: %s", value)
+			}
+		},
+		Entry("false", []string{`false`, `0`, `-0.0`, `"0"`, `"f"`, `"FALSE"`, `"n"`, `"no"`, `"off"`}, false),
+		Entry("true", []string{`true`, `1`, `1.0`, `1e0`, `"1"`, `"t"`, `"true"`, `"Y"`, `"yes"`, `"ON"`}, true),
+	)
+
+	DescribeTable("clears parallel_tool_calls on a reused request",
+		func(body string) {
+			var req ResponsesRequest
+			Expect(json.Unmarshal([]byte(`{"input":"hello","parallel_tool_calls":false}`), &req)).To(Succeed())
+			Expect(json.Unmarshal([]byte(body), &req)).To(Succeed())
+			Expect(req.ParallelToolCalls).To(BeNil())
+		},
+		Entry("when omitted", `{"input":"hello"}`),
+		Entry("when null", `{"input":"hello","parallel_tool_calls":null}`),
+	)
+
 	It("unmarshals flat function tools and tool_choice", func() {
 		jsonData := []byte(`{
 			"model": "m",
@@ -400,6 +425,24 @@ var _ = Describe("ResponsesRequest tools and function call input", func() {
 		Expect(req.Tools[0].Function.Name).To(Equal("get_weather"))
 		Expect(req.Tools[0].Function.Parameters["type"]).To(Equal("object"))
 		Expect(req.GetTools()).To(HaveLen(1))
+	})
+
+	It("clears echoed tools when reusing a request", func() {
+		var req ResponsesRequest
+		var resp ResponsesResponse
+		Expect(json.Unmarshal([]byte(`{"input":"hello","tools":[{"name":"lookup","parameters":{"type":"object"},"strict":true}]}`), &req)).To(Succeed())
+		Expect(req.Tools).To(HaveLen(1))
+		tool := req.Tools[0]
+		resp.SetToolSettings(&req)
+		Expect(json.Marshal(resp.Tools)).To(MatchJSON(`[{"type":"function","name":"lookup","parameters":{"type":"object"},"strict":true}]`))
+
+		Expect(json.Unmarshal([]byte(`{"input":"another request"}`), &req)).To(Succeed())
+		resp.SetToolSettings(&req)
+		Expect(json.Marshal(resp.Tools)).To(MatchJSON(`[]`))
+
+		req.Tools = []Tool{tool}
+		resp.SetToolSettings(&req)
+		Expect(json.Marshal(resp.Tools)).To(MatchJSON(`[{"type":"function","name":"lookup","parameters":{"type":"object"}}]`))
 	})
 
 	It("unmarshals function_call and function_call_output input items", func() {

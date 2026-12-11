@@ -35,6 +35,8 @@ const (
 	topicNameSeparator = "@"
 )
 
+var errCapacity = errors.New(capacityError)
+
 // Request defines the interface for requests that can be stored in the block cache
 // contains sub-set of openai server api request fields that are relevant for the block cache
 type Request interface {
@@ -196,6 +198,75 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		return 0, fmt.Errorf("request already exists for id %s", req.GetRequestID())
 	}
 
+	numCached, err := bc.storeBlocks(req, nil, blockHashes, blockTokens)
+	if err != nil {
+		return 0, err
+	}
+
+	// store the request mapping
+	// store blockKeys and not only plain uint64
+	bc.requestToBlocks[req.GetRequestID()] = make([]blockKey, len(blockHashes))
+	for i, blockHash := range blockHashes {
+		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
+		bc.requestToBlocks[req.GetRequestID()][i] = bKey
+	}
+
+	return numCached, nil
+}
+
+// requestBlocks returns the number of blocks associated with a request and the
+// last block hash. If the request does not exist, returns false in the third
+// return value
+func (bc *blockCache) requestBlocks(requestID string) (count int, last uint64, exists bool) {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	blocks, requestExists := bc.requestToBlocks[requestID]
+	if requestExists && len(blocks) > 0 {
+		return len(blocks), blocks[len(blocks)-1].hash, true
+	}
+	return 0, 0, requestExists
+}
+
+// appendBlocks adds new blocks to the cache for a request, and updates the
+// request's block list.
+// numCached is the block count the caller read before computing the new
+// blocks; if the request's blocks changed since, nothing is stored.
+func (bc *blockCache) appendBlocks(req Request, parent *uint64, numCached int, blockHashes []uint64, blockTokens [][]uint32) error {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
+	if bc.disabled {
+		bc.logger.V(logging.TRACE).Info("KV cache is disabled, blocks are not added to the kv cache")
+		return nil
+	}
+
+	blocks, requestExists := bc.requestToBlocks[req.GetRequestID()]
+	if !requestExists || len(blocks) != numCached {
+		return nil
+	}
+
+	_, err := bc.storeBlocks(req, parent, blockHashes, blockTokens)
+	if err != nil {
+		if errors.Is(err, errCapacity) {
+			// the missing blocks are retried on the next token
+			bc.logger.V(logging.DEBUG).Info("KV cache full, generated blocks not stored", "request-id", req.GetRequestID())
+			return nil
+		}
+		return err
+	}
+
+	for _, blockHash := range blockHashes {
+		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
+		bc.requestToBlocks[req.GetRequestID()] = append(bc.requestToBlocks[req.GetRequestID()], bKey)
+	}
+
+	return nil
+}
+
+// storeBlocks adds the given blocks to the cache and returns how many were
+// already cached. parent is the hash of the block before them, or nil if they
+// start the chain. The caller must hold bc.mu.
+func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uint64, blockTokens [][]uint32) (numCached int, err error) {
 	if len(blockHashes) != len(blockTokens) {
 		return 0, fmt.Errorf("invalid input parameters, %d block hashes, %d block tokens", len(blockHashes), len(blockTokens))
 	}
@@ -241,7 +312,7 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 	}
 
 	if len(bc.usedBlocks)+len(blocksToAdd)+len(blockToMoveToUsed) > bc.maxBlocks {
-		return 0, errors.New(capacityError)
+		return 0, errCapacity
 	}
 
 	// for blocks that are already in use - update the reference
@@ -287,6 +358,8 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		if lastCachedIdx >= 0 {
 			ph := blockHashes[lastCachedIdx]
 			parentHash = &ph
+		} else {
+			parentHash = parent
 		}
 		// The salt belongs to the request's first block only; a store event that
 		// continues a cached prefix inherits it through the parent hash.
@@ -304,14 +377,6 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 				LoraID:     req.GetLoraID(),
 				CacheSalt:  cacheSalt,
 			}, bc.logger)
-	}
-
-	// store the request mapping
-	// store blockKeys and not only plain uint64
-	bc.requestToBlocks[req.GetRequestID()] = make([]blockKey, len(blockHashes))
-	for i, blockHash := range blockHashes {
-		bKey := blockKey{hash: blockHash, modelName: req.GetDisplayedModel()}
-		bc.requestToBlocks[req.GetRequestID()][i] = bKey
 	}
 
 	if bc.metrics != nil {

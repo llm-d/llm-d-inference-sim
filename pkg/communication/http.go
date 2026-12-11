@@ -155,7 +155,10 @@ func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
 
 // HandleChatCompletions http handler for /v1/chat/completions
 func (c *Communication) HandleChatCompletions(ctx *fasthttp.RequestCtx) {
-	c.handleHTTP(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{transport: c.transport}, ctx)
+	cfg := c.runtime.Config()
+	c.handleHTTP(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{
+		transport: c.transport, includeReasoningUsage: cfg.EngineName == "sglang" || cfg.EnableReasoningParser,
+	}, ctx)
 }
 
 // HandleTextCompletions http handler for /v1/completions

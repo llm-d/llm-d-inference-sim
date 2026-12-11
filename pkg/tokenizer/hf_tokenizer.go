@@ -145,10 +145,10 @@ func (hft *HFTokenizer) renderServesTokenize() bool {
 		var statusErr *RenderStatusError
 		isStatus := errors.As(err, &statusErr) && statusErr.StatusCode < http.StatusInternalServerError
 		if !isStatus && !errors.Is(err, errVersionBody) {
-			hft.logger.Error(err, "failed to read the render service version, rendering this /tokenize request")
+			hft.logger.Error(err, "failed to read the render service version, rendering instead of calling /tokenize")
 			return false
 		}
-		hft.logger.V(logging.WARN).Info("render service has no usable /version, rendering /tokenize requests",
+		hft.logger.V(logging.WARN).Info("render service has no usable /version, rendering instead of calling /tokenize",
 			"error", err.Error())
 	} else {
 		supported = versionAtLeast(version, minTokenizeVersion)

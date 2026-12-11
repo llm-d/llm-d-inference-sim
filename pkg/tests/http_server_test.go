@@ -1566,6 +1566,126 @@ func TestRenderEndpointsRenderError(t *testing.T) {
 	}
 }
 
+func TestEmbeddingsRenderBadRequest(t *testing.T) {
+	const badRequest = `{"error":{"message":"bad input","type":"BadRequestError","param":"prompt","code":400}}`
+	g := NewWithT(t)
+	renderPaths := make(chan string, 4)
+	render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+			return
+		}
+		renderPaths <- r.URL.Path
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(badRequest))
+	}))
+	t.Cleanup(render.Close)
+	sim, client := startDecisionTestServer(t, vllmEngine)
+	hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+		time.Second, time.Second)
+	g.Expect(err).NotTo(HaveOccurred())
+	sim.Context.Tokenizer = hft
+
+	resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
+		strings.NewReader(`{"model":"`+common.TestModelName+`","input":"hi"}`))
+	g.Expect(err).NotTo(HaveOccurred())
+	defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+	body, err := io.ReadAll(resp.Body)
+	g.Expect(err).NotTo(HaveOccurred())
+	close(renderPaths)
+	var paths []string
+	for p := range renderPaths {
+		paths = append(paths, p)
+	}
+	g.Expect(paths).To(Equal([]string{"/tokenize"}))
+	g.Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), string(body))
+	apiErr := apiErrorFromBody(body)
+	g.Expect(apiErr.Message).To(Equal("bad input"))
+	g.Expect(apiErr.Param).To(HaveValue(Equal("prompt")))
+}
+
+func TestEmbeddingsTextThroughRenderTokenize(t *testing.T) {
+	const fullWindow = `{"error":{"message":"max_tokens must be at least 1, got 0. (parameter=max_tokens, value=0)",` +
+		`"type":"BadRequestError","param":"max_tokens","code":400}}`
+	const overWindow = `{"error":{"message":"This model's maximum context length is 4 tokens. However, your prompt ` +
+		`contains at least 5 input tokens, which exceeds this limit even without any output tokens. ` +
+		`Please reduce the length of the input prompt. (parameter=input_tokens, value=5)",` +
+		`"type":"BadRequestError","param":"input_tokens","code":400}}`
+	for _, tc := range []struct {
+		name         string
+		renderTokens []uint32
+		fields       string
+		wantStatus   int
+		wantTokens   []uint32
+		wantMessage  string
+	}{
+		{name: "text_at_the_window", renderTokens: []uint32{11, 12, 13, 14}, fields: `"input":"hi"`,
+			wantStatus: http.StatusOK, wantTokens: []uint32{11, 12, 13, 14}},
+		{name: "text_over_the_window", renderTokens: []uint32{11, 12, 13, 14, 15, 16}, fields: `"input":"hi"`,
+			wantStatus: http.StatusBadRequest, wantMessage: "your prompt contains at least 5 input tokens"},
+		{name: "text_over_the_window_truncated", renderTokens: []uint32{11, 12, 13, 14, 15, 16},
+			fields: `"input":"hi","truncate_prompt_tokens":-1`, wantStatus: http.StatusOK, wantTokens: []uint32{11, 12, 13, 14}},
+		{name: "text_truncated_below_the_window", renderTokens: []uint32{11, 12, 13, 14, 15, 16},
+			fields: `"input":"hi","truncate_prompt_tokens":2`, wantStatus: http.StatusOK, wantTokens: []uint32{11, 12}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			tokenizeBodies := make(chan string, 4)
+			render := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/version":
+					_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+				case "/tokenize":
+					body, _ := io.ReadAll(r.Body)
+					tokenizeBodies <- string(body)
+					tokens, _ := json.Marshal(tc.renderTokens)
+					_, _ = fmt.Fprintf(w, `{"count":%d,"max_model_len":4,"tokens":%s}`, len(tc.renderTokens), tokens)
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+					if len(tc.renderTokens) == 4 {
+						_, _ = w.Write([]byte(fullWindow))
+					} else {
+						_, _ = w.Write([]byte(overWindow))
+					}
+				}
+			}))
+			t.Cleanup(render.Close)
+			sim, client := startDecisionTestServer(t, vllmEngine, "--max-model-len", "4")
+			hft, err := tokenizer.NewHFTokenizer(context.Background(), klog.Background(), render.URL, common.TestModelName,
+				time.Second, time.Second)
+			g.Expect(err).NotTo(HaveOccurred())
+			sim.Context.Tokenizer = hft
+
+			resp, err := client.Post("http://localhost/v1/embeddings", "application/json",
+				strings.NewReader(`{"model":"`+common.TestModelName+`","dimensions":8,`+tc.fields+`}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			defer func() { g.Expect(resp.Body.Close()).To(Succeed()) }()
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
+			close(tokenizeBodies)
+			var bodies []string
+			for b := range tokenizeBodies {
+				bodies = append(bodies, b)
+			}
+			g.Expect(bodies).To(HaveLen(1))
+			g.Expect(bodies[0]).To(MatchJSON(`{"model":"` + common.TestModelName + `","prompt":"hi"}`))
+			g.Expect(resp.StatusCode).To(Equal(tc.wantStatus), string(body))
+			if tc.wantStatus != http.StatusOK {
+				g.Expect(apiErrorFromBody(body).Message).To(ContainSubstring(tc.wantMessage))
+				return
+			}
+			var embeddings struct {
+				Data  []struct{ Embedding []float32 }
+				Usage api.EmbeddingResponseUsage
+			}
+			g.Expect(json.Unmarshal(body, &embeddings)).To(Succeed())
+			g.Expect(embeddings.Usage.PromptTokens).To(Equal(len(tc.wantTokens)))
+			g.Expect(embeddings.Data).To(HaveLen(1))
+			g.Expect(embeddings.Data[0].Embedding).To(Equal(common.BuildStubEmbedding(tc.wantTokens, 8)))
+		})
+	}
+}
+
 func startDecisionTestServer(t *testing.T, engineName string, extraArgs ...string) (*simulator.Simulator, *http.Client) {
 	t.Helper()
 	g := NewWithT(t)

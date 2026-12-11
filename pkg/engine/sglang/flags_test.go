@@ -94,6 +94,7 @@ var _ = Describe("Configuration", func() {
 		// in particular is not inert: it drops /v1/embeddings and changes which
 		// dataset serves responses.
 		Entry("enable-sleep-mode", "enable-sleep-mode: true\n", "enable-sleep-mode"),
+		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 	)
 
@@ -105,6 +106,7 @@ var _ = Describe("Configuration", func() {
 			Expect(err).To(MatchError(ContainSubstring("unknown flag")))
 		},
 		Entry("enable-sleep-mode", "--enable-sleep-mode"),
+		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 	)
 

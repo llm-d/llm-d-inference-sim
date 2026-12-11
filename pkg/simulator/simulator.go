@@ -397,6 +397,9 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	if serverErr := endpoint.ValidateN(req, s.Context.Config().MaxNSequences); serverErr != nil {
 		return 0, false, nil, serverErr, false
 	}
+	if serverErr := endpoint.ValidatePromptCount(req, s.Context.Config().MaxCompletionPrompts); serverErr != nil {
+		return 0, false, nil, serverErr, false
+	}
 
 	// Single shared channel for all sub-requests; each stamps its ChoiceIdx on
 	// responses and calls signalDone when finished. A watcher goroutine closes
@@ -506,6 +509,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
 		} else {
 			interval := s.Context.Config().StreamInterval
+			kvcacheEnabled := s.Context.Config().KVCache.EnableKVCache
 			buf := &api.Tokenized{Tokens: []uint32{}, Strings: []string{}}
 			// The first token is sent alone, the rest are grouped into chunks of up to interval tokens.
 			// A chunk never spans two tool calls.
@@ -535,10 +539,15 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						buf.Strings = append(buf.Strings, respCtx.ResponseTokens().Strings[i])
 					}
 					generated++
+
+					if kvcacheEnabled {
+						reqCtx.KVCacheOnTokenGenerated(respCtx.ResponseTokens().Tokens[:i])
+					}
 					flush(i, n, nil, i == n-1)
 				}
 			} else {
 				toolCalls := respCtx.ToolCalls()
+				var emitted []uint32
 				for tcIdx, tc := range toolCalls {
 					// Tool calls are only supported in HTTP at the moment, so we assume that we always
 					// have string tokenized arguments
@@ -554,6 +563,11 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						buf.Tokens = append(buf.Tokens, token)
 						buf.Strings = append(buf.Strings, args.Strings[i])
 						generated++
+
+						if kvcacheEnabled {
+							reqCtx.KVCacheOnTokenGenerated(emitted)
+							emitted = append(emitted, token)
+						}
 						flush(i, n, &toolCalls[tcIdx], tcIdx == len(toolCalls)-1 && i == n-1)
 					}
 				}

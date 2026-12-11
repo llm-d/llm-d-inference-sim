@@ -162,6 +162,74 @@ func (h *KVCacheHelper) OnRequestStart(req api.Request, minHitRate float64) (sta
 	return stats, started, nil
 }
 
+// OnTokenGenerated caches the blocks completed by the request's prompt and
+// outputTokens, the output tokens already fed back as input. The last emitted
+// token is never fed back, so callers exclude it.
+func (h *KVCacheHelper) OnTokenGenerated(req api.Request, outputTokens []uint32) error {
+	prompt := req.TokenizedPrompt().Tokens
+	numCached, lastHash, exists := h.blockCache.requestBlocks(req.GetRequestID())
+
+	if !exists {
+		return nil
+	}
+
+	numNewBlocks := (len(outputTokens)+len(prompt))/h.blockSize - numCached
+	if numNewBlocks <= 0 {
+		return nil
+	}
+
+	h.logger.V(logging.TRACE).Info("KV cache - appending new block", "request-id", req.GetRequestID())
+
+	allTokens := make([]uint32, 0, len(prompt)+len(outputTokens))
+	allTokens = append(allTokens, prompt...)
+	allTokens = append(allTokens, outputTokens...)
+	newTokens := allTokens[numCached*h.blockSize : (numCached+numNewBlocks)*h.blockSize]
+
+	var extraFeatures []*kvblock.BlockExtraFeatures
+	mmFeatures := req.MMFeatures()
+	if mmFeatures != nil {
+		extraFeatures = kvblock.ComputeBlockExtraFeatures(
+			mmFeatures.MMHashes, h.convertMMPlaceholders(mmFeatures.MMPlaceholders),
+			h.blockSize, (numCached+numNewBlocks)*h.blockSize)
+		if extraFeatures != nil {
+			extraFeatures = extraFeatures[numCached:]
+		}
+	}
+
+	rootHash := kvblock.EmptyBlockHash
+	if salt := req.GetCacheSalt(); salt != nil {
+		rootHash = h.saltedRootHash(req.GetDisplayedModel(), *salt)
+	}
+
+	parent := rootHash
+	if numCached > 0 {
+		parent = kvblock.BlockHash(lastHash)
+	}
+
+	blockKeys, err := h.tokensProcessor.TokensToKVBlockKeys(parent, newTokens, req.GetDisplayedModel(), extraFeatures)
+	if err != nil {
+		return fmt.Errorf("failed to convert tokens to block keys: %w", err)
+	}
+
+	blockHashes := make([]uint64, len(blockKeys))
+	blockTokens := make([][]uint32, len(blockKeys))
+	for i, key := range blockKeys {
+		blockHashes[i] = uint64(key)
+		blockTokens[i] = newTokens[i*h.blockSize : (i+1)*h.blockSize]
+	}
+
+	var eventParent *uint64
+	if numCached > 0 {
+		eventParent = &lastHash
+	}
+	err = h.blockCache.appendBlocks(req, eventParent, numCached, blockHashes, blockTokens)
+	if err != nil {
+		return fmt.Errorf("failed to append block to cache: %w", err)
+	}
+
+	return nil
+}
+
 // hitRate is the fraction of a prompt of promptTokens tokens that is cached,
 // or 0 for an empty prompt.
 func hitRate(cachedTokens, promptTokens int) float64 {

@@ -51,7 +51,7 @@ type Tokenizer interface {
 	RenderMessages(messages []api.Message, tools api.RenderTools, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error)
 	// Detokenize converts token IDs back to text
 	Detokenize(tokenIDs []uint32) (string, error)
-	// Tokenize serves a /tokenize request and returns token IDs and string tokens
+	// Tokenize returns the token IDs and string tokens of a prompt or of messages, the way /tokenize does
 	Tokenize(req api.TokenizeRequest) ([]uint32, []string, error)
 }
 

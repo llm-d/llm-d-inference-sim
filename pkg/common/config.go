@@ -270,6 +270,9 @@ type Configuration struct {
 	// X-Reasoning-Percentage request header overrides it for a single request,
 	// and POST /admin/config can change it at runtime.
 	ReasoningPercentage int `yaml:"reasoning-percentage" json:"reasoning-percentage" admin:"configurable"`
+	// EnableReasoningParser controls vLLM-style completion token details.
+	// ReasoningPercentage controls the emitted split independently.
+	EnableReasoningParser bool `yaml:"-" json:"enable-reasoning-parser"`
 
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
@@ -279,6 +282,8 @@ type Configuration struct {
 	MaxNSequences int `yaml:"max-n-sequences" json:"max-n-sequences" admin:"configurable"`
 	// MaxImagesPerRequest is the largest n a /v1/images/generations request may ask for. Default is 10.
 	MaxImagesPerRequest int `yaml:"max-images-per-request" json:"max-images-per-request" admin:"configurable"`
+	// MaxCompletionPrompts is the largest number of prompts a /v1/completions request may carry. Default is 128.
+	MaxCompletionPrompts int `yaml:"max-completion-prompts" json:"max-completion-prompts" admin:"configurable"`
 	// MaxEmbeddingDimensions is the largest dimensions a /v1/embeddings request may ask for. Default is 65536.
 	MaxEmbeddingDimensions int `yaml:"max-embedding-dimensions" json:"max-embedding-dimensions" admin:"configurable"`
 
@@ -547,6 +552,7 @@ func NewConfig() *Configuration {
 		DefaultEmbeddingDimensions: 384,
 		MaxNSequences:              128,
 		MaxImagesPerRequest:        10,
+		MaxCompletionPrompts:       128,
 		MaxEmbeddingDimensions:     65536,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
@@ -911,6 +917,10 @@ func (c *Configuration) validate() error {
 
 	if c.MaxImagesPerRequest < 1 {
 		return errors.New("max images per request must be at least 1")
+	}
+
+	if c.MaxCompletionPrompts < 1 {
+		return errors.New("max completion prompts must be at least 1")
 	}
 
 	if c.MaxEmbeddingDimensions < c.DefaultEmbeddingDimensions {

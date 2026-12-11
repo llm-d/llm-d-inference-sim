@@ -947,6 +947,7 @@ func checkSimSleeping(client *http.Client, expectedToSleep bool) {
 func sendTextCompletionsRequest(ctx context.Context, client *http.Client) {
 	message := "aa bb cc dd ee ff gg hh ii jj aa bb cc dd ee ff gg hh ii jj"
 	openaiclient, params := getOpenAIClientAndTextParams(client, common.QwenModelName, message, false)
+	params.MaxTokens = openai.Int(1)
 	resp, err := openaiclient.Completions.New(ctx, params)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(resp).NotTo(gomega.BeNil())

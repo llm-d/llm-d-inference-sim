@@ -32,6 +32,8 @@ It does not serve the render endpoints (`/v1/completions/render`, `/v1/chat/comp
 `/v1/chat/completions/derender`), which SGLang does not have. `/tokenize` and `/v1/messages/count_tokens`
 are served.
 
+`/v1/embeddings` does not check the length of an input: SGLang's own input length limit is not simulated.
+
 The experimental SGLang backend does not apply strict request validation. Its
 `NewRequestValidator` hook returns no validator, so the completion endpoints retain their
 ordinary request checks even when `strict` is enabled in the configuration.
@@ -63,6 +65,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateMessagesDeltaUsage` | Fields the usage of a streamed `/v1/messages` `message_delta` event carries beyond `output_tokens` (vLLM adds the input fields of the full usage; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `NewMetricsAdapter` | Prometheus metric names, labels, and the fake-metrics schema | [metrics.go](../pkg/engine/vllm/metrics.go), [fakemetrics.go](../pkg/engine/vllm/fakemetrics.go), [sglang/fakemetrics.go](../pkg/engine/sglang/fakemetrics.go) |
 | `NewKVEventEncoder` | The wire format of a single KV-cache event | [kvevents.go](../pkg/engine/vllm/kvevents.go) |
+| `EmbeddingInputLimit` | The engine's own `/v1/embeddings` parameters, how many tokens of each input are embedded, and the rejection of an input (vLLM applies `truncate_prompt_tokens` and then rejects an input longer than the context window; SGLang embeds every token) | [embeddings.go](../pkg/engine/vllm/embeddings.go), [sglang/embeddings.go](../pkg/engine/sglang/embeddings.go) |
 
 A `Configuration` group can be engine-owned even though the struct lives in `pkg/common`: `lora` and
 `kvcache` are declared there so the core can read them, but their defaults, flag names, YAML keys, and
@@ -149,7 +152,8 @@ stream with no terminator, where the other routes send a bare `data:` frame foll
 
 What an error body *says* is not engine-specific. The message wording and the `param` field are the
 simulator's own, so SGLang's `The model 'x' does not exist` with `"param": "model"` reads as
-``The model `x` does not exist.`` with a null param.
+``The model `x` does not exist.`` with a null param. The exception is a hook for a rule only its engine has, such as
+`EmbeddingInputLimit`, which may return that engine's own message and `param`.
 
 
 ## Adding an engine

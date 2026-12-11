@@ -23,6 +23,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 const (
@@ -828,7 +831,11 @@ type ResponsesRequest struct {
 	// Tools is a list of tools the model may call (Responses flat function schema, normalized to Tool).
 	Tools []Tool `json:"tools,omitempty"`
 	// ToolChoice controls which (if any) tool is called by the model.
-	ToolChoice ToolChoice `json:"tool_choice,omitzero"`
+	ToolChoice        ToolChoice `json:"tool_choice,omitzero"`
+	ParallelToolCalls *bool      `json:"parallel_tool_calls,omitempty"`
+
+	// Keep Responses-only wire metadata on this request, separate from the tools used for generation.
+	responseTools []responses.FunctionToolParam
 }
 
 var _ Request = (*ResponsesRequest)(nil)
@@ -1028,9 +1035,14 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		TopLogprobs        *int            `json:"top_logprobs,omitempty"`
 		Tools              json.RawMessage `json:"tools,omitempty"`
 		ToolChoice         ToolChoice      `json:"tool_choice,omitzero"`
+		ParallelToolCalls  json.RawMessage `json:"parallel_tool_calls,omitempty"`
 	}
 	var a alias
 	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	parallelToolCalls, err := unmarshalParallelToolCalls(a.ParallelToolCalls)
+	if err != nil {
 		return err
 	}
 	req.baseRequest = a.baseRequest
@@ -1041,13 +1053,17 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	req.Include = a.Include
 	req.TopLogprobs = a.TopLogprobs
 	req.ToolChoice = a.ToolChoice
+	req.ParallelToolCalls = parallelToolCalls
+	req.Tools = nil
+	req.responseTools = nil
 
 	if len(a.Tools) > 0 && string(a.Tools) != nullString {
-		tools, err := unmarshalResponsesTools(a.Tools)
+		tools, responseTools, err := unmarshalResponsesTools(a.Tools)
 		if err != nil {
 			return err
 		}
 		req.Tools = tools
+		req.responseTools = responseTools
 	}
 
 	if len(a.Input) == 0 || string(a.Input) == nullString {
@@ -1084,6 +1100,37 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
+func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+	if len(data) == 0 || string(data) == nullString {
+		return nil, nil
+	}
+
+	var value bool
+	if err := json.Unmarshal(data, &value); err == nil {
+		return &value, nil
+	}
+
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		switch strings.ToLower(text) {
+		case "0", "f", "false", "n", "no", "off":
+			return &value, nil
+		case "1", "t", "true", "y", "yes", "on":
+			value = true
+			return &value, nil
+		}
+	} else {
+		var number float64
+		if err := json.Unmarshal(data, &number); err == nil && (number == 0 || number == 1) {
+			value = number == 1
+			return &value, nil
+		}
+	}
+
+	return nil, errors.New("parallel_tool_calls must be a boolean")
+}
+
 // unmarshalInputItem dispatches a single Responses input array element by its type field.
 func unmarshalInputItem(data []byte) (InputItem, error) {
 	var typeDetector struct {
@@ -1116,52 +1163,68 @@ func unmarshalInputItem(data []byte) (InputItem, error) {
 	}
 }
 
-// unmarshalResponsesTools normalizes Responses flat function tools into nested Tool values.
-// Wire shape: {"type":"function","name":"...","description":"...","parameters":{...}}
-// Also accepts the chat-completions nested shape {"type":"function","function":{...}}.
-func unmarshalResponsesTools(data []byte) ([]Tool, error) {
+// unmarshalResponsesTools accepts flat or legacy nested functions and prepares both tool representations.
+func unmarshalResponsesTools(data []byte) ([]Tool, []responses.FunctionToolParam, error) {
 	var raw []json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("tools must be an array: %w", err)
+		return nil, nil, fmt.Errorf("tools must be an array: %w", err)
+	}
+	type functionTool struct {
+		function
+		Strict json.RawMessage `json:"strict"`
 	}
 	tools := make([]Tool, 0, len(raw))
+	responseTools := make([]responses.FunctionToolParam, 0, len(raw))
 	for _, r := range raw {
-		var nested Tool
-		if err := json.Unmarshal(r, &nested); err == nil && nested.Function.Name != "" {
-			if nested.Type != "" && nested.Type != toolChoiceTypeFunction {
-				return nil, fmt.Errorf("unsupported tool type %q", nested.Type)
+		var nested struct {
+			Type     string       `json:"type"`
+			Function functionTool `json:"function"`
+		}
+		if err := json.Unmarshal(r, &nested); err != nil || nested.Function.Name == "" {
+			var flat struct {
+				Type string `json:"type"`
+				functionTool
 			}
-			if nested.Type == "" {
-				nested.Type = toolChoiceTypeFunction
+			if err := json.Unmarshal(r, &flat); err != nil {
+				return nil, nil, fmt.Errorf("invalid tool entry: %w", err)
 			}
-			tools = append(tools, nested)
-			continue
+			nested.Type = flat.Type
+			nested.Function = flat.functionTool
 		}
-		var flat struct {
-			Type        string         `json:"type"`
-			Name        string         `json:"name"`
-			Description string         `json:"description"`
-			Parameters  map[string]any `json:"parameters"`
+		if nested.Type != "" && nested.Type != toolChoiceTypeFunction {
+			return nil, nil, fmt.Errorf("unsupported tool type %q", nested.Type)
 		}
-		if err := json.Unmarshal(r, &flat); err != nil {
-			return nil, fmt.Errorf("invalid tool entry: %w", err)
+		if nested.Function.Name == "" {
+			return nil, nil, errors.New("tool name is required")
 		}
-		if flat.Type != "" && flat.Type != toolChoiceTypeFunction {
-			return nil, fmt.Errorf("unsupported tool type %q", flat.Type)
+		f := nested.Function.function
+		tools = append(tools, Tool{Type: toolChoiceTypeFunction, Function: f})
+		responseTool := newResponsesFunctionTool(f)
+		if strict := string(nested.Function.Strict); strict == "true" || strict == "false" {
+			responseTool.Strict = param.NewOpt(strict == "true")
 		}
-		if flat.Name == "" {
-			return nil, errors.New("tool name is required")
-		}
-		tools = append(tools, Tool{
-			Type: toolChoiceTypeFunction,
-			Function: function{
-				Name:        flat.Name,
-				Description: flat.Description,
-				Parameters:  flat.Parameters,
-			},
-		})
+		responseTools = append(responseTools, responseTool)
 	}
-	return tools, nil
+	return tools, responseTools, nil
+}
+
+func newResponsesFunctionTool(f function) responses.FunctionToolParam {
+	tool := responses.FunctionToolParam{Name: f.Name, Parameters: f.Parameters}
+	if f.Description != "" {
+		tool.Description = param.NewOpt(f.Description)
+	}
+	return tool
+}
+
+func (req *ResponsesRequest) echoedTools() []responses.FunctionToolParam {
+	if req.responseTools != nil {
+		return req.responseTools
+	}
+	tools := make([]responses.FunctionToolParam, len(req.Tools))
+	for i, tool := range req.Tools {
+		tools[i] = newResponsesFunctionTool(tool.Function)
+	}
+	return tools
 }
 
 func (req *ResponsesRequest) GetTools() []Tool {

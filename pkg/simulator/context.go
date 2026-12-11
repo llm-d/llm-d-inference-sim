@@ -112,10 +112,11 @@ type SimContext struct {
 	nRunningReqs atomic.Int64
 }
 
-// Engine validates the active engine's own configuration fields and supplies
-// its metrics adapter. Structurally satisfied by engine.Engine; declared here
-// because pkg/simulator cannot import pkg/engine without closing an import
-// cycle through pkg/communication's tests.
+// Engine is the part of the active engine the simulator core calls: its
+// configuration checks, its metrics and KV-event formats, its queue-full
+// status, and its embeddings input limit. Structurally satisfied by
+// engine.Engine; declared here because pkg/simulator cannot import pkg/engine
+// without closing an import cycle through pkg/communication's tests.
 type Engine interface {
 	ValidateConfig(cfg *common.Configuration) error
 	NewMetricsAdapter(ctx context.Context, registry *prometheus.Registry,
@@ -129,6 +130,8 @@ type Engine interface {
 	// QueueFullStatus is the HTTP status of a request rejected because the
 	// waiting queue is full.
 	QueueFullStatus() int
+	// EmbeddingInputLimit is documented on engine.Engine.
+	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }
 
 type latencyCalcHolder struct {
@@ -486,6 +489,19 @@ func (s *SimContext) KVCacheOnRequestStart(req api.Request, minHitRate float64) 
 	return stat, started, nil
 }
 
+// KVCacheOnTokenGenerated caches the blocks completed by the request's prompt and
+// outputTokens, the output tokens already fed back as input. The last emitted
+// token is never fed back, so callers exclude it.
+func (s *SimContext) KVCacheOnTokenGenerated(req api.Request, outputTokens []uint32) {
+	if !s.Config().KVCache.EnableKVCache {
+		return
+	}
+	err := s.kvcacheHelper.OnTokenGenerated(req, outputTokens)
+	if err != nil {
+		s.logger.Error(err, "kv cache failed to append generated blocks")
+	}
+}
+
 // KVCacheOnRequestEnd records the request's completion in the KV cache, if enabled.
 func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 	if !s.Config().KVCache.EnableKVCache {
@@ -628,6 +644,10 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 		}
 		dim = *req.Dimensions
 	}
+	inputLimit, apiErr := s.Engine.EmbeddingInputLimit(req, s.Config().MaxModelLen)
+	if apiErr != nil {
+		return nil, apiErr
+	}
 	useBase64 := req.EncodingFormat == "base64"
 
 	var data []api.EmbeddingDataItem
@@ -635,8 +655,12 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 
 	if req.Input.IsTokenInput() {
 		for i, tokIDs := range req.Input.TokenInputs() {
-			tokens := make([]uint32, len(tokIDs))
-			for j, id := range tokIDs {
+			keep, err := inputLimit(len(tokIDs), false)
+			if err != nil {
+				return nil, err
+			}
+			tokens := make([]uint32, keep)
+			for j, id := range tokIDs[:keep] {
 				if id < 0 {
 					id = 0
 				}
@@ -651,11 +675,19 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 				err := api.NewError("input cannot be an empty string", fasthttp.StatusBadRequest, nil)
 				return nil, &err
 			}
-			tokens, _, terr := s.Tokenizer.RenderText(text)
+			tokens, _, terr := s.Tokenizer.Tokenize(api.TokenizeRequest{Prompt: &text})
 			if terr != nil {
+				if badRequest := endpoint.RenderBadRequest(terr); badRequest != nil {
+					return nil, badRequest
+				}
 				err := api.NewError("Failed to tokenize input, "+terr.Error(), fasthttp.StatusInternalServerError, nil)
 				return nil, &err
 			}
+			keep, err := inputLimit(len(tokens), true)
+			if err != nil {
+				return nil, err
+			}
+			tokens = tokens[:keep]
 			totalTokens += len(tokens)
 			data = append(data, newEmbeddingDataItem(i, tokens, dim, useBase64))
 		}
