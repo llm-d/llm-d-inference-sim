@@ -51,6 +51,12 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		}
 	}
 
+	// The KV cache does not support encoder-only mode and is not started there,
+	// so it is disabled rather than left for requests to use.
+	if cfg.MMEncoderOnly {
+		cfg.KVCache.EnableKVCache = false
+	}
+
 	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.TokenBlockSize != 8 && cfg.KVCache.TokenBlockSize != 16 && cfg.KVCache.TokenBlockSize != 32 &&
 			cfg.KVCache.TokenBlockSize != 64 && cfg.KVCache.TokenBlockSize != 128 {
