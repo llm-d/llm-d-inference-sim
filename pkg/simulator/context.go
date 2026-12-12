@@ -385,8 +385,9 @@ func (s *SimContext) Sleep() bool {
 }
 
 // WakeUp wakes the sleeping parts named by tags, or all of them when tags is
-// empty. Like vLLM, a tag that is not sleeping makes the call a no-op.
-func (s *SimContext) WakeUp(tags []string) {
+// empty, and reports whether nothing is left sleeping. Like vLLM, a tag that
+// is not sleeping makes the call a no-op.
+func (s *SimContext) WakeUp(tags []string) bool {
 	s.sleepMutex.Lock()
 	defer s.sleepMutex.Unlock()
 	if len(tags) == 0 {
@@ -395,7 +396,7 @@ func (s *SimContext) WakeUp(tags []string) {
 	for _, tag := range tags {
 		if !s.sleepingTags[tag] {
 			s.logger.V(logging.WARN).Info("Wake up ignored, tag is not sleeping", "tag", tag)
-			return
+			return len(s.sleepingTags) == 0
 		}
 	}
 	for _, tag := range tags {
@@ -404,6 +405,7 @@ func (s *SimContext) WakeUp(tags []string) {
 	if s.Config().KVCache.EnableKVCache && slices.Contains(tags, sleepTagKVCache) {
 		s.kvcacheHelper.Activate()
 	}
+	return len(s.sleepingTags) == 0
 }
 
 // IsSleeping reports whether the simulator is currently sleeping.

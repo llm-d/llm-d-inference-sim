@@ -1181,6 +1181,33 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 			g.Expect(metricsData).To(MatchRegexp(`vllm:prefix_cache_hits_total\{[^}]*\} [1-9]`))
 		})
 	})
+
+	It("Should answer /sleep and /wake_up with vLLM's status bodies", func() {
+		client, err := startServerWithArgsAndEnv(context.TODO(), common.ModeRandom,
+			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom, "--enable-sleep-mode"},
+			map[string]string{"VLLM_SERVER_DEV_MODE": "1"})
+		Expect(err).NotTo(HaveOccurred())
+		post := func(url string) string {
+			resp, err := client.Post(url, "", nil)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			Expect(resp.Header.Get("Content-Type")).To(Equal("application/json"))
+			body, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			return string(body)
+		}
+
+		Expect(post("http://localhost/sleep")).To(Equal(`{"status":"sleeping","level":1}`))
+		Expect(post("http://localhost/sleep?level=2")).To(Equal(`{"status":"sleeping","level":2}`))
+		Expect(post("http://localhost/wake_up?tags=weights")).To(Equal(`{"status":"sleeping","tags":["weights"]}`))
+		Expect(post("http://localhost/wake_up?tags=weights")).To(Equal(`{"status":"sleeping","tags":["weights"]}`))
+		Expect(post("http://localhost/wake_up?tags=kv_cache")).To(Equal(`{"status":"awake","tags":["kv_cache"]}`))
+		Expect(post("http://localhost/wake_up?tags=kv_cache")).To(Equal(`{"status":"awake","tags":["kv_cache"]}`))
+		Expect(post("http://localhost/wake_up")).To(Equal(`{"status":"awake","tags":null}`))
+	})
 }))
 
 // This entry point exercises decision routing without the suite's HF renderer.
