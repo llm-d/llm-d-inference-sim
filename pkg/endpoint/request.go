@@ -303,6 +303,10 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 
 	var responseTokens *api.Tokenized
 	toolCalls, completionTokens, finishReason, err := reqCtx.createToolCalls()
+	if limit, _ := api.ResponseMaxLen(req, reqCtx.runtime.Config().MaxModelLen); completionTokens > limit {
+		toolCalls = truncateToolCalls(toolCalls, limit)
+		completionTokens, finishReason = limit, common.LengthFinishReason
+	}
 	if toolCalls == nil && err == nil {
 		// Either no tool calls were defined, or we randomly chose not to create tool calls,
 		// so we generate a response text.
