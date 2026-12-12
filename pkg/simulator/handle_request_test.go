@@ -212,6 +212,45 @@ var _ = Describe("HandleRequest with n > 1 and the KV cache enabled", func() {
 	})
 })
 
+var _ = Describe("Concurrent requests with the same client request ID", func() {
+	It("holds KV-cache blocks for each of them until it ends", func() {
+		GinkgoT().Setenv("POD_IP", "localhost")
+		sim := newHandleRequestTestSim(context.Background(), 2,
+			"--enable-kvcache", "--kv-cache-size", "16", "--block-size", "8")
+		usage := func() float64 {
+			families, err := sim.Context.prometheusRegistry.Gather()
+			Expect(err).NotTo(HaveOccurred())
+			for _, family := range families {
+				if family.GetName() == "vllm:kv_cache_usage_perc" {
+					return family.GetMetric()[0].GetGauge().GetValue()
+				}
+			}
+			return 0
+		}
+
+		// Two requests sent with the same X-Request-Id header.
+		reqCtxs := make([]endpoint.RequestContext, 0, 2)
+		for range 2 {
+			req := newTextCompletionsRequestWithChoices("same-id", 1)
+			req.Prompt = []api.PromptInput{{Text: "the quick brown fox jumps over the lazy dog while the old cat sleeps under the tree"}}
+			_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+			Expect(topErr).To(BeNil())
+			reqCtxs = append(reqCtxs, <-sim.newRequests.Channel)
+		}
+		for _, reqCtx := range reqCtxs {
+			_, err := reqCtx.HandleRequest()
+			Expect(err).To(BeNil())
+		}
+		Eventually(usage).Should(BeNumerically(">", 0))
+		held := usage()
+
+		reqCtxs[1].KVCacheOnRequestEnd()
+		Consistently(usage).Should(Equal(held))
+		reqCtxs[0].KVCacheOnRequestEnd()
+		Eventually(usage).Should(BeZero())
+	})
+})
+
 var _ = Describe("simulateResponseProcessing", func() {
 	type processingResult struct {
 		sent      int
