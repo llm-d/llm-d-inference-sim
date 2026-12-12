@@ -54,13 +54,37 @@ var fakeStringArguments = []string{
 	`lifetime`,
 }
 
+// toolCallOverheadTokens is the number of tokens a tool call takes for its name, id and type.
+const toolCallOverheadTokens = 3
+
 func countTokensForToolCalls(toolCalls []api.ToolCall) int {
 	numberOfTokens := 0
 	for _, tc := range toolCalls {
-		// 3 - name, id, and type
-		numberOfTokens += 3 + tc.Function.TokenizedArguments().Length()
+		numberOfTokens += toolCallOverheadTokens + tc.Function.TokenizedArguments().Length()
 	}
 	return numberOfTokens
+}
+
+// truncateToolCalls cuts toolCalls at limit tokens, counted as countTokensForToolCalls does,
+// the way generation stops at the token limit in the middle of a tool call. The call the
+// limit falls in keeps the arguments generated up to there, at least their first token so
+// that it is still streamed, and the calls after it are dropped.
+func truncateToolCalls(toolCalls []api.ToolCall, limit int) []api.ToolCall {
+	for i := range toolCalls {
+		if limit <= 0 {
+			return toolCalls[:i]
+		}
+		function := &toolCalls[i].Function
+		args := function.TokenizedArguments()
+		limit -= toolCallOverheadTokens + args.Length()
+		if limit < 0 {
+			kept := max(args.Length()+limit, 1)
+			function.Arguments = strings.Join(args.Strings[:kept], "")
+			function.SetTokenizedArguments(&api.Tokenized{Tokens: args.Tokens[:kept], Strings: args.Strings[:kept]})
+			return toolCalls[:i+1]
+		}
+	}
+	return toolCalls
 }
 
 // isToolChoiceNone checks if the tool_choice is set to "none".

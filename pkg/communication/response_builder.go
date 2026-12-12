@@ -321,7 +321,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		}
 		sendImage := choiceCtx.SendImage()
 		if choiceCtx.ToolCalls() != nil {
-			message.ToolCalls = choiceCtx.ToolCalls()
+			message.ToolCalls = completeToolCalls(choiceCtx)
 			if sendImage {
 				message.Content = api.ChatComplContent{Structured: []api.ChatComplContentBlock{
 					{Type: "image_url", ImageURL: &api.ChatComplURLBlock{Url: "data:image/png;base64," + syntheticImageData}},
@@ -360,6 +360,17 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	resp := api.CreateChatCompletionsResponse(baseResp, choices)
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	return resp
+}
+
+// completeToolCalls returns the tool calls of a response that is not streamed. vLLM and
+// SGLang parse the calls out of the generated text once generation ends, and text that the
+// token limit cut inside a call does not parse, so such a response has no tool calls.
+func completeToolCalls(respCtx endpoint.ResponseContext) []api.ToolCall {
+	toolCalls := respCtx.ToolCalls()
+	if last := len(toolCalls) - 1; last >= 0 && !json.Valid([]byte(toolCalls[last].Function.Arguments)) {
+		return nil
+	}
+	return toolCalls
 }
 
 // finishReason returns the finish reason the engine reports for finishReason,
@@ -667,7 +678,7 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	var output []api.OutputItem
 	if toolCalls := respCtx.ToolCalls(); len(toolCalls) > 0 {
 		output = make([]api.OutputItem, 0, len(toolCalls))
-		for _, tc := range toolCalls {
+		for _, tc := range completeToolCalls(respCtx) {
 			output = append(output, functionCallOutputItem(tc, api.ResponsesStatusCompleted))
 		}
 	} else {
@@ -1121,7 +1132,7 @@ func (b *messagesHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.Res
 
 	var content []api.MessagesContentBlock
 	if toolCalls := respCtx.ToolCalls(); len(toolCalls) > 0 {
-		for _, tc := range toolCalls {
+		for _, tc := range completeToolCalls(respCtx) {
 			var input map[string]any
 			if tc.Function.Arguments != "" {
 				_ = json.Unmarshal([]byte(tc.Function.Arguments), &input)
@@ -1139,6 +1150,10 @@ func (b *messagesHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.Res
 				Name:  name,
 				Input: input,
 			})
+		}
+		if content == nil {
+			// vLLM answers a completion without content with one empty text block.
+			content = []api.MessagesContentBlock{{Type: "text", Text: ""}}
 		}
 	} else {
 		text := strings.Join(tokens[0].Strings, "")
