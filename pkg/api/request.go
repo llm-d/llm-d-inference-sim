@@ -106,6 +106,8 @@ type Request interface {
 	GetLogprobs() *int
 	// GetN returns the number of completion choices to generate, defaulting to 1
 	GetN() int
+	// GetReturnTokenIDs reports whether the response carries the prompt and output token ids
+	GetReturnTokenIDs() bool
 	// GetRawN returns the raw n pointer from the request, nil when the field was
 	// omitted. Used by validation to reject explicit n <= 0 while still allowing
 	// the absent case to default to 1.
@@ -197,6 +199,8 @@ type baseCompletionsRequest struct {
 	// N is the number of completion choices to generate for each prompt.
 	// Optional and defaults to 1.
 	N *int `json:"n,omitempty"`
+	// ReturnTokenIDs adds the prompt and output token ids to the response, as in vLLM
+	ReturnTokenIDs bool `json:"return_token_ids,omitempty"`
 }
 
 type KVTransferParams struct {
@@ -357,6 +361,11 @@ func (b *baseRequest) GetRawN() *int {
 	return nil
 }
 
+// GetReturnTokenIDs returns false for requests that don't support return_token_ids.
+func (b *baseRequest) GetReturnTokenIDs() bool {
+	return false
+}
+
 // SetIgnoreEOS sets the value of IgnoreEOS
 func (b *baseRequest) SetIgnoreEOS(ignoreEOS bool) {
 	b.IgnoreEOS = ignoreEOS
@@ -433,6 +442,11 @@ func (b *baseCompletionsRequest) GetN() int {
 // GetRawN returns the raw n pointer, nil when the field was omitted.
 func (b *baseCompletionsRequest) GetRawN() *int {
 	return b.N
+}
+
+// GetReturnTokenIDs returns the value of return_token_ids.
+func (b *baseCompletionsRequest) GetReturnTokenIDs() bool {
+	return b.ReturnTokenIDs
 }
 
 // GetCacheHitThreshold returns the cache hit threshold value

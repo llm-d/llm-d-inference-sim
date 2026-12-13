@@ -28,7 +28,8 @@ import (
 
 type reasoningRequest struct{ endpoint.Request }
 
-func (reasoningRequest) GetRequestID() string { return "same-prompt" }
+func (reasoningRequest) GetRequestID() string    { return "same-prompt" }
+func (reasoningRequest) GetReturnTokenIDs() bool { return false }
 
 type reasoningRequestCtx struct{ endpoint.RequestContext }
 
