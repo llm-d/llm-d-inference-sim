@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -255,7 +256,7 @@ func (respBuilder *textComplHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 				logprobs.TextOffset = append(logprobs.TextOffset, respBuilder.textOffset[choiceIdx])
 			}
 			respBuilder.tokenPos[choiceIdx]++
-			respBuilder.textOffset[choiceIdx] += len(tok)
+			respBuilder.textOffset[choiceIdx] += utf8.RuneCountInString(tok)
 		}
 		if len(logprobs.Tokens) > 0 {
 			choice.Logprobs = logprobs
