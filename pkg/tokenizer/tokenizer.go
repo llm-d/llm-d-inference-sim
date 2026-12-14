@@ -49,10 +49,25 @@ type Tokenizer interface {
 	// mmPayload is the client's mm_payload (api.MMPayloadTensors or api.MMPayloadNone),
 	// or empty for the render service's default.
 	RenderMessages(messages []api.Message, tools api.RenderTools, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error)
+	// RenderAnthropicMessages renders an Anthropic Messages request and returns
+	// what RenderMessages returns. mmPayload is as for RenderMessages.
+	RenderAnthropicMessages(req AnthropicRequest, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error)
 	// Detokenize converts token IDs back to text
 	Detokenize(tokenIDs []uint32) (string, error)
 	// Tokenize returns the token IDs and string tokens of a prompt or of messages, the way /tokenize does
 	Tokenize(req api.TokenizeRequest) ([]uint32, []string, error)
+}
+
+// AnthropicRequest is an Anthropic Messages request to render.
+type AnthropicRequest struct {
+	// Body is the request as the client sent it.
+	Body []byte
+	// Messages and Tools are the request converted to chat completions, for
+	// renderers that do not take the Anthropic form.
+	Messages []api.Message
+	Tools    api.RenderTools
+	// CountTokens marks a /v1/messages/count_tokens request.
+	CountTokens bool
 }
 
 type baseTokenizer struct {
@@ -281,6 +296,11 @@ func (st *SimpleTokenizer) RenderMessages(messages []api.Message, _ api.RenderTo
 		features.KwargsData = nil
 	}
 	return tokens, textTokens, features, nil
+}
+
+// RenderAnthropicMessages renders the request's chat completions conversion.
+func (st *SimpleTokenizer) RenderAnthropicMessages(req AnthropicRequest, mmPayload string) ([]uint32, []string, *api.RenderMMFeatures, error) {
+	return st.RenderMessages(req.Messages, req.Tools, mmPayload)
 }
 
 func fnv32(s string) uint32 {
