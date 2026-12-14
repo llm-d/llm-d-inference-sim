@@ -116,14 +116,13 @@ simulated, since no prompt token can be served from a prefix cache.
 
 ### The KV-cache metrics
 
-This engine simulates no KV cache, so the metrics measuring one report an empty cache of the configured
-geometry: `token_usage`, `num_used_tokens`, `kv_used_tokens`, and `cache_hit_rate` read zero,
-`kv_available_tokens` reads the full capacity, and `cached_tokens_total` stays absent. The ones describing
-the cache rather than measuring it carry real values: `max_total_num_tokens` is `kv-cache-size` x
-`block-size`, `page_size` is `block-size`, and `num_pages` is `kv-cache-size`. The handlers behind the
-measurements are wired, so they begin reporting as soon as the engine gains a KV cache, without a change
-here. `cached_tokens_total` is labeled `cache_source="total"`, SGLang's own fallback label when it has no
-per-tier breakdown to report, which the simulator's single-tier block cache never will.
+The metrics measuring the cache follow it once `--enable-kvcache` turns it on. Without it they report an
+empty cache of the configured geometry: `token_usage`, `num_used_tokens`, `kv_used_tokens`, and
+`cache_hit_rate` read zero, `kv_available_tokens` reads the full capacity, and `cached_tokens_total` stays
+absent. The ones describing the cache rather than measuring it carry real values either way:
+`max_total_num_tokens` is the page count x `page-size`, `page_size` is `page-size`, and `num_pages` is the
+page count, 16384. `cached_tokens_total` is labeled `cache_source="total"`, SGLang's own fallback label when
+it has no per-tier breakdown to report, which the simulator's single-tier block cache never will.
 
 ### Fake metrics
 

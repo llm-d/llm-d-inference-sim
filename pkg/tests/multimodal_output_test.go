@@ -31,7 +31,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-var _ = Describe("POST /v1/audio/speech", func() {
+var _ = Describe("POST /v1/audio/speech", forEachEngine(func() {
 	It("returns binary WAV for a non-streaming request", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeRandom)
@@ -115,7 +115,7 @@ var _ = Describe("POST /v1/audio/speech", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(data[:4])).To(Equal("RIFF"))
 	})
-})
+}))
 
 var _ = Describe("POST /v1/images/generations", forEachEngine(func() {
 	It("returns a b64_json image for a basic request", func() {
@@ -203,7 +203,7 @@ var _ = Describe("POST /v1/images/generations", forEachEngine(func() {
 	})
 }))
 
-var _ = Describe("POST /v1/chat/completions audio modality", func() {
+var _ = Describe("POST /v1/chat/completions audio modality", forEachEngine(func() {
 	It("includes message.audio when modalities contains audio", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeRandom)
@@ -297,4 +297,4 @@ var _ = Describe("POST /v1/chat/completions audio modality", func() {
 		Expect(json.Unmarshal(choices[0]["message"], &message)).To(Succeed())
 		Expect(message).NotTo(HaveKey("audio"))
 	})
-})
+}))

@@ -24,6 +24,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 )
 
 // MessagesRequest handles /v1/messages (Anthropic Messages API).
@@ -33,6 +34,7 @@ import (
 type MessagesRequest struct {
 	ChatCompletionsRequest
 	orig api.MessagesRequest // retains original Anthropic fields for validation
+	body []byte              // the body as the client sent it, for rendering
 }
 
 // Unmarshal parses the Anthropic Messages API body and converts it to a
@@ -47,7 +49,26 @@ func (m *MessagesRequest) Unmarshal(data []byte) error {
 		return err
 	}
 	m.renderTools = renderTools
+	// data is the HTTP request's buffer, which is reused once the handler returns
+	m.body = bytes.Clone(data)
 	return nil
+}
+
+func (m *MessagesRequest) anthropicRequest(countTokens bool) tokenizer.AnthropicRequest {
+	return tokenizer.AnthropicRequest{Body: m.body, Messages: m.Messages, Tools: m.renderTools, CountTokens: countTokens}
+}
+
+// Render tokenizes the request for /v1/messages/render.
+func (m *MessagesRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
+	return m.render(tk, mmPayload, false)
+}
+
+func (m *MessagesRequest) render(tk tokenizer.Tokenizer, mmPayload string, countTokens bool) ([][]uint32, *api.RenderMMFeatures, error) {
+	tokens, _, features, err := tk.RenderAnthropicMessages(m.anthropicRequest(countTokens), mmPayload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return [][]uint32{tokens}, features, nil
 }
 
 // messagesRenderTools converts the request's tools and tool_choice to the
@@ -213,20 +234,34 @@ func (m *MessagesRequest) Split() []Request {
 
 func (m *MessagesRequest) BuildRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo],
 	choiceIdx int, doneFn func()) RequestContext {
-	reqCtx := &chatCompletionReqCtx{
-		baseRequestContext: newBaseRequestContext(runtime, channel, choiceIdx, doneFn),
-		req:                &m.ChatCompletionsRequest,
-		toolIDPrefix:       common.MessagesToolIDPrefix,
+	reqCtx := &messagesReqCtx{
+		chatCompletionReqCtx: chatCompletionReqCtx{
+			baseRequestContext: newBaseRequestContext(runtime, channel, choiceIdx, doneFn),
+			req:                &m.ChatCompletionsRequest,
+			toolIDPrefix:       common.MessagesToolIDPrefix,
+		},
+		messagesReq: m,
 	}
 	reqCtx.RequestContext = reqCtx
 	return reqCtx
+}
+
+// messagesReqCtx processes a /v1/messages request as a chat completions
+// request, except that it renders the client's body.
+type messagesReqCtx struct {
+	chatCompletionReqCtx
+	messagesReq *MessagesRequest
+}
+
+func (c *messagesReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
+	return c.runtime.GetTokenizer().RenderAnthropicMessages(c.messagesReq.anthropicRequest(false), "")
 }
 
 var _ RenderableRequest = (*MessagesRequest)(nil)
 
 // MessagesRenderRequest is the request type for /v1/messages/render. vLLM parses
 // its body as a /v1/messages request, so max_tokens is required here, unlike on
-// /v1/messages/count_tokens, which takes a MessagesRequest as is.
+// /v1/messages/count_tokens.
 type MessagesRenderRequest struct {
 	MessagesRequest
 }
@@ -240,3 +275,15 @@ func (r *MessagesRenderRequest) ValidateBody() *api.Error {
 }
 
 var _ RenderableRequest = (*MessagesRenderRequest)(nil)
+
+// MessagesCountTokensRequest is the request type for /v1/messages/count_tokens.
+type MessagesCountTokensRequest struct {
+	MessagesRequest
+}
+
+// Render tokenizes the request for /v1/messages/count_tokens.
+func (r *MessagesCountTokensRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
+	return r.render(tk, mmPayload, true)
+}
+
+var _ RenderableRequest = (*MessagesCountTokensRequest)(nil)
