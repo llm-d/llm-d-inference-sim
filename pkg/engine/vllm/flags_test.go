@@ -606,6 +606,11 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "KV cache size must be at least 1",
 		},
 		{
+			name:          "invalid enable-kvcache with mm-encoder-only",
+			args:          []string{"cmd", "--model", common.TestModelName, "--mm-encoder-only", "--enable-kvcache"},
+			expectedError: "the KV cache is not supported in --mm-encoder-only mode",
+		},
+		{
 			name: "invalid block-size",
 			args: []string{"cmd", "--enable-kvcache", "--block-size", "35",
 				"--config", "../../../manifests/vllm-config.yaml"},

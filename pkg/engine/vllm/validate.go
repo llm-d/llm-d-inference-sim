@@ -51,10 +51,9 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		}
 	}
 
-	// The KV cache does not support encoder-only mode and is not started there,
-	// so it is disabled rather than left for requests to use.
-	if cfg.MMEncoderOnly {
-		cfg.KVCache.EnableKVCache = false
+	// No KV cache is built in encoder-only mode, so asking for one is an error.
+	if cfg.MMEncoderOnly && cfg.KVCache.EnableKVCache {
+		return errors.New("the KV cache is not supported in --mm-encoder-only mode")
 	}
 
 	if cfg.KVCache.EnableKVCache {

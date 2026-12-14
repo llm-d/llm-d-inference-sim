@@ -639,25 +639,3 @@ var _ = Describe("sleepUnlessDone", func() {
 		Entry("stops a loop without latency once done is closed", time.Duration(0), closed, false),
 	)
 })
-
-// The KV cache is not supported in encoder-only mode and no cache is built
-// there, so asking for both must not make request or sleep handling use one.
-var _ = Describe("KV cache in MMEncoderOnly mode", func() {
-	It("serves requests, sleeps and wakes up with enable-kvcache set", func() {
-		GinkgoT().Setenv("VLLM_SERVER_DEV_MODE", "1") // /sleep needs dev mode
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		sim := newHandleRequestTestSim(ctx, 1, "--mode", common.ModeRandom,
-			"--mm-encoder-only", "--enable-kvcache", "--enable-sleep-mode")
-
-		req := newTextCompletionsRequestWithChoices("encoder-only", 1)
-		_, started, apiErr := sim.Context.KVCacheOnRequestStart(req, 0)
-		Expect(apiErr).To(BeNil())
-		Expect(started).To(BeTrue())
-		sim.Context.KVCacheOnRequestEnd(req.RequestID)
-
-		Expect(sim.Context.Sleep()).To(BeTrue())
-		sim.Context.WakeUp(nil)
-		Expect(sim.Context.IsSleeping()).To(BeFalse())
-	})
-})
