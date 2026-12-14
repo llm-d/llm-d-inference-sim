@@ -68,4 +68,13 @@ var _ = Describe("ToolCall stream deltas", func() {
 		Expect(tc).To(HaveKeyWithValue("id", ""))
 		Expect(tc).To(HaveKeyWithValue("type", ""))
 	})
+
+	It("has no index in a tool call that is not a stream delta, as in vLLM", func() {
+		name := "get_weather"
+		tc := marshalDeltaToolCall(&ToolCall{ID: "chatcmpl-tool-1", Type: "function", Index: 1,
+			Function: FunctionCall{Name: &name, Arguments: "{}"}})
+		Expect(tc).NotTo(HaveKey("index"))
+		Expect(tc).To(HaveKeyWithValue("id", "chatcmpl-tool-1"))
+		Expect(tc["function"]).To(HaveKeyWithValue("name", name))
+	})
 })

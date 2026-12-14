@@ -436,9 +436,13 @@ func NewToolCallStreamDelta(tc *ToolCall, arguments string, first bool) *ToolCal
 }
 
 func (tc ToolCall) MarshalJSON() ([]byte, error) {
-	type alias ToolCall
 	if !tc.streamDelta {
-		return json.Marshal(alias(tc))
+		// As in vLLM, only a stream delta carries the index of its tool call.
+		return json.Marshal(struct {
+			Function FunctionCall `json:"function"`
+			ID       string       `json:"id"`
+			Type     string       `json:"type"`
+		}{tc.Function, tc.ID, tc.Type})
 	}
 	type function struct {
 		Name      *string `json:"name,omitempty"`
