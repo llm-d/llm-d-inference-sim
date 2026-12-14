@@ -51,6 +51,19 @@ var _ = Describe("ValidateConfig", func() {
 		Expect(New().ValidateConfig(config)).To(MatchError(ContainSubstring("page size must be at least 1")))
 	})
 
+	DescribeTable("should require a context length that leaves room for an input",
+		func(contextLen int, valid bool) {
+			config.MaxModelLen = contextLen
+			if valid {
+				Expect(New().ValidateConfig(config)).To(Succeed())
+			} else {
+				Expect(New().ValidateConfig(config)).To(MatchError("context length must be greater than 6"))
+			}
+		},
+		Entry("seven", 7, true),
+		Entry("six", 6, false),
+	)
+
 	It("should keep only the cache geometry while the cache is disabled", func() {
 		Expect(config.KVCache.EventBatchSize).To(Equal(16))
 		Expect(config.KVCache.KVEventFlushInterval).To(Equal(time.Second))

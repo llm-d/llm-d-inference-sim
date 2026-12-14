@@ -36,7 +36,6 @@ var _ = Describe("EmbeddingInputLimit", func() {
 		},
 		Entry("an input at the limit", 16, 10),
 		Entry("the smallest context length that leaves room for an input", 7, 1),
-		Entry("a context length that leaves no room for an input applies no limit", 6, 100),
 	)
 
 	DescribeTable("rejects an input one token over the limit",
