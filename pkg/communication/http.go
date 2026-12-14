@@ -1043,9 +1043,16 @@ func (c *Communication) HandleSleep(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Sleep request received")
 	if !c.runtime.Sleep() {
 		c.logger.V(logging.INFO).Info("Sleep request received, skipped since simulator not in dev mode or sleep support is not enabled")
+		ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+		return
 	}
 
-	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+	// 1 is vLLM's default sleep level
+	level := 1
+	if l, err := ctx.QueryArgs().GetUint("level"); err == nil {
+		level = l
+	}
+	c.sendSleepModeResponse(ctx, sleepResponse{Status: "sleeping", Level: level})
 }
 
 // HandleWakeUp http handler for /wake_up
@@ -1058,9 +1065,41 @@ func (c *Communication) HandleWakeUp(ctx *fasthttp.RequestCtx) {
 		tags = append(tags, string(tag))
 	}
 
-	c.runtime.WakeUp(tags)
+	resp := wakeUpResponse{Status: "sleeping"}
+	if c.runtime.WakeUp(tags) {
+		resp.Status = "awake"
+	}
+	// vLLM reports null, not an empty list, when no tag is named
+	if len(tags) > 0 {
+		resp.Tags = tags
+	}
+	c.sendSleepModeResponse(ctx, resp)
+}
 
+// sleepResponse and wakeUpResponse are the bodies vLLM answers /sleep and
+// /wake_up with, their fields in vLLM's order.
+type sleepResponse struct {
+	Status string `json:"status"`
+	Level  int    `json:"level"`
+}
+
+type wakeUpResponse struct {
+	Status string   `json:"status"`
+	Tags   []string `json:"tags"`
+}
+
+func (c *Communication) sendSleepModeResponse(ctx *fasthttp.RequestCtx, resp any) {
+	data, err := json.Marshal(resp)
+	if err != nil {
+		c.logger.Error(err, "failed to marshal sleep mode response")
+		errToSend := api.NewError("Failed to marshal sleep mode response, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+
+	ctx.Response.Header.SetContentType("application/json")
 	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+	ctx.Response.SetBody(data)
 }
 
 func formatRequestHeaders(h *fasthttp.RequestHeader) string {
