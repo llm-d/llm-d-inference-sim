@@ -27,11 +27,17 @@ from PIL import Image
 
 VLLM_COMMIT = "ad7125a431e176d4161099480a66f0169609a690"
 SOURCE_FILES = (
+    "vllm/utils/serial_utils.py",
     "vllm/entrypoints/openai/engine/protocol.py",
     "vllm/entrypoints/chat_utils.py",
     "vllm/sampling_params.py",
     "vllm/entrypoints/openai/chat_completion/protocol.py",
     "vllm/entrypoints/openai/completion/protocol.py",
+    "vllm/entrypoints/pooling/base/protocol.py",
+    "vllm/entrypoints/pooling/embed/protocol.py",
+    "vllm/entrypoints/serve/tokenize/protocol.py",
+    "vllm/entrypoints/anthropic/protocol.py",
+    "vllm/entrypoints/openai/responses/protocol.py",
 )
 
 
@@ -52,7 +58,7 @@ def export(source: Path) -> dict:
             if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("openai."):
                 exec(compile(ast.Module([node], []), filename, "exec"), namespace)
             if isinstance(node, ast.ClassDef):
-                node.body = [item for item in node.body if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                node.body = [item for item in node.body if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))] or [ast.Pass()]
                 nodes[node.name] = node
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 nodes[node.target.id] = node
@@ -73,6 +79,15 @@ def export(source: Path) -> dict:
             except NameError as error:
                 resolve(error.name)
 
+    for name in list(nodes):
+        try:
+            resolve(name)
+        except Exception:
+            pass
+
+    namespace["EmbeddingRequest"] = namespace["EmbeddingCompletionRequest"] | namespace["EmbeddingChatRequest"]
+    namespace["TokenizeRequest"] = namespace["TokenizeCompletionRequest"] | namespace["TokenizeChatRequest"]
+
     document = {
         "openapi": "3.1.0",
         "info": {"title": "vLLM request schemas", "version": "0.21.0"},
@@ -83,9 +98,16 @@ def export(source: Path) -> dict:
     for path, name in (
         ("/v1/chat/completions", "ChatCompletionRequest"),
         ("/v1/completions", "CompletionRequest"),
+        ("/v1/embeddings", "EmbeddingRequest"),
+        ("/tokenize", "TokenizeRequest"),
+        ("/v1/messages", "AnthropicMessagesRequest"),
+        ("/v1/messages/count_tokens", "AnthropicCountTokensRequest"),
+        ("/v1/responses", "ResponsesRequest"),
     ):
-        resolve(name)
-        schema = namespace[name].model_json_schema(ref_template="#/components/schemas/{model}")
+        obj = namespace[name]
+        if hasattr(obj, "model_rebuild"):
+            obj.model_rebuild(_types_namespace=namespace)
+        schema = pydantic.TypeAdapter(obj).json_schema(ref_template="#/components/schemas/{model}")
         document["components"]["schemas"].update(schema.pop("$defs", {}))
         document["components"]["schemas"][name] = schema
         document["paths"][path] = {"post": {"requestBody": {

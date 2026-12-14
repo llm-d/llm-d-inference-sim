@@ -135,9 +135,9 @@ var _ = Describe("KV events", func() {
 })
 
 var _ = Describe("strict request validation", func() {
-	It("should leave strict validation disabled for the experimental engine", func() {
+	It("should provide a strict request validator", func() {
 		validator, err := New().NewRequestValidator()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(validator).To(BeNil())
+		Expect(validator).NotTo(BeNil())
 	})
 })

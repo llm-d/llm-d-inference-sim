@@ -73,8 +73,8 @@ type strictTestValidator struct{ calls int }
 
 func (v *strictTestValidator) Validate(body []byte, path string) *api.Error {
 	v.calls++
-	if path != strictChatPath && path != strictCompletionPath {
-		panic("unexpected endpoint")
+	if !isStrictValidatedPath(path) {
+		panic("unexpected endpoint: " + path)
 	}
 	return badRequest("engine rejected request", nil)
 }
@@ -156,5 +156,35 @@ func TestStrictValidationWithoutEngineValidator(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStrictValidationAdditionalEndpoints(t *testing.T) {
+	cfg := common.NewConfig()
+	cfg.StrictRequestValidation = true
+	for _, tc := range []struct {
+		path    string
+		handler func(*Communication, *fasthttp.RequestCtx)
+	}{
+		{"/v1/embeddings", (*Communication).HandleEmbeddings},
+		{"/tokenize", (*Communication).HandleTokenize},
+		{messagesRoute, (*Communication).HandleMessages},
+		{messagesRoute + "/count_tokens", (*Communication).HandleMessagesCountTokens},
+		{responsesRoute, (*Communication).HandleResponses},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			validator := &strictTestValidator{}
+			c := New(logr.Discard(), nil, strictTestRuntime{config: cfg})
+			c.transport = fakeTransport{}
+			c.strictValidator = validator
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetRequestURI(tc.path)
+			ctx.Request.Header.SetContentType("application/json")
+			ctx.Request.SetBodyString(`{}`)
+			tc.handler(c, ctx)
+			if validator.calls != 1 || ctx.Response.StatusCode() != 400 {
+				t.Fatalf("calls=%d response=%s", validator.calls, &ctx.Response)
+			}
+		})
 	}
 }

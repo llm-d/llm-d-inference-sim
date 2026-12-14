@@ -111,6 +111,20 @@ var _ = Describe("strict vLLM request validation", func() {
 			body:    `{"stop":["done",""]}`,
 			message: "stop cannot contain an empty string.",
 		}),
+		Entry("n below one", invalidCase{
+			body:    `{"n":0}`,
+			message: "n must be at least 1, got 0.",
+		}),
+		Entry("max_tokens below one", invalidCase{
+			body:    `{"max_tokens":0}`,
+			message: "max_tokens must be at least 1, got 0. (parameter=max_tokens, value=0)",
+			param:   ptrTo("max_tokens"),
+		}),
+		Entry("max_completion_tokens below one", invalidCase{
+			body:    `{"max_tokens":16,"max_completion_tokens":0}`,
+			message: "max_tokens must be at least 1, got 0. (parameter=max_tokens, value=0)",
+			param:   ptrTo("max_tokens"),
+		}),
 		Entry("sampling checks temperature before max_tokens", invalidCase{
 			body:    `{"temperature":-0.1,"max_tokens":0}`,
 			message: "temperature must be non-negative, got -0.1. (parameter=temperature, value=-0.1)",

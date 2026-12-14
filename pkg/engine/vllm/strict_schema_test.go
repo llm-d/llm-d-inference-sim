@@ -201,3 +201,54 @@ func TestStrictModelConstraints(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictAdditionalVLLMEndpoints(t *testing.T) {
+	v, err := compileStrictRequestValidator(strictOpenAPI, 16384, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, body, message string }{
+		{"embeddings valid completion", embeddingsPath, `{"model":"m","input":"hello"}`, ""},
+		{"embeddings valid chat", embeddingsPath, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`, ""},
+		{"embeddings missing input", embeddingsPath, `{"model":"m"}`, "schema validation failed"},
+		{"embeddings bad encoding_format", embeddingsPath, `{"input":"hi","encoding_format":"xml"}`, "schema validation failed"},
+		{"embeddings empty cache_salt", embeddingsPath, `{"input":"hi","cache_salt":""}`, ""},
+		{"tokenize valid prompt", tokenizePath, `{"model":"m","prompt":"hello"}`, ""},
+		{"tokenize valid chat", tokenizePath, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`, ""},
+		{"tokenize missing input", tokenizePath, `{"model":"m"}`, "schema validation failed"},
+		{"embeddings null messages ignores generation prompt flags", embeddingsPath, `{"input":"hi","messages":null,"continue_final_message":true,"add_generation_prompt":true}`, ""},
+		{"tokenize prompt ignores generation prompt flags", tokenizePath, `{"prompt":"hi","continue_final_message":true,"add_generation_prompt":true}`, ""},
+		{"tokenize conflicting generation prompt", tokenizePath, `{"messages":[],"continue_final_message":true,"add_generation_prompt":true}`, "Cannot set both `continue_final_message` and `add_generation_prompt` to True."},
+		{"messages valid", messagesPath, `{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`, ""},
+		{"messages missing max_tokens", messagesPath, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`, "schema validation failed"},
+		{"messages empty model", messagesPath, `{"model":"","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`, "Model is required"},
+		{"messages non-positive max_tokens", messagesPath, `{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`, "max_tokens must be positive"},
+		{"messages tool_choice missing name", messagesPath, `{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":16,"tool_choice":{"type":"tool"}}`, "tool_choice.name is required when type is 'tool'"},
+		{"count_tokens valid", messagesCountTokensPath, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`, ""},
+		{"count_tokens empty model", messagesCountTokensPath, `{"model":"","messages":[{"role":"user","content":"hi"}]}`, "Model is required"},
+		{"responses valid", responsesPath, `{"model":"m","input":"hi"}`, ""},
+		{"responses background without store", responsesPath, `{"input":"hi","background":true,"store":false}`, "background can only be used when `store` is true"},
+		{"responses prompt unsupported", responsesPath, `{"input":"hi","prompt":{"id":"p1"}}`, "prompt template is not supported"},
+		{"responses empty cache_salt", responsesPath, `{"input":"hi","cache_salt":""}`, "Parameter 'cache_salt' must be a non-empty string if provided. (parameter=cache_salt)"},
+		{"responses empty tools", responsesPath, `{"input":"hi","tools":[]}`, ""},
+		{"responses auto without tools", responsesPath, `{"input":"hi","tool_choice":"auto"}`, ""},
+		{"responses required without tools", responsesPath, `{"input":"hi","tools":[],"tool_choice":"required"}`, "Tool choice 'required' must be specified with 'tools' parameter. (parameter=tool_choice)"},
+		{"responses function tool_choice without tools", responsesPath, `{"input":"hi","tool_choice":{"type":"function","name":"get_weather"}}`, "Tool choice 'function' not found in 'tools' parameter. (parameter=tool_choice)"},
+		{"responses valid function tool_choice", responsesPath, `{"input":"hi","tools":[{"type":"function","name":"get_weather"}],"tool_choice":{"type":"function","name":"get_weather"}}`, ""},
+		{"responses unmatched function tool_choice", responsesPath, `{"input":"hi","tools":[{"type":"function","name":"get_weather"}],"tool_choice":{"type":"function","name":"missing"}}`, "Tool choice 'function' not found in 'tools' parameter. (parameter=tool_choice)"},
+		{"unknown path ignored", "/unknown/path", `{}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := v.Validate([]byte(tc.body), tc.path)
+			if tc.message == "" {
+				if got != nil {
+					t.Fatal(got)
+				}
+				return
+			}
+			if got == nil || !strings.Contains(got.Message, tc.message) {
+				t.Fatalf("want %q; got %v", tc.message, got)
+			}
+		})
+	}
+}

@@ -29,12 +29,27 @@ import (
 )
 
 const (
-	chatCompletionsPath = "/v1/chat/completions"
-	completionsPath     = "/v1/completions"
+	chatCompletionsPath     = "/v1/chat/completions"
+	completionsPath         = "/v1/completions"
+	embeddingsPath          = "/v1/embeddings"
+	tokenizePath            = "/tokenize"
+	messagesPath            = "/v1/messages"
+	messagesCountTokensPath = "/v1/messages/count_tokens"
+	responsesPath           = "/v1/responses"
 )
 
 // validateFields applies the bundled vLLM request-model and sampling rules.
 func (v *strictRequestValidator) validateFields(fields map[string]json.RawMessage, path string) *api.Error {
+	switch path {
+	case embeddingsPath, tokenizePath:
+		return validateGenerationPromptPair(fields)
+	case messagesPath:
+		return validateAnthropicFields(fields, true)
+	case messagesCountTokensPath:
+		return validateAnthropicFields(fields, false)
+	case responsesPath:
+		return validateResponsesFields(fields)
+	}
 
 	if path == completionsPath {
 		if err := v.validatePromptCount(fields); err != nil {
@@ -49,8 +64,13 @@ func (v *strictRequestValidator) validateFields(fields map[string]json.RawMessag
 		return nil
 	}
 
-	if n, ok := integerField(fields, "n"); ok && n.Cmp(big.NewInt(v.maxN)) > 0 {
-		return badRequest(fmt.Sprintf("n must be at most %d, got %d. To increase this limit, set the VLLM_MAX_N_SEQUENCES environment variable.", v.maxN, n), nil)
+	if n, ok := integerField(fields, "n"); ok {
+		if n.Sign() < 1 {
+			return badRequest(fmt.Sprintf("n must be at least 1, got %d.", n), nil)
+		}
+		if n.Cmp(big.NewInt(v.maxN)) > 0 {
+			return badRequest(fmt.Sprintf("n must be at most %d, got %d. To increase this limit, set the VLLM_MAX_N_SEQUENCES environment variable.", v.maxN, n), nil)
+		}
 	}
 	var bias map[string]json.RawMessage
 	if json.Unmarshal(fields["logit_bias"], &bias) == nil {
@@ -108,6 +128,10 @@ func (v *strictRequestValidator) validateFields(fields map[string]json.RawMessag
 	}
 	if path == completionsPath && boolField(fields, "echo") && hasEffectiveMaxTokens && effectiveMaxTokens.Sign() == 0 {
 		effectiveMaxTokens = big.NewInt(1)
+	}
+	if hasEffectiveMaxTokens && effectiveMaxTokens.Sign() < 1 {
+		return parameterError("max_tokens", effectiveMaxTokens,
+			fmt.Sprintf("max_tokens must be at least 1, got %d.", effectiveMaxTokens))
 	}
 
 	if minTokens, ok := integerField(fields, "min_tokens"); ok {
@@ -374,6 +398,74 @@ func validateStructuredOutputs(fields, format map[string]json.RawMessage) *api.E
 		return badRequest("structured_outputs.grammar cannot be an empty string", nil)
 	}
 	return nil
+}
+
+// validateGenerationPromptPair checks only the chat form of an embeddings or tokenize request.
+func validateGenerationPromptPair(fields map[string]json.RawMessage) *api.Error {
+	if nonNull(fields["messages"]) && boolField(fields, "continue_final_message") && boolField(fields, "add_generation_prompt") {
+		return badRequest("Cannot set both `continue_final_message` and `add_generation_prompt` to True.", nil)
+	}
+	return nil
+}
+
+func validateAnthropicFields(fields map[string]json.RawMessage, requireMaxTokens bool) *api.Error {
+	if stringField(fields, "model") == "" {
+		return badRequest("Model is required", nil)
+	}
+	if requireMaxTokens {
+		if maxTokens, ok := integerField(fields, "max_tokens"); ok && maxTokens.Sign() <= 0 {
+			return badRequest("max_tokens must be positive", nil)
+		}
+	}
+	var choice struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if nonNull(fields["tool_choice"]) && json.Unmarshal(fields["tool_choice"], &choice) == nil {
+		if choice.Type == "tool" && choice.Name == "" {
+			return badRequest("tool_choice.name is required when type is 'tool'", nil)
+		}
+	}
+	return nil
+}
+
+func validateResponsesFields(fields map[string]json.RawMessage) *api.Error {
+	if boolField(fields, "background") {
+		if rawStore, ok := fields["store"]; ok && string(rawStore) == "false" {
+			return parameterError("background", nil, "background can only be used when `store` is true")
+		}
+	}
+	if nonNull(fields["prompt"]) {
+		return parameterError("prompt", nil, "prompt template is not supported")
+	}
+	if raw := fields["cache_salt"]; nonNull(raw) && string(raw) == `""` {
+		return parameterError("cache_salt", nil, "Parameter 'cache_salt' must be a non-empty string if provided.")
+	}
+	return validateResponsesTools(fields)
+}
+
+func validateResponsesTools(fields map[string]json.RawMessage) *api.Error {
+	var tools []struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(fields["tools"], &tools)
+	choice := fields["tool_choice"]
+	if string(choice) == `"required"` && len(tools) == 0 {
+		return parameterError("tool_choice", nil, "Tool choice 'required' must be specified with 'tools' parameter.")
+	}
+	var named struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(choice, &named) != nil || named.Type != "function" {
+		return nil
+	}
+	for _, tool := range tools {
+		if named.Name != "" && tool.Name == named.Name {
+			return nil
+		}
+	}
+	return parameterError("tool_choice", nil, "Tool choice 'function' not found in 'tools' parameter.")
 }
 
 func nonNull(raw json.RawMessage) bool { return len(raw) != 0 && string(raw) != "null" }
