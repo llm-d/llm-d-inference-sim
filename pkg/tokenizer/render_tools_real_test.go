@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -110,6 +111,28 @@ var _ = Describe("HF tokenizer tools against a real vLLM renderer", Ordered, fun
 		Entry("tools, named function", weather, `{"type":"function","function":{"name":"get_weather"}}`),
 		Entry("different tools", search, ""),
 	)
+
+	It("renders an Anthropic Messages request as vLLM's /v1/messages/render does", func() {
+		const fields = `"system":"Be brief.","tools":[{"name":"get_weather","description":"Get the weather",` +
+			`"input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],` +
+			`"messages":[{"role":"user","content":"What is the weather in Paris?"},` +
+			`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"get_weather","input":{"city":"Paris"}}]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Sunny"}]}]}`
+		resp, err := http.Post(renderURL+"/v1/messages/render", "application/json",
+			strings.NewReader(`{"model":"`+model+`","max_tokens":16,`+fields))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = resp.Body.Close() }()
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var want api.RenderResponse
+		Expect(json.NewDecoder(resp.Body).Decode(&want)).To(Succeed())
+		Expect(want.TokenIDs).NotTo(BeEmpty())
+
+		// a count_tokens body, which has no max_tokens, naming a LoRA
+		got, _, _, err := tk.RenderAnthropicMessages(
+			AnthropicRequest{Body: []byte(`{"model":"lora-1",` + fields), CountTokens: true}, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(want.TokenIDs))
+	})
 
 	It("renders the tool definitions into the prompt", func() {
 		none := viaSimulator(api.RenderTools{})
