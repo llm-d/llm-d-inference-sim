@@ -27,14 +27,14 @@ import (
 )
 
 // vLLM frames an error the same way everywhere except the Messages API, where it
-// translates the same error object into the Anthropic envelope field by field,
-// keeping its own error-type spelling. The OpenAI envelope pinned here is the
-// shape every existing client of this simulator already parses.
+// answers in the Anthropic envelope with Anthropic's error types. The OpenAI
+// envelope pinned here is the shape every existing client of this simulator
+// already parses.
 var _ = Describe("error bodies", func() {
 	err := api.NewError("bad request", 400, nil)
 	const (
 		openAIBody    = `{"error":{"message":"bad request","type":"BadRequestError","param":null,"code":400}}`
-		anthropicBody = `{"type":"error","error":{"type":"BadRequestError","message":"bad request"}}`
+		anthropicBody = `{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`
 	)
 
 	DescribeTable("should frame a whole-response body",
@@ -57,6 +57,23 @@ var _ = Describe("error bodies", func() {
 		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, openAIBody),
 		Entry("the Responses API", api.ErrorRouteResponses, openAIBody),
 		Entry("the Messages API", api.ErrorRouteMessages, anthropicBody),
+	)
+
+	DescribeTable("should give a Messages API error vLLM's Anthropic type for its status",
+		func(code int, expected string) {
+			body, ok := New().ErrorBody(api.NewError("x", code, nil), api.ErrorRouteMessages).(api.MessagesErrorResponse)
+			Expect(ok).To(BeTrue())
+			Expect(body.Error.Type).To(Equal(expected))
+		},
+		Entry("400", 400, "invalid_request_error"),
+		Entry("401", 401, "authentication_error"),
+		Entry("403", 403, "permission_error"),
+		Entry("404", 404, "not_found_error"),
+		Entry("413", 413, "request_too_large"),
+		Entry("422, which has no entry of its own", 422, "invalid_request_error"),
+		Entry("429", 429, "rate_limit_error"),
+		Entry("500", 500, "api_error"),
+		Entry("503", 503, "overloaded_error"),
 	)
 })
 

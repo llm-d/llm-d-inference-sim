@@ -146,7 +146,7 @@ derived from the request path) and the engine fills it in (`ErrorBody`, `StreamE
 | --- | --- | --- |
 | the OpenAI-shaped routes | `{"error": {message, type, param, code}}` | the same fields at the top level, next to `"object": "error"`, with the type of a `503` spelled `503` |
 | `/v1/responses` | as above | nested, with every error type spelled `invalid_request_error` whatever the status |
-| `/v1/messages` | `{"type": "error", "error": {type, message}}`, keeping the error type it uses elsewhere | the same envelope, with the type mapped to Anthropic's own vocabulary (`invalid_request_error`, `rate_limit_error`, ...) and a 5xx message replaced by `Internal server error` |
+| `/v1/messages` | `{"type": "error", "error": {type, message}}`, with the type mapped from the status to Anthropic's vocabulary (`invalid_request_error`, `not_found_error`, `overloaded_error`, ...; `api_error` for any other 5xx) | the same envelope, with the type mapped to Anthropic's own vocabulary (`invalid_request_error`, `rate_limit_error`, ...) and a 5xx message replaced by `Internal server error` |
 
 A streaming frame is framed separately, since an engine need not frame one the way it frames a whole body:
 SGLang wraps the OpenAI-shaped routes' frames under an `error` key, spells the type of a `503` there
