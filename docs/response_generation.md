@@ -87,7 +87,8 @@ A chat completion whose `response_format` has type `json_object` or `json_schema
 #### Tool Calls
 A response that calls tools counts 3 tokens per call plus the tokens of its arguments. It stops at `max_tokens` or the remaining context window like any other response, with finish reason `LENGTH`:
 - A streamed response sends the arguments generated up to that point.
-- A response that is not streamed has no tool calls when a call was cut short, since the generated text does not parse.
+- A response that is not streamed has no tool calls when a call was cut short, since the generated text does not parse. With `tool_choice` `required` it has none wherever the limit falls, since the calls are generated as one JSON list.
+- A chat completion or `/v1/responses` response that is not streamed keeps a cut call to the function `tool_choice` names when the engine does not parse it (see `KeepsCutNamedToolCall` in [Engines](engine-backends.md#what-an-engine-owns)).
 
 #### Dataset Responses (Optional)
 If a valid SQLite dataset is provided, the simulator attempts to find a matching conversation:

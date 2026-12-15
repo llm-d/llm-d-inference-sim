@@ -102,6 +102,10 @@ type Transport interface {
 	// choice that ends in tool calls; named reports whether tool_choice named
 	// the function to call.
 	ChatToolCallsFinishReason(named bool) string
+	// KeepsCutNamedToolCall reports whether a chat completion or response that is
+	// not streamed keeps a call to the function tool_choice names when the token
+	// limit cuts its arguments short, rather than parsing them and returning no call.
+	KeepsCutNamedToolCall() bool
 	// EmptyModelNotFound reports whether a request to a route of the given
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.

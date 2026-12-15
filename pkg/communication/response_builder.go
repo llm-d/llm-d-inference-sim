@@ -323,7 +323,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		}
 		sendImage := choiceCtx.SendImage()
 		if choiceCtx.ToolCalls() != nil {
-			message.ToolCalls = completeToolCalls(choiceCtx)
+			message.ToolCalls = completeToolCalls(choiceCtx, respBuilder.transport.KeepsCutNamedToolCall())
 			if sendImage {
 				message.Content = api.ChatComplContent{Structured: []api.ChatComplContentBlock{
 					{Type: "image_url", ImageURL: &api.ChatComplURLBlock{Url: "data:image/png;base64," + syntheticImageData}},
@@ -366,9 +366,20 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 
 // completeToolCalls returns the tool calls of a response that is not streamed. vLLM and
 // SGLang parse the calls out of the generated text once generation ends, and text that the
-// token limit cut inside a call does not parse, so such a response has no tool calls.
-func completeToolCalls(respCtx endpoint.ResponseContext) []api.ToolCall {
+// token limit cut inside a call does not parse, so such a response has no tool calls. For
+// tool_choice required the text is one JSON list of calls, which the limit leaves unclosed
+// wherever it falls. keepsCutNamedCall keeps a cut call to the function tool_choice names,
+// for an engine that does not parse it.
+func completeToolCalls(respCtx endpoint.ResponseContext, keepsCutNamedCall bool) []api.ToolCall {
 	toolCalls := respCtx.ToolCalls()
+	toolChoice := respCtx.RequestContext().Request().GetToolChoice()
+	if keepsCutNamedCall && toolChoice.GetFunction() != nil {
+		return toolCalls
+	}
+	if finishReason := respCtx.FinishReason(); finishReason != nil && *finishReason == common.LengthFinishReason &&
+		toolChoice.OfAuto.Or("") == "required" {
+		return nil
+	}
 	if last := len(toolCalls) - 1; last >= 0 && !json.Valid([]byte(toolCalls[last].Function.Arguments)) {
 		return nil
 	}
@@ -601,6 +612,7 @@ func (respBuilder *generationGRPCRespBuilder) createLastChunk(respCtx endpoint.R
 
 type responsesHTTPRespBuilder struct {
 	baseRespBuilder
+	transport Transport
 	// contains the accumulated text for the response,
 	// used to populate the final chunk and usage chunk
 	accumulated strings.Builder
@@ -676,12 +688,13 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
 	usage := respCtx.UsageData()
+	status := outputItemStatus(respCtx.FinishReason())
 
 	var output []api.OutputItem
 	if toolCalls := respCtx.ToolCalls(); len(toolCalls) > 0 {
 		output = make([]api.OutputItem, 0, len(toolCalls))
-		for _, tc := range completeToolCalls(respCtx) {
-			output = append(output, functionCallOutputItem(tc, api.ResponsesStatusCompleted))
+		for _, tc := range completeToolCalls(respCtx, respBuilder.transport.KeepsCutNamedToolCall()) {
+			output = append(output, functionCallOutputItem(tc, status))
 		}
 	} else {
 		text := strings.Join(tokens[0].Strings, "")
@@ -698,7 +711,7 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 				Type:    api.ResponsesOutputMessage,
 				ID:      api.ResponsesMessageIDPrefix + respCtx.RequestID(),
 				Role:    api.RoleAssistant,
-				Status:  api.ResponsesStatusCompleted,
+				Status:  status,
 				Content: []api.OutputContent{outputContent},
 			},
 		}
@@ -708,6 +721,15 @@ func (respBuilder *responsesHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	setIncompleteStatus(resp, respCtx.FinishReason())
 	return resp
+}
+
+// outputItemStatus returns the status of the output item a response ends with,
+// which the token limit leaves incomplete.
+func outputItemStatus(finishReason *string) string {
+	if finishReason != nil && *finishReason == common.LengthFinishReason {
+		return api.ResponsesStatusIncomplete
+	}
+	return api.ResponsesStatusCompleted
 }
 
 // setIncompleteStatus marks a response cut off by the token limit as incomplete.
@@ -729,6 +751,7 @@ func (*responsesHTTPRespBuilder) createRenderResponse(tokens [][]uint32,
 func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice []endpoint.ResponseContext) sseChunk {
 	respCtx := respCtxPerChoice[0]
 	usage := aggregateUsage(respCtxPerChoice)
+	status := outputItemStatus(respCtx.FinishReason())
 
 	var output []api.OutputItem
 	if respBuilder.inToolMode {
@@ -739,7 +762,7 @@ func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 				CallID:    respBuilder.callID,
 				Name:      respBuilder.toolName,
 				Arguments: respBuilder.accumulatedArgs.String(),
-				Status:    api.ResponsesStatusCompleted,
+				Status:    status,
 			},
 		}
 	} else {
@@ -755,7 +778,7 @@ func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 				Type:    api.ResponsesOutputMessage,
 				ID:      api.ResponsesMessageIDPrefix + respCtx.RequestID(),
 				Role:    api.RoleAssistant,
-				Status:  api.ResponsesStatusCompleted,
+				Status:  status,
 				Content: []api.OutputContent{completedContent},
 			},
 		}
@@ -906,7 +929,8 @@ func (respBuilder *responsesHTTPRespBuilder) createFirstChunk(respCtx endpoint.R
 	}
 }
 
-func (respBuilder *responsesHTTPRespBuilder) createLastChunk(respCtx endpoint.ResponseContext, _ string, choiceIdx int) sseChunk {
+func (respBuilder *responsesHTTPRespBuilder) createLastChunk(respCtx endpoint.ResponseContext, finishReason string, choiceIdx int) sseChunk {
+	status := outputItemStatus(&finishReason)
 	if respBuilder.inToolMode {
 		args := respBuilder.accumulatedArgs.String()
 		argsDone := api.ResponsesItemEvent{
@@ -925,7 +949,7 @@ func (respBuilder *responsesHTTPRespBuilder) createLastChunk(respCtx endpoint.Re
 				CallID:    respBuilder.callID,
 				Name:      respBuilder.toolName,
 				Arguments: args,
-				Status:    api.ResponsesStatusCompleted,
+				Status:    status,
 			},
 		}
 		return &namedEventChunk{
@@ -968,7 +992,7 @@ func (respBuilder *responsesHTTPRespBuilder) createLastChunk(respCtx endpoint.Re
 			Type:    api.ResponsesOutputMessage,
 			ID:      itemID,
 			Role:    api.RoleAssistant,
-			Status:  api.ResponsesStatusCompleted,
+			Status:  status,
 			Content: []api.OutputContent{doneContent},
 		},
 	}
@@ -1120,7 +1144,8 @@ func (b *messagesHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.Res
 
 	var content []api.MessagesContentBlock
 	if toolCalls := respCtx.ToolCalls(); len(toolCalls) > 0 {
-		for _, tc := range completeToolCalls(respCtx) {
+		// vLLM fails to decode a cut tool_use input rather than returning it.
+		for _, tc := range completeToolCalls(respCtx, false) {
 			var input map[string]any
 			if tc.Function.Arguments != "" {
 				_ = json.Unmarshal([]byte(tc.Function.Arguments), &input)

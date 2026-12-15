@@ -130,6 +130,10 @@ func (Engine) ChatToolCallsFinishReason(named bool) string {
 	return common.ToolsFinishReason
 }
 
+// KeepsCutNamedToolCall is true: vLLM's Parser._extract_tool_calls takes the text
+// generated for the function named in tool_choice as its arguments, unparsed.
+func (Engine) KeepsCutNamedToolCall() bool { return true }
+
 // DecorateTextChoice adds no fields: vLLM has no equivalent of sglang's
 // matched_stop.
 func (Engine) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice { return choice }
