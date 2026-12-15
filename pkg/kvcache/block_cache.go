@@ -39,6 +39,10 @@ const (
 
 var errCapacity = errors.New(capacityError)
 
+// ErrNoFreeBlocks means the request's blocks fit in the cache, but not next to
+// the blocks of the running requests.
+var ErrNoFreeBlocks = errors.New("the kv cache has no free blocks for this request")
+
 // Request defines the interface for requests that can be stored in the block cache
 // contains sub-set of openai server api request fields that are relevant for the block cache
 type Request interface {
@@ -188,7 +192,9 @@ func (bc *blockCache) cachedBlocks(modelName string, blockHashes []uint64) int {
 }
 
 // startRequest adds a request with its associated block hashes to the cache
-// and returns the number of blocks that were already in the cache
+// and returns the number of blocks that were already in the cache. It returns
+// ErrNoFreeBlocks while running requests hold the blocks the request needs, and
+// errCapacity for a request with more blocks than the whole cache.
 func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockTokens [][]uint32) (int, error) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
@@ -203,7 +209,14 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		return 0, fmt.Errorf("request already exists for id %s", req.GetRequestID())
 	}
 
+	if len(blockHashes) > bc.maxBlocks {
+		return 0, errCapacity
+	}
+
 	numCached, err := bc.storeBlocks(req, nil, 0, blockHashes, blockTokens)
+	if errors.Is(err, errCapacity) {
+		return 0, ErrNoFreeBlocks
+	}
 	if err != nil {
 		return 0, err
 	}

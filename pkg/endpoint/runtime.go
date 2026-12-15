@@ -17,6 +17,8 @@ limitations under the License.
 package endpoint
 
 import (
+	"time"
+
 	"github.com/go-logr/logr"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -50,9 +52,11 @@ type Runtime interface {
 	RandomResponses() bool
 	// KVCacheOnRequestStart records req's arrival in the KV cache, if enabled. A
 	// request with less than minHitRate of its prompt cached is not added to the
-	// cache, and started is false.
-	KVCacheOnRequestStart(req api.Request, minHitRate float64) (stats metrics.PrefixCacheQueried, started bool,
-		serverError *api.Error)
+	// cache, and started is false. While running requests hold the blocks req
+	// needs, req waits for them behind the requests already waiting and counts as
+	// waiting, until done is closed; waited is how long it waited.
+	KVCacheOnRequestStart(req api.Request, minHitRate float64, done <-chan struct{}) (stats metrics.PrefixCacheQueried,
+		started bool, waited time.Duration, serverError *api.Error)
 	// KVCacheOnTokenGenerated caches the blocks during the request generation,
 	// if enabled. Blocks are generated from the prompt and the output tokens
 	// already fed back as input.

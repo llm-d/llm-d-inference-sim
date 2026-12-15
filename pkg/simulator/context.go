@@ -82,6 +82,8 @@ type SimContext struct {
 	Random *common.Random
 	// kv cache functionality
 	kvcacheHelper *kvcache.KVCacheHelper
+	// kvWaiters holds the requests that wait for KV-cache blocks
+	kvWaiters kvWaitQueue
 	// dataset is used for token generation in responses
 	dataset dataset.Dataset
 	// latencyCalculator calculates the delays in simulator's responses.
@@ -478,17 +480,50 @@ func (s *SimContext) RandomResponses() bool {
 
 // KVCacheOnRequestStart records req's arrival in the KV cache, if enabled. A
 // request with less than minHitRate of its prompt cached is not added to the
-// cache, and started is false.
-func (s *SimContext) KVCacheOnRequestStart(req api.Request, minHitRate float64) (metrics.PrefixCacheQueried, bool, *api.Error) {
+// cache, and started is false. While running requests hold the blocks req
+// needs, req waits for them behind the requests already waiting and counts as
+// waiting, until done is closed. The duration is how long it waited.
+func (s *SimContext) KVCacheOnRequestStart(req api.Request, minHitRate float64, done <-chan struct{}) (
+	metrics.PrefixCacheQueried, bool, time.Duration, *api.Error) {
 	if !s.Config().KVCache.EnableKVCache {
-		return metrics.PrefixCacheQueried{}, true, nil
+		return metrics.PrefixCacheQueried{}, true, 0, nil
 	}
-	stat, started, err := s.kvcacheHelper.OnRequestStart(req, minHitRate)
-	if err != nil {
-		serverError := api.NewError(err.Error(), fasthttp.StatusInternalServerError, nil)
-		return metrics.PrefixCacheQueried{}, false, &serverError
+	if s.kvWaiters.empty() {
+		stat, started, err := s.kvcacheHelper.OnRequestStart(req, minHitRate)
+		if !errors.Is(err, kvcache.ErrNoFreeBlocks) {
+			return stat, started, 0, kvCacheError(err)
+		}
 	}
-	return stat, started, nil
+
+	s.logger.V(logging.TRACE).Info("No free KV cache blocks - the request waits", "req id", req.GetRequestID())
+	waitStart := time.Now()
+	turn := s.kvWaiters.join()
+	common.WriteToChannel(s.metricsBus.RequestQueued, metrics.RequestQueued{}, s.logger)
+	defer func() {
+		common.WriteToChannel(s.metricsBus.RequestDequeued, metrics.RequestDequeued{}, s.logger)
+		s.kvWaiters.leave(turn)
+	}()
+	for {
+		select {
+		case <-turn:
+		case <-done:
+			serverError := api.NewError("the request was abandoned while it waited for KV cache blocks",
+				fasthttp.StatusServiceUnavailable, nil)
+			return metrics.PrefixCacheQueried{}, false, time.Since(waitStart), &serverError
+		}
+		stat, started, err := s.kvcacheHelper.OnRequestStart(req, minHitRate)
+		if !errors.Is(err, kvcache.ErrNoFreeBlocks) {
+			return stat, started, time.Since(waitStart), kvCacheError(err)
+		}
+	}
+}
+
+func kvCacheError(err error) *api.Error {
+	if err == nil {
+		return nil
+	}
+	serverError := api.NewError(err.Error(), fasthttp.StatusInternalServerError, nil)
+	return &serverError
 }
 
 // KVCacheOnTokenGenerated caches the blocks completed by the request's prompt and
@@ -512,6 +547,7 @@ func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 	if err := s.kvcacheHelper.OnRequestEnd(requestID); err != nil {
 		s.logger.Error(err, "kv cache failed to process request end")
 	}
+	s.kvWaiters.blocksFreed()
 }
 
 // simulateTTFT waits for the time to first token and returns false if done is
