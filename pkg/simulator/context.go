@@ -194,9 +194,6 @@ func (s *SimContext) ApplyConfigUpdate(body []byte) error {
 		return err
 	}
 	if wantsFake && cfg.FakeMetrics == nil {
-		if s.Engine == nil {
-			return errors.New("the simulator is reporting real metrics; fake metrics cannot be updated")
-		}
 		seed := s.Engine.NewFakeMetrics()
 		if seed == nil {
 			return errors.New("the simulator is reporting real metrics; fake metrics cannot be updated")
@@ -213,10 +210,8 @@ func (s *SimContext) ApplyConfigUpdate(body []byte) error {
 	if err != nil {
 		return err
 	}
-	if s.Engine != nil {
-		if err := s.Engine.ValidateConfig(next); err != nil {
-			return err
-		}
+	if err := s.Engine.ValidateConfig(next); err != nil {
+		return err
 	}
 	if update.FakeMetrics != nil {
 		s.metricsBus.ApplyFakeMetricsUpdate(update.FakeMetrics)
@@ -336,13 +331,8 @@ func (s *SimContext) initDataset(ctx context.Context) error {
 
 // isLora returns true if the given model name is one of loaded LoRAs
 func (s *SimContext) isLora(model string) bool {
-	for _, lora := range s.getLoras() {
-		if model == lora {
-			return true
-		}
-	}
-
-	return false
+	_, ok := s.loraAdaptors.Load(model)
+	return ok
 }
 
 // getDisplayedModelName returns the model name that must appear in API
