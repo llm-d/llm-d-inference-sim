@@ -76,6 +76,8 @@ func (fakeTransport) DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, _
 
 func (fakeTransport) ReasoningFieldName() string { return api.ReasoningField }
 
+func (fakeTransport) ChatReasoningUsage() bool { return false }
+
 func (fakeTransport) DecorateTokenizeResponse(resp api.TokenizeResponse, _ api.TokenizeRequest, _ []string) api.TokenizeResponse {
 	return resp
 }

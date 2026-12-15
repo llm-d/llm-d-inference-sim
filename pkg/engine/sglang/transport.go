@@ -237,6 +237,10 @@ func (Engine) DecorateTokenizeResponse(resp api.TokenizeResponse, _ api.Tokenize
 // assistant message's reasoning prefix under.
 func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 
+// ChatReasoningUsage is true: sglang puts the reasoning-token count in every
+// chat-completion usage.
+func (Engine) ChatReasoningUsage() bool { return true }
+
 // messagesErrorBody puts the error in the Anthropic envelope, with the type
 // mapped to Anthropic's vocabulary and a server error's message replaced.
 func messagesErrorBody(err api.Error) any {
