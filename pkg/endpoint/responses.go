@@ -164,7 +164,8 @@ func (r *ResponsesRenderRequest) ValidateBody() *api.Error {
 // endpoints) and any mm_features. The prompt is built the same way as on the
 // generation path, via buildResponsesMessages.
 func (r *ResponsesRenderRequest) Render(tk tokenizer.Tokenizer, mmPayload string) ([][]uint32, *api.RenderMMFeatures, error) {
-	tokens, _, features, err := tk.RenderMessages(buildResponsesMessages(r.Input, r.Instructions), api.RenderTools{}, mmPayload)
+	tokens, _, features, err := tk.RenderMessages(buildResponsesMessages(r.Input, r.Instructions),
+		api.RenderTools{Tools: r.RenderTools()}, mmPayload)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -269,7 +270,9 @@ func buildResponsesMessages(input []api.InputItem, instructions string) []api.Me
 }
 
 func (r *responsesReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
-	return r.runtime.GetTokenizer().RenderMessages(buildResponsesMessages(r.req.Input, r.req.Instructions), api.RenderTools{}, "")
+	// As in vLLM, the tool definitions are part of the rendered prompt.
+	return r.runtime.GetTokenizer().RenderMessages(buildResponsesMessages(r.req.Input, r.req.Instructions),
+		api.RenderTools{Tools: r.req.RenderTools()}, "")
 }
 
 func (r *responsesReqCtx) createToolCalls() ([]api.ToolCall, int, string, error) {
