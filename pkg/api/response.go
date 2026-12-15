@@ -421,6 +421,23 @@ type ToolCall struct {
 	Index int `json:"index"`
 	// streamDelta marks a streamed chunk's delta, which leaves out an empty id, type and name
 	streamDelta bool
+	// keepIndex keeps the index on a tool call that is not a stream delta, as SGLang does
+	keepIndex bool
+}
+
+// KeepToolCallIndexes returns the choice with the index kept on each of its tool calls.
+// SGLang puts the index on non-streamed tool calls, where vLLM leaves it out.
+func KeepToolCallIndexes(choice ChatRespChoice) ChatRespChoice {
+	if len(choice.Message.ToolCalls) == 0 {
+		return choice
+	}
+	toolCalls := make([]ToolCall, len(choice.Message.ToolCalls))
+	for i, tc := range choice.Message.ToolCalls {
+		tc.keepIndex = true
+		toolCalls[i] = tc
+	}
+	choice.Message.ToolCalls = toolCalls
+	return choice
 }
 
 // NewToolCallStreamDelta returns a streamed delta of a tool call. As in vLLM, only the
@@ -436,9 +453,21 @@ func NewToolCallStreamDelta(tc *ToolCall, arguments string, first bool) *ToolCal
 }
 
 func (tc ToolCall) MarshalJSON() ([]byte, error) {
-	type alias ToolCall
 	if !tc.streamDelta {
-		return json.Marshal(alias(tc))
+		if tc.keepIndex {
+			return json.Marshal(struct {
+				Function FunctionCall `json:"function"`
+				ID       string       `json:"id"`
+				Type     string       `json:"type"`
+				Index    int          `json:"index"`
+			}{tc.Function, tc.ID, tc.Type, tc.Index})
+		}
+		// As in vLLM, only a stream delta carries the index of its tool call.
+		return json.Marshal(struct {
+			Function FunctionCall `json:"function"`
+			ID       string       `json:"id"`
+			Type     string       `json:"type"`
+		}{tc.Function, tc.ID, tc.Type})
 	}
 	type function struct {
 		Name      *string `json:"name,omitempty"`

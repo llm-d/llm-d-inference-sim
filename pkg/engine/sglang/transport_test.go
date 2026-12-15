@@ -128,6 +128,18 @@ var _ = Describe("choice decoration", func() {
 		Expect(New().DecorateChatChoice(choice).MatchedStop).To(MatchJSON("null"))
 	})
 
+	It("should keep the index on the tool calls of a chat choice", func() {
+		name := "get_weather"
+		choice := api.CreateChatRespChoice(api.CreateBaseResponseChoice(0, nil), api.Message{
+			Role: api.RoleAssistant,
+			ToolCalls: []api.ToolCall{{ID: "call-0", Type: "function", Index: 0,
+				Function: api.FunctionCall{Name: &name, Arguments: "{}"}}},
+		})
+		out, err := json.Marshal(New().DecorateChatChoice(choice).Message.ToolCalls)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(MatchJSON(`[{"id":"call-0","type":"function","index":0,"function":{"name":"get_weather","arguments":"{}"}}]`))
+	})
+
 	It("should set matched_stop to null on a chat chunk choice", func() {
 		choice := api.CreateChatRespChunkChoice(api.CreateBaseResponseChoice(0, nil), api.Message{})
 		Expect(New().DecorateChatChunkChoice(choice).MatchedStop).To(MatchJSON("null"))
