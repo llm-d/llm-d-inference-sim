@@ -426,3 +426,39 @@ var _ = Describe("ResponsesRequest.ValidateBody", func() {
 		Expect(req.ValidateBody()).To(BeNil())
 	})
 })
+
+// vLLM renders a Responses request's tools into the prompt in the Chat Completions
+// shape, so the prompt tokens count them as they do on /v1/chat/completions.
+var _ = Describe("Responses tools in the rendered prompt", func() {
+	const params = `{"type":"object","properties":{"z":{},"a":{}},"required":["z"]}`
+	const chatTools = `[{"type":"function","function":{"name":"f","description":"d","parameters":` + params + `}}]`
+
+	encode := func(body string) api.RenderTools {
+		var req ResponsesRequest
+		Expect(req.Unmarshal([]byte(body))).To(Succeed())
+		tk := &recordingTokenizer{}
+		reqCtx := req.BuildRequestContext(&fakeRuntime{tokenizer: tk}, common.Channel[*ResponseInfo]{}, 0, func() {})
+		_, _, _, err := reqCtx.(*responsesReqCtx).encode()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tk.calls).To(Equal(1))
+		return tk.tools
+	}
+
+	It("passes flat Responses tools in the Chat Completions shape, keeping parameters' key order", func() {
+		got := encode(`{"model":"m","input":"hi","tools":[{"type":"function","name":"f","description":"d","parameters":` + params + `}]}`)
+		Expect(string(got.Tools)).To(Equal(chatTools))
+	})
+
+	It("passes the same tools to /v1/responses/render", func() {
+		var req ResponsesRenderRequest
+		Expect(req.Unmarshal([]byte(`{"model":"m","input":"hi","tools":[{"type":"function","name":"f","description":"d","parameters":` + params + `}]}`))).To(Succeed())
+		tk := &recordingTokenizer{}
+		_, _, err := req.Render(tk, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(tk.tools.Tools)).To(Equal(chatTools))
+	})
+
+	It("passes no tools when the request has none", func() {
+		Expect(encode(`{"model":"m","input":"hi"}`).Tools).To(BeNil())
+	})
+})

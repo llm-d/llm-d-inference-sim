@@ -836,6 +836,8 @@ type ResponsesRequest struct {
 
 	// Keep Responses-only wire metadata on this request, separate from the tools used for generation.
 	responseTools []responses.FunctionToolParam
+	// renderTools holds the tools in the Chat Completions shape vLLM gives the chat template.
+	renderTools json.RawMessage
 }
 
 var _ Request = (*ResponsesRequest)(nil)
@@ -1056,6 +1058,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	req.ParallelToolCalls = parallelToolCalls
 	req.Tools = nil
 	req.responseTools = nil
+	req.renderTools = nil
 
 	if len(a.Tools) > 0 && string(a.Tools) != nullString {
 		tools, responseTools, err := unmarshalResponsesTools(a.Tools)
@@ -1064,6 +1067,9 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		}
 		req.Tools = tools
 		req.responseTools = responseTools
+		if req.renderTools, err = responsesRenderTools(a.Tools); err != nil {
+			return err
+		}
 	}
 
 	if len(a.Input) == 0 || string(a.Input) == nullString {
@@ -1206,6 +1212,52 @@ func unmarshalResponsesTools(data []byte) ([]Tool, []responses.FunctionToolParam
 		responseTools = append(responseTools, responseTool)
 	}
 	return tools, responseTools, nil
+}
+
+// responsesRenderTools converts Responses function tools to the Chat Completions
+// shape that vLLM renders the chat template with. parameters stays raw so that its
+// keys keep their order in the rendered prompt.
+func responsesRenderTools(data []byte) (json.RawMessage, error) {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	type chatFunction struct {
+		Name        string          `json:"name"`
+		Description *string         `json:"description,omitempty"`
+		Parameters  json.RawMessage `json:"parameters,omitempty"`
+		Strict      json.RawMessage `json:"strict,omitempty"`
+	}
+	type chatTool struct {
+		Type     string       `json:"type"`
+		Function chatFunction `json:"function"`
+	}
+	tools := make([]chatTool, 0, len(raw))
+	for _, r := range raw {
+		var nested struct {
+			Function *chatFunction `json:"function"`
+		}
+		var f chatFunction
+		if err := json.Unmarshal(r, &nested); err == nil && nested.Function != nil && nested.Function.Name != "" {
+			f = *nested.Function
+		} else if err := json.Unmarshal(r, &f); err != nil {
+			return nil, err
+		}
+		if string(f.Parameters) == nullString {
+			f.Parameters = nil
+		}
+		if string(f.Strict) == nullString {
+			f.Strict = nil
+		}
+		tools = append(tools, chatTool{Type: toolChoiceTypeFunction, Function: f})
+	}
+	return json.Marshal(tools)
+}
+
+// RenderTools returns the request's tools in the Chat Completions shape, or nil
+// when it has none.
+func (req *ResponsesRequest) RenderTools() json.RawMessage {
+	return req.renderTools
 }
 
 func newResponsesFunctionTool(f function) responses.FunctionToolParam {
