@@ -54,6 +54,8 @@ func (stubEngine) NewKVEventEncoder(_ common.Configuration) (kvcache.EventEncode
 
 func (stubEngine) NewFakeMetrics() common.FakeMetrics { return nil }
 
+func (stubEngine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
+
 func (stubEngine) EmbeddingInputLimit(_ *api.EmbeddingRequest, _ int) (func(int, bool) (int, *api.Error), *api.Error) {
 	return func(tokenCount int, _ bool) (int, *api.Error) { return tokenCount, nil }, nil
 }
@@ -285,6 +287,75 @@ var _ = Describe("sendStream sub-request error", func() {
 		Expect(string(body)).To(ContainSubstring("sub-request failed"))
 		Expect(string(body)).To(ContainSubstring("[DONE]"))
 		Expect(aborted).To(BeClosed())
+	})
+})
+
+// streamErrorRecorder answers StreamErrorInBand with inBand and records what it
+// was asked.
+type streamErrorRecorder struct {
+	fakeTransport
+	inBand bool
+	asked  int
+	code   int
+	route  api.ErrorRoute
+}
+
+func (r *streamErrorRecorder) StreamErrorInBand(err api.Error, route api.ErrorRoute) bool {
+	r.asked++
+	r.code, r.route = err.Code, route
+	return r.inBand
+}
+
+// A streaming request whose first response is an error gets that error's
+// status, unless the engine reports it as a frame of a 200 stream.
+var _ = Describe("handleStream first-response error", func() {
+	queueFull := api.NewError("waiting requests queue is full", fasthttp.StatusServiceUnavailable, nil)
+	failed := func() common.Channel[*endpoint.ResponseInfo] {
+		channel := common.Channel[*endpoint.ResponseInfo]{
+			Channel: make(chan *endpoint.ResponseInfo, 1),
+			Name:    "failed",
+		}
+		channel.Channel <- &endpoint.ResponseInfo{Err: &queueFull}
+		return channel
+	}
+
+	It("asks the engine about the error and its route, and answers with the error's status", func() {
+		transport := &streamErrorRecorder{}
+		c := &Communication{logger: klog.Background(), transport: transport}
+		httpCtx := &fasthttp.RequestCtx{}
+		httpCtx.Request.SetRequestURI("/v1/messages")
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, func() {})
+
+		Expect(transport.asked).To(Equal(1))
+		Expect(transport.code).To(Equal(fasthttp.StatusServiceUnavailable))
+		Expect(transport.route).To(Equal(api.ErrorRouteMessages))
+		Expect(handedOff).To(BeFalse())
+		Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusServiceUnavailable))
+		Expect(string(httpCtx.Response.Header.ContentType())).To(Equal("application/json"))
+		Expect(string(httpCtx.Response.Body())).To(ContainSubstring("waiting requests queue is full"))
+	})
+
+	It("streams the error as the only frame when the engine reports it in band", func() {
+		transport := &streamErrorRecorder{inBand: true}
+		c := &Communication{logger: klog.Background(), transport: transport}
+		httpCtx := newCompletionsRequestCtx("")
+		aborted := make(chan struct{})
+		var abortOnce sync.Once
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+			func() { abortOnce.Do(func() { close(aborted) }) })
+
+		// The other sub-requests are stopped before the client reads anything.
+		Expect(aborted).To(BeClosed())
+		Expect(transport.route).To(Equal(api.ErrorRouteDefault))
+		Expect(handedOff).To(BeTrue())
+		Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusOK))
+		Expect(string(httpCtx.Response.Header.ContentType())).To(Equal("text/event-stream"))
+		body, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+		frames := strings.Split(strings.TrimSpace(string(body)), "\n\n")
+		Expect(frames).To(HaveLen(2), "body: %s", string(body))
+		Expect(frames[0]).To(ContainSubstring("waiting requests queue is full"))
+		Expect(frames[1]).To(Equal("data: [DONE]"))
 	})
 })
 

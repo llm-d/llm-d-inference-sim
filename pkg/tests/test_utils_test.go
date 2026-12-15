@@ -276,6 +276,31 @@ var engineFlags = map[string]map[string]string{
 	},
 }
 
+// engineQueueFullStatus is the status each registered engine rejects a request
+// with when the waiting queue is full.
+var engineQueueFullStatus = map[string]int{
+	vllmEngine: http.StatusTooManyRequests,
+	"sglang":   http.StatusServiceUnavailable,
+}
+
+// queueFullStatus returns the full-queue status of the engine the next server is
+// started with.
+func queueFullStatus() int {
+	status, known := engineQueueFullStatus[currentEngine]
+	gomega.Expect(known).To(gomega.BeTrue(),
+		"the %s engine declares no status in engineQueueFullStatus", currentEngine)
+	return status
+}
+
+// expectedErrorType returns the type the active engine gives a non-streaming
+// error with the given status on the OpenAI-shaped routes.
+func expectedErrorType(code int) string {
+	if currentEngine == "sglang" && code == http.StatusServiceUnavailable {
+		return "503"
+	}
+	return api.ErrorCodeToType(code)
+}
+
 // engineFlag returns the flag that sets the given field under the engine the next
 // server is started with.
 func engineFlag(field string) string {

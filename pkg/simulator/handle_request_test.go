@@ -25,6 +25,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
+	"github.com/llm-d/llm-d-inference-sim/pkg/engine/sglang"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine/vllm"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
@@ -120,6 +121,24 @@ var _ = Describe("HandleRequest enqueue failure", func() {
 		// blocked forever. The actual close() runs on the background goroutine
 		// HandleRequest spawns for this (wg.Wait(); close(...)), so give it a
 		// moment rather than asserting synchronously.
+		Eventually(overflowChan.Channel).Should(BeClosed())
+	})
+
+	It("returns the engine's full-queue status when newRequests is full", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		sim.Context.Engine = sglang.New()
+
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), newTextCompletionsRequestWithChoices("fill", 1))
+		Expect(topErr).To(BeNil())
+		Expect(sim.newRequests.Channel).To(HaveLen(1))
+
+		_, _, overflowChan, topErr, _ := sim.HandleRequest(context.Background(), newTextCompletionsRequestWithChoices("overflow", 1))
+		Expect(topErr).To(BeNil())
+
+		var response *endpoint.ResponseInfo
+		Expect(overflowChan.Channel).To(Receive(&response))
+		Expect(response.Err).NotTo(BeNil())
+		Expect(response.Err.Code).To(Equal(fasthttp.StatusServiceUnavailable))
 		Eventually(overflowChan.Channel).Should(BeClosed())
 	})
 

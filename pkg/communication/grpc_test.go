@@ -62,6 +62,8 @@ func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.Tool
 
 func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
+func (fakeTransport) StreamErrorInBand(api.Error, api.ErrorRoute) bool { return false }
+
 func (fakeTransport) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice { return choice }
 
 func (fakeTransport) DecorateMessagesCountTokens(resp api.MessagesCountTokensResponse) api.MessagesCountTokensResponse {

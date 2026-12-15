@@ -106,6 +106,10 @@ type Transport interface {
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.
 	EmptyModelNotFound(route api.ErrorRoute) bool
+	// StreamErrorInBand reports whether a streaming request to a route of the
+	// given family that fails with err before producing any content gets a 200
+	// response carrying the error as a frame, rather than err's own status.
+	StreamErrorInBand(err api.Error, route api.ErrorRoute) bool
 	// DecorateTextChoice adds any fields this engine puts on a text-completion
 	// choice; both the full response and streamed chunks reuse this one type.
 	DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice

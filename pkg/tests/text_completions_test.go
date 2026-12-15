@@ -743,7 +743,7 @@ var _ = Describe("Simulator", forEachEngine(func() {
 				Expect(err).To(HaveOccurred())
 				var oaiErr *openai.Error
 				Expect(errors.As(err, &oaiErr)).To(BeTrue())
-				Expect(oaiErr.StatusCode).To(Equal(fasthttp.StatusTooManyRequests))
+				Expect(oaiErr.StatusCode).To(Equal(queueFullStatus()))
 				Expect(errorMessage(oaiErr)).To(ContainSubstring("waiting requests queue is full"))
 			}
 		},
@@ -1065,7 +1065,7 @@ var _ = Describe("Simulator", forEachEngine(func() {
 		Expect(err).To(HaveOccurred())
 		var oaiErr *openai.Error
 		Expect(errors.As(err, &oaiErr)).To(BeTrue())
-		Expect(oaiErr.StatusCode).To(Equal(fasthttp.StatusTooManyRequests))
+		Expect(oaiErr.StatusCode).To(Equal(queueFullStatus()))
 
 		// Give the aborted sub-requests time to finish before we probe.
 		time.Sleep(2500 * time.Millisecond)
@@ -1186,4 +1186,41 @@ var _ = Describe("Simulator", forEachEngine(func() {
 		Entry(nil, common.ModeEcho, 2),   // with logprobs=2
 		Entry(nil, common.ModeEcho, nil), // without logprobs
 	)
+}))
+
+// sglang starts the stream of a request its scheduler aborted and reports the
+// abort as the only frame.
+var _ = Describe("sglang streaming request with a full waiting queue", withEngine("sglang", func() {
+	It("gets a 200 response whose only frame is the 503", func() {
+		ctx := context.TODO()
+		// The third prompt finds one request running and one waiting. TTFT is high
+		// enough that its rejection is the first thing the response has to report.
+		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+			"--time-to-first-token", "3s",
+			engineFlag(common.FieldConcurrency), "1", engineFlag(common.FieldQueueLength), "1"}
+		client, err := startServerWithArgs(ctx, args)
+		Expect(err).NotTo(HaveOccurred())
+
+		reqBody := fmt.Sprintf(`{"model":%q,"prompt":[%q,%q,"a third prompt"],"stream":true}`,
+			common.TestModelName, prompt1, prompt2)
+		resp, err := client.Post("http://localhost/v1/completions", "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		Expect(resp.Header.Get("Content-Type")).To(Equal("text/event-stream"))
+		frames := strings.Split(strings.TrimSpace(string(body)), "\n\n")
+		Expect(frames).To(HaveLen(2), "body: %s", string(body))
+		Expect(frames[1]).To(Equal("data: [DONE]"))
+		Expect(frames[0]).To(HavePrefix("data: "))
+		var frame struct {
+			Error api.Error `json:"error"`
+		}
+		Expect(json.Unmarshal([]byte(strings.TrimPrefix(frames[0], "data: ")), &frame)).To(Succeed())
+		Expect(frame.Error.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(frame.Error.Type).To(Equal("SERVICE_UNAVAILABLE"))
+		Expect(frame.Error.Message).To(ContainSubstring("waiting requests queue is full"))
+	})
 }))
