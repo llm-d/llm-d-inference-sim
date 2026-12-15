@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -117,6 +118,9 @@ type baseRequestContext struct {
 	started         bool
 	queued          bool
 	queueTime       float64
+	// kvCacheKey tells this context apart in the KV cache from others with the
+	// same request ID, which clients choose and may repeat.
+	kvCacheKey string
 }
 
 func newBaseRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo], choiceIdx int, doneFn func()) baseRequestContext {
@@ -127,6 +131,7 @@ func newBaseRequestContext(runtime Runtime, channel common.Channel[*ResponseInfo
 		respChannel:     channel,
 		idx:             choiceIdx,
 		doneFn:          doneFn,
+		kvCacheKey:      uuid.NewString(),
 	}
 }
 
@@ -375,7 +380,7 @@ type kvCacheRequest struct {
 func (r kvCacheRequest) GetRequestID() string { return r.id }
 
 func (reqCtx *baseRequestContext) kvCacheID() string {
-	return fmt.Sprintf("%s-%d", reqCtx.Request().GetRequestID(), reqCtx.idx)
+	return fmt.Sprintf("%s-%d-%s", reqCtx.Request().GetRequestID(), reqCtx.idx, reqCtx.kvCacheKey)
 }
 
 func (reqCtx *baseRequestContext) kvCacheOnRequestStart(minHitRate float64) (stat metrics.PrefixCacheQueried,
