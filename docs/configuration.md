@@ -65,7 +65,7 @@ names none of these three and declares no engine, so it loads under either.
 
 | setting | under vLLM | under SGLang | default | meaning |
 | --- | --- | --- | --- | --- |
-| context window | `max-model-len` | `context-length` | 1024 | maximum number of tokens in a single request, including input and output |
+| context window | `max-model-len` | `context-length` | 1024 | maximum number of tokens in a single request, including input and output; under SGLang, must be greater than 6 |
 | concurrency limit | `max-num-seqs` | `max-running-requests` | 5 | maximum number of inference requests processed at the same time |
 | queue limit | `max-waiting-queue-length` | `max-queued-requests` | 1000 | maximum length of the waiting-request queue |
 

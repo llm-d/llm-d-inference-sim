@@ -354,9 +354,9 @@ var _ = Describe("Setting names", func() {
 	// different engine must fail rather than be honored here.
 	DescribeTable("should accept a setting under sglang's own flag",
 		func(flag string, read func(*common.Configuration) int) {
-			config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, flag, "4"})
+			config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, flag, "8"})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(read(config)).To(Equal(4))
+			Expect(read(config)).To(Equal(8))
 		},
 		Entry("context-length", "--context-length",
 			func(c *common.Configuration) int { return c.MaxModelLen }),

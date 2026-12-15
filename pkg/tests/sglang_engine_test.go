@@ -293,7 +293,7 @@ var _ = Describe("sglang engine failed requests", func() {
 	It("Should not count a rejected request in any finished-request metric", func() {
 		client, err := startServerWithArgs(context.TODO(),
 			[]string{"cmd", "--engine", "sglang", "--model", common.TestModelName, "--mode", common.ModeEcho,
-				"--enable-metrics", "--context-length", "5"})
+				"--enable-metrics", "--context-length", "7"})
 		Expect(err).NotTo(HaveOccurred())
 
 		openaiclient, params := getOpenAIClientAndTextParams(client, common.TestModelName, "hi", false)

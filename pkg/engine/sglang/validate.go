@@ -18,6 +18,7 @@ package sglang
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
@@ -50,6 +51,10 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		if cfg.FakeMetricsRefreshInterval <= 0 {
 			return errors.New("fake metrics refresh interval must be positive")
 		}
+	}
+
+	if cfg.MaxModelLen <= reservedContextTokens {
+		return fmt.Errorf("context length must be greater than %d", reservedContextTokens)
 	}
 
 	if cfg.GlobalCacheHitThreshold < 0 || cfg.GlobalCacheHitThreshold > 1 {
