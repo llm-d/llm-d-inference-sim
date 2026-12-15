@@ -36,12 +36,15 @@ var _ = Describe("gRPC", withEngine(vllmEngine, func() {
 
 	It("get model info", func() {
 		ctx := context.TODO()
-		_, comm, _, err := startServerHandle(ctx, common.ModeEcho, nil, nil)
+		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho, "--max-model-len", "2048"}
+		_, comm, _, err := startServerHandle(ctx, common.ModeEcho, args, nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		r, err := comm.GetModelInfo(ctx, &pb.GetModelInfoRequest{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(r.ModelPath).To(Equal(common.TestModelName))
+		Expect(r.IsGeneration).To(BeTrue())
+		Expect(r.MaxContextLength).To(Equal(uint32(2048)))
 	})
 
 	DescribeTable("generate, echo, no streaming",
