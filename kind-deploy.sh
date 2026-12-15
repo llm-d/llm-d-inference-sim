@@ -46,7 +46,7 @@ fi
 set -u
 
 # Check for required programs
-for cmd in kind kubectl ${CONTAINER_RUNTIME}; do
+for cmd in kind kubectl envsubst ${CONTAINER_RUNTIME}; do
     if ! command -v "$cmd" &> /dev/null; then
         echo "Error: $cmd is not installed or not in the PATH."
         exit 1

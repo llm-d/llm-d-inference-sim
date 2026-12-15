@@ -98,10 +98,10 @@ If you do not wish to build the simulator from source, you can use the pre-built
 Image Repository: [ghcr.io/llm-d/llm-d-inference-sim](https://github.com/llm-d/llm-d-inference-sim/pkgs/container/llm-d-inference-sim)
 
 1. Pull the Image
-You can pull the latest version of the simulator directly via Docker:
+You can pull the latest version of the simulator directly via Docker (see [Releases](https://github.com/llm-d/llm-d-inference-sim/releases) for the latest tag), for example:
 
 ```Bash
-docker pull ghcr.io/llm-d/llm-d-inference-sim:v0.9.0
+docker pull ghcr.io/llm-d/llm-d-inference-sim:v1.1.0
 ```
 
 2. Deployment via Kubernetes<br>
@@ -186,11 +186,22 @@ make test
 
 ## Testing on Kind
 
+### Prerequisites
+
+- `kind`, `kubectl`, and Docker or Podman
+- `envsubst`, which is part of GNU gettext (on macOS: `brew install gettext`)
+
 ### Installation
 
-To run the vLLM simulator in a Kind cluster, run:
+`make dev-env-kind` deploys the image tag set by `SIM_TAG`, which defaults to `dev`.
+The `dev` tag is not published, so build it locally first:
 ```bash
+make image-build
 make dev-env-kind
+```
+To use a published image instead, set `SIM_TAG` to a release tag:
+```bash
+SIM_TAG=v1.1.0 make dev-env-kind
 ```
 Check [Makefile](Makefile) for environment variables to tune the process.
 For example:
@@ -210,7 +221,7 @@ Test the API with curl
 curl -X POST http://localhost:30080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "meta-llama/Llama-3.1-8B-Instruct",
+    "model": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     "messages": [
       {"role": "user", "content": "Hello!"}
     ]
