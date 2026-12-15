@@ -112,8 +112,11 @@ func (c *Communication) Abort(ctx context.Context, in *pb.AbortRequest) (*pb.Abo
 
 // Get model information
 func (c *Communication) GetModelInfo(ctx context.Context, in *pb.GetModelInfoRequest) (*pb.GetModelInfoResponse, error) {
+	config := c.runtime.Config()
 	return &pb.GetModelInfoResponse{
-		ModelPath: c.runtime.Config().Model,
+		ModelPath:        config.Model,
+		IsGeneration:     true,
+		MaxContextLength: uint32(config.MaxModelLen),
 	}, nil
 }
 
