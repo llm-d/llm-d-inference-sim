@@ -18,6 +18,8 @@ package sglang
 
 import (
 	"encoding/json"
+	"errors"
+	"mime"
 
 	"github.com/buaazp/fasthttprouter"
 	"github.com/valyala/fasthttp"
@@ -26,6 +28,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
 // matchedStopNull is the literal JSON null sglang reports in matched_stop
@@ -39,10 +42,45 @@ const objectError = "error"
 // BindHTTP registers the sglang-specific HTTP routes on r, on top of the common
 // routes comm's own HTTP server already registers. sglang's native routes
 // (/generate, /get_model_info, /get_server_info, /flush_cache, /ready) are not
-// simulated, so only the engine-neutral OpenAI-compatible surface is served.
-// Readiness is therefore probed at the core's /health/ready, not at sglang's
-// /ready.
-func (Engine) BindHTTP(*fasthttprouter.Router, *communication.Communication) {}
+// simulated. Readiness is therefore probed at the core's /health/ready,
+// not at sglang's /ready.
+func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
+	handle := comm.DecisionHandler(endpoint.SGLangSystemOneProtocol, systemOneResponse, writeSystemOneParseError)
+	r.POST("/v1/systemone", func(ctx *fasthttp.RequestCtx) {
+		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
+		if err != nil || mediaType != "application/json" {
+			writeSystemOneParseError(ctx, &endpoint.SGLangSystemOneSchemaError{
+				Type: "value_error", Loc: []any{"header", "content-type"},
+				Msg: "Unsupported Media Type: Only 'application/json' is allowed",
+			})
+			return
+		}
+		handle(ctx)
+	})
+}
+
+func systemOneResponse(req *endpoint.DecisionRequest, _ string, usage api.OpenAIDecisionUsage) any {
+	// The simulated worker emits a token to drive timing.
+	return endpoint.SGLangSystemOneResponse{
+		Model:   req.DefaultModel,
+		Answers: req.SGLangSystemOneAnswers(),
+		Usage:   api.DecisionUsage{InputTokens: usage.InputTokens},
+	}
+}
+
+func writeSystemOneParseError(ctx *fasthttp.RequestCtx, err error) bool {
+	var schemaErr *endpoint.SGLangSystemOneSchemaError
+	if !errors.As(err, &schemaErr) {
+		return false
+	}
+	body, _ := json.Marshal(struct {
+		Detail []*endpoint.SGLangSystemOneSchemaError `json:"detail"`
+	}{Detail: []*endpoint.SGLangSystemOneSchemaError{schemaErr}})
+	ctx.SetStatusCode(fasthttp.StatusUnprocessableEntity)
+	ctx.SetContentType("application/json")
+	ctx.SetBody(body)
+	return true
+}
 
 // BindGRPC reports that this engine has no gRPC surface: sglang has no
 // equivalent of vLLM's gRPC engine service, so no gRPC listener is opened and

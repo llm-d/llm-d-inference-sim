@@ -479,7 +479,7 @@ Structure of requests/responses
             - nixl_agent_metadata_b64
             - metadata (placeholder metadata of the item, e.g. `image_grid_thw`; see [Render endpoints](#render-endpoints))
 
-- `/v1/systemone`
+- `/v1/systemone` with `--engine vllm`
     - **request**
         - model (optional)
         - state (required)
@@ -487,6 +487,24 @@ Structure of requests/responses
     - **response**
         - answers (object keyed by question ID, in request order)
         - usage
+- `/v1/systemone` with `--engine sglang`
+    - **request** (`Content-Type: application/json`)
+        - model (required string)
+        - state (required string, object, or array)
+        - questions (required nonempty object keyed by question ID)
+            - type (`choice`, `score`, or `noul`)
+            - instructions (optional string, object, or array)
+            - criteria (`choice`: object of 1–255 option names and descriptions; `score`: array of 1–10 level descriptions; `noul`: optional object with `true` and/or `false` descriptions; a noul question needs nonblank instructions or a description)
+        - chat_template_kwargs (optional object)
+        - images (optional array of URL strings or image URL objects; nonempty input requires a multimodal model)
+    - **response**
+        - model (served model name)
+        - answers (object keyed by question ID, in request order)
+            - type
+            - `choice`: choice, confidence, probabilities
+            - `score`: score, confidence, legend, probabilities
+            - `noul`: noul
+        - usage (input_tokens, output_tokens; output_tokens is always 0)
 - `/v1/decisions`
     - **request**
         - model (required)
@@ -676,7 +694,9 @@ Detokenization depends on the active tokenizer (selected automatically based on 
 
 ## Decision APIs
 
-Requires `--engine vllm`. See [vLLM Decision APIs](https://docs.vllm.ai/en/latest/models/structured_decisions_models/#online-serving).
+### vLLM
+
+See [vLLM Decision APIs](https://docs.vllm.ai/en/latest/models/structured_decisions_models/#online-serving).
 
 - Text-only; no streaming, thinking or prompt token IDs. System One ignores `priority` and `request_id`.
 - Probabilities normalize weights `n, ..., 1`; scores use probability-weighted, zero-based indices. Confidence uses label mass `1`; predicates omit confidence. These are simulated results, not model predictions.
@@ -702,5 +722,23 @@ curl http://localhost:8000/v1/decisions \
     "questions": [
       {"type": "predicate", "instructions": "Urgent?"}
     ]
+  }'
+```
+
+### SGLang System One
+
+With `--engine sglang`, send a `model`, a `state` (string, object, or array), and a `questions` object to `POST /v1/systemone`. Choice questions accept 1 to 255 options. Score questions accept 1 to 10 levels. The response contains the served model name, answers keyed by question ID, and usage with `output_tokens: 0`.
+
+SGLang preserves the request's question order in the answers object and omits `x_label_mass`. Choice and score confidence equals the highest synthetic label probability times the simulated label mass (1). Schema errors return HTTP 422 with a `detail` array whose first entry contains `type`, `loc`, and `msg`. Images require a multimodal model and return HTTP 400 in the simulator.
+
+```bash
+curl http://localhost:8000/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "test-model",
+    "state": "Billing",
+    "questions": {
+      "team": {"type": "choice", "criteria": {"billing": null, "shipping": null}}
+    }
   }'
 ```
