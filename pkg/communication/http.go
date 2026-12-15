@@ -157,7 +157,7 @@ func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
 func (c *Communication) HandleChatCompletions(ctx *fasthttp.RequestCtx) {
 	cfg := c.runtime.Config()
 	c.handleHTTP(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{
-		transport: c.transport, includeReasoningUsage: cfg.EngineName == "sglang" || cfg.EnableReasoningParser,
+		transport: c.transport, includeReasoningUsage: c.transport.ChatReasoningUsage() || cfg.EnableReasoningParser,
 	}, ctx)
 }
 

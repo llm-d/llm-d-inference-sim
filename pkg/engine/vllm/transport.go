@@ -100,6 +100,10 @@ func (Engine) DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice {
 // "reasoning_content" alongside it.
 func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 
+// ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
+// chat-completion usage only under --enable-reasoning-parser.
+func (Engine) ChatReasoningUsage() bool { return false }
+
 // DecorateChatChunkChoice adds no fields: vLLM has no equivalent of sglang's
 // matched_stop.
 func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice {

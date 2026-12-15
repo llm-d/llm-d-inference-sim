@@ -111,6 +111,9 @@ type Engine interface {
 	// message's reasoning prefix under: vLLM spells it "reasoning", SGLang
 	// "reasoning_content".
 	ReasoningFieldName() string
+	// ChatReasoningUsage reports whether the engine puts the reasoning-token
+	// count in a chat-completion usage on its own.
+	ChatReasoningUsage() bool
 	// DecorateTokenizeResponse adds any fields this engine puts on a /tokenize
 	// response beyond count, tokens and max_model_len; tokenStrs are the
 	// prompt's token strings.
