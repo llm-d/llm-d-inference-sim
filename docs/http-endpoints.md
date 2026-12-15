@@ -84,7 +84,7 @@ Structure of requests/responses
                 - arguments
 	            - id
               - type
-              - index
+              - index (sglang only; vLLM sends it only in streamed deltas)
           - logprobs
             - content
               - token

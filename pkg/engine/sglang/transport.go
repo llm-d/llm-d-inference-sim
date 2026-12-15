@@ -124,10 +124,11 @@ const messagesServerErrorMessage = "Internal server error"
 
 // DecorateChatChoice sets matched_stop to null: sglang reports it on every
 // chat-completion choice, but no request can match a stop condition today,
-// since stop-sequence matching is not simulated.
+// since stop-sequence matching is not simulated. It also keeps the index on
+// each tool call, which sglang sends on non-streamed tool calls.
 func (Engine) DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice {
 	choice.MatchedStop = matchedStopNull
-	return choice
+	return api.KeepToolCallIndexes(choice)
 }
 
 // DecorateChatChunkChoice is DecorateChatChoice's streaming-chunk counterpart.

@@ -77,4 +77,15 @@ var _ = Describe("ToolCall stream deltas", func() {
 		Expect(tc).To(HaveKeyWithValue("id", "chatcmpl-tool-1"))
 		Expect(tc["function"]).To(HaveKeyWithValue("name", name))
 	})
+
+	It("keeps the index in a non-streamed tool call when asked to, as in SGLang", func() {
+		name := "get_weather"
+		choice := KeepToolCallIndexes(CreateChatRespChoice(CreateBaseResponseChoice(0, nil),
+			Message{ToolCalls: []ToolCall{{ID: "call-1", Type: "function", Index: 1,
+				Function: FunctionCall{Name: &name, Arguments: "{}"}}}}))
+		tc := marshalDeltaToolCall(&choice.Message.ToolCalls[0])
+		Expect(tc).To(HaveKeyWithValue("index", BeEquivalentTo(1)))
+		Expect(tc).To(HaveKeyWithValue("id", "call-1"))
+		Expect(tc["function"]).To(HaveKeyWithValue("name", name))
+	})
 })
