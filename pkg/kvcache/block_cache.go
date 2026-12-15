@@ -19,11 +19,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -45,6 +47,7 @@ type Request interface {
 	GetLoraName() *string
 	GetLoraID() *int
 	GetCacheSalt() *string
+	MMFeatures() *api.RenderMMFeatures
 }
 
 type blockKey struct {
@@ -60,6 +63,7 @@ type blockCache struct {
 	unused          *unusedBlocks         // blocks no running request uses, in eviction order
 	blockToTokens   map[blockKey][]uint32 // block hash -> block tokens
 	maxBlocks       int                   // maximum number of blocks in the cache
+	blockSize       int                   // tokens per block
 	eventSender     *KVEventSender        // emits kv events
 	eventChan       common.Channel[Event] // channel for asynchronous event processing
 	metrics         *metrics.MetricsBus   // event-bus emitter for KV-cache-usage / prefix-cache stats
@@ -117,6 +121,7 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 		unused:          newUnusedBlocks(),
 		blockToTokens:   make(map[blockKey][]uint32),
 		maxBlocks:       kvCfg.KVCacheSize,
+		blockSize:       kvCfg.TokenBlockSize,
 		eventChan:       eChan,
 		metrics:         metrics,
 		eventSender:     eventSender,
@@ -198,7 +203,7 @@ func (bc *blockCache) startRequest(req Request, blockHashes []uint64, blockToken
 		return 0, fmt.Errorf("request already exists for id %s", req.GetRequestID())
 	}
 
-	numCached, err := bc.storeBlocks(req, nil, blockHashes, blockTokens)
+	numCached, err := bc.storeBlocks(req, nil, 0, blockHashes, blockTokens)
 	if err != nil {
 		return 0, err
 	}
@@ -245,7 +250,7 @@ func (bc *blockCache) appendBlocks(req Request, parent *uint64, numCached int, b
 		return nil
 	}
 
-	_, err := bc.storeBlocks(req, parent, blockHashes, blockTokens)
+	_, err := bc.storeBlocks(req, parent, numCached, blockHashes, blockTokens)
 	if err != nil {
 		if errors.Is(err, errCapacity) {
 			// the missing blocks are retried on the next token
@@ -265,8 +270,10 @@ func (bc *blockCache) appendBlocks(req Request, parent *uint64, numCached int, b
 
 // storeBlocks adds the given blocks to the cache and returns how many were
 // already cached. parent is the hash of the block before them, or nil if they
-// start the chain. The caller must hold bc.mu.
-func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uint64, blockTokens [][]uint32) (numCached int, err error) {
+// start the chain, and firstBlock is the first one's index in the request.
+// The caller must hold bc.mu.
+func (bc *blockCache) storeBlocks(req Request, parent *uint64, firstBlock int, blockHashes []uint64,
+	blockTokens [][]uint32) (numCached int, err error) {
 	if len(blockHashes) != len(blockTokens) {
 		return 0, fmt.Errorf("invalid input parameters, %d block hashes, %d block tokens", len(blockHashes), len(blockTokens))
 	}
@@ -329,6 +336,8 @@ func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uin
 	// Evict the least recently freed unused block when the cache is full.
 	hashes := []uint64{}
 	tokens := []uint32{}
+	mmItems := sortedMMItems(req.MMFeatures())
+	var mmKeys [][]MMExtraKey
 
 	for _, block := range blocksToAdd {
 		if len(bc.usedBlocks)+bc.unused.len() == bc.maxBlocks {
@@ -350,6 +359,9 @@ func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uin
 
 		hashes = append(hashes, block.key.hash)
 		tokens = append(tokens, bc.blockToTokens[block.key]...)
+		if mmItems != nil {
+			mmKeys = append(mmKeys, blockMMExtraKeys(mmItems, bc.blockSize, firstBlock+block.tokenIdx))
+		}
 	}
 
 	if len(hashes) > 0 {
@@ -369,13 +381,14 @@ func (bc *blockCache) storeBlocks(req Request, parent *uint64, blockHashes []uin
 		}
 		common.WriteToChannel(bc.eventChan,
 			Event{
-				Action:     ActionStore,
-				Hashes:     hashes,
-				Tokens:     tokens,
-				ParentHash: parentHash,
-				LoraName:   req.GetLoraName(),
-				LoraID:     req.GetLoraID(),
-				CacheSalt:  cacheSalt,
+				Action:      ActionStore,
+				Hashes:      hashes,
+				Tokens:      tokens,
+				ParentHash:  parentHash,
+				LoraName:    req.GetLoraName(),
+				LoraID:      req.GetLoraID(),
+				CacheSalt:   cacheSalt,
+				MMExtraKeys: mmKeys,
 			}, bc.logger)
 	}
 
@@ -487,4 +500,40 @@ func (bc *blockCache) getBlockInfo(blockHash blockKey) (int, bool) {
 // each data-parallel rank publishes on its own topic.
 func CreateKVEventsTopic(ip string, port int, model string) string {
 	return topicNamePrefix + topicNameSeparator + ip + ":" + strconv.Itoa(port) + topicNameSeparator + model
+}
+
+// mmItem is a multimodal item's identifier and its token range [offset, limit).
+type mmItem struct {
+	identifier    string
+	offset, limit int
+}
+
+// sortedMMItems returns the request's multimodal items in placeholder order,
+// or nil when it has none.
+func sortedMMItems(features *api.RenderMMFeatures) []mmItem {
+	if features == nil {
+		return nil
+	}
+	var items []mmItem
+	for modality, hashes := range features.MMHashes {
+		placeholders := features.MMPlaceholders[modality]
+		for i := 0; i < len(hashes) && i < len(placeholders); i++ {
+			items = append(items, mmItem{hashes[i], placeholders[i].Offset, placeholders[i].Offset + placeholders[i].Length})
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].offset < items[j].offset })
+	return items
+}
+
+// blockMMExtraKeys returns the items that block overlaps, each with its offset
+// relative to the block start, as vLLM lists them in the block's extra keys.
+func blockMMExtraKeys(items []mmItem, blockSize, block int) []MMExtraKey {
+	start, end := block*blockSize, (block+1)*blockSize
+	var keys []MMExtraKey
+	for _, item := range items {
+		if item.offset < end && start < item.limit {
+			keys = append(keys, MMExtraKey{Identifier: item.identifier, Offset: item.offset - start})
+		}
+	}
+	return keys
 }

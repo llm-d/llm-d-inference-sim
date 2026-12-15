@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -50,6 +51,7 @@ type testRequest struct {
 	loraName    *string
 	loraID      *int
 	cacheSalt   *string
+	mmFeatures  *api.RenderMMFeatures
 	blockHashes []uint64
 	tokens      [][]uint32
 }
@@ -78,6 +80,10 @@ func (t *testRequest) GetLoraID() *int {
 
 func (t *testRequest) GetCacheSalt() *string {
 	return t.cacheSalt
+}
+
+func (t *testRequest) MMFeatures() *api.RenderMMFeatures {
+	return t.mmFeatures
 }
 
 type expectedBlockInfo struct {
@@ -1265,6 +1271,74 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].CacheSalt).To(BeNil())
 	})
 
+	It("multimodal extra keys in events / each stored block lists the items it overlaps with their block offsets", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		config := &common.Configuration{
+			IP:      localhost,
+			Port:    1234,
+			Model:   common.TestModelName,
+			KVCache: common.KVCacheConfig{KVCacheSize: 10, TokenBlockSize: 4},
+		}
+		bc, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		// the image takes tokens 2-5: the end of block 0 and the start of block 1
+		image := oneImage(2, 4)
+		nextStore := func() Event {
+			var event Event
+			Expect(bc.eventChan.Channel).To(Receive(&event))
+			Expect(event.Action).To(Equal(ActionStore))
+			return event
+		}
+
+		first := testRequest{id: "first", mmFeatures: image}
+		_, err = bc.startRequest(&first, []uint64{1}, [][]uint32{{1, 2, 3, 4}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nextStore().MMExtraKeys).To(Equal([][]MMExtraKey{{{Identifier: "img", Offset: 2}}}))
+
+		// starts on the cached block 0, so its store event begins at block 1
+		second := testRequest{id: "second", mmFeatures: image}
+		_, err = bc.startRequest(&second, []uint64{1, 2}, [][]uint32{{1, 2, 3, 4}, {5, 6, 7, 8}})
+		Expect(err).NotTo(HaveOccurred())
+		event := nextStore()
+		Expect(event.Hashes).To(Equal([]uint64{2}))
+		Expect(event.MMExtraKeys).To(Equal([][]MMExtraKey{{{Identifier: "img", Offset: -2}}}))
+
+		// blocks completed during generation: block 1 overlaps the image, block 2 does not
+		parent := uint64(1)
+		Expect(bc.appendBlocks(&first, &parent, 1, []uint64{3, 4},
+			[][]uint32{{5, 6, 7, 9}, {9, 10, 11, 12}})).To(Succeed())
+		event = nextStore()
+		Expect(event.Hashes).To(Equal([]uint64{3, 4}))
+		Expect(event.MMExtraKeys).To(Equal([][]MMExtraKey{{{Identifier: "img", Offset: -2}}, nil}))
+		Expect(bc.eventChan.Channel).NotTo(Receive())
+	})
+
+	DescribeTable("multimodal extra keys of a block",
+		func(features *api.RenderMMFeatures, block int, expected []MMExtraKey) {
+			Expect(blockMMExtraKeys(sortedMMItems(features), 4, block)).To(Equal(expected))
+		},
+		Entry("no multimodal features", nil, 0, nil),
+		Entry("an item inside the block", oneImage(5, 2), 1, []MMExtraKey{{Identifier: "img", Offset: 1}}),
+		Entry("an item that began in an earlier block", oneImage(1, 6), 1, []MMExtraKey{{Identifier: "img", Offset: -3}}),
+		Entry("an item that ends where the block starts", oneImage(0, 4), 1, nil),
+		Entry("items of two modalities, in placeholder order",
+			&api.RenderMMFeatures{
+				MMHashes: map[string][]string{"image": {"img"}, "audio": {"aud"}},
+				MMPlaceholders: map[string][]api.RenderPlaceholder{
+					"image": {{Offset: 3, Length: 1}},
+					"audio": {{Offset: 1, Length: 1}},
+				},
+			}, 0, []MMExtraKey{{Identifier: "aud", Offset: 1}, {Identifier: "img", Offset: 3}}),
+		Entry("a hash without a placeholder",
+			&api.RenderMMFeatures{
+				MMHashes:       map[string][]string{"image": {"img", "orphan"}},
+				MMPlaceholders: map[string][]api.RenderPlaceholder{"image": {{Offset: 0, Length: 1}}},
+			}, 0, []MMExtraKey{{Identifier: "img", Offset: 0}}),
+	)
+
 	It("events / flushes immediately per event when kv-event-flush-interval is 0", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 
@@ -1582,5 +1656,12 @@ func BenchmarkEvictManyBlocks(b *testing.B) {
 			b.Fatal(err)
 		}
 		cancel()
+	}
+}
+
+func oneImage(offset, length int) *api.RenderMMFeatures {
+	return &api.RenderMMFeatures{
+		MMHashes:       map[string][]string{"image": {"img"}},
+		MMPlaceholders: map[string][]api.RenderPlaceholder{"image": {{Offset: offset, Length: length}}},
 	}
 }

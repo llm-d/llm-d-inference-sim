@@ -48,6 +48,17 @@ type Event struct {
 	// CacheSalt is set only on a store event whose first block is the
 	// request's first block. Only meaningful for ActionStore.
 	CacheSalt *string
+	// MMExtraKeys holds, for each block in Hashes, the multimodal items the
+	// block overlaps, or is nil when no block overlaps one. Only meaningful for
+	// ActionStore.
+	MMExtraKeys [][]MMExtraKey
+}
+
+// MMExtraKey is a multimodal item in a block's hash: its identifier, and its
+// start relative to the block start, negative when it began in an earlier block.
+type MMExtraKey struct {
+	Identifier string
+	Offset     int
 }
 
 // EventEncoder marshals one Event into the wire form of a particular engine.
