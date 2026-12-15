@@ -33,33 +33,36 @@ import (
 )
 
 var _ = Describe("Data Parallel", func() {
-	It("Start with data-parallel-size=3 serves requests on all ranks", func() {
-		ctx := context.TODO()
+	Context("serving", forEachEngine(func() {
+		It("Start with data-parallel-size=3 serves requests on all ranks", func() {
+			ctx := context.TODO()
 
-		clients, err := startDataParallelServers(ctx, []string{
-			"cmd",
-			"--model", common.TestModelName,
-			"--mode", common.ModeRandom,
-			"--data-parallel-size", "3",
-		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(clients).To(HaveLen(3))
-
-		for rank, httpClient := range clients {
-			c := openai.NewClient(
-				option.WithBaseURL(baseURL),
-				option.WithHTTPClient(httpClient),
-				option.WithMaxRetries(0))
-			resp, err := c.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-				Messages: []openai.ChatCompletionMessageParamUnion{
-					openai.UserMessage("hello from rank"),
-				},
-				Model: common.TestModelName,
+			clients, err := startDataParallelServers(ctx, []string{
+				"cmd",
+				"--engine", currentEngine,
+				"--model", common.TestModelName,
+				"--mode", common.ModeRandom,
+				"--data-parallel-size", "3",
 			})
-			Expect(err).NotTo(HaveOccurred(), "rank %d request failed", rank)
-			Expect(resp.Choices).ShouldNot(BeEmpty(), "rank %d got empty choices", rank)
-		}
-	})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(clients).To(HaveLen(3))
+
+			for rank, httpClient := range clients {
+				c := openai.NewClient(
+					option.WithBaseURL(baseURL),
+					option.WithHTTPClient(httpClient),
+					option.WithMaxRetries(0))
+				resp, err := c.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+					Messages: []openai.ChatCompletionMessageParamUnion{
+						openai.UserMessage("hello from rank"),
+					},
+					Model: common.TestModelName,
+				})
+				Expect(err).NotTo(HaveOccurred(), "rank %d request failed", rank)
+				Expect(resp.Choices).ShouldNot(BeEmpty(), "rank %d got empty choices", rank)
+			}
+		})
+	}))
 
 	It("ZMQ kv-events are published for every rank with data-parallel-size=3", func() {
 		ctx := context.TODO()
