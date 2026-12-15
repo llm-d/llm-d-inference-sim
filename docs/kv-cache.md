@@ -155,7 +155,7 @@ Emitted when new blocks are allocated for a request:
 | `lora_id` | int (optional) | LoRA adapter ID, `null` for base model requests |
 | `medium` | string (optional) | always `"GPU"` |
 | `lora_name` | string (optional) | LoRA adapter name, `null` for base model requests |
-| `extra_keys` | array (optional) | one entry per stored block; for a salted text request, the first block carries `[cache_salt]` and subsequent entries are `nil`. Events extending a cached prefix inherit the salt through the parent hash |
+| `extra_keys` | array (optional) | one entry per stored block, `nil` for a block with none. A block lists an `[mm_hash, offset]` pair for each multimodal item it overlaps, where `offset` is the item's start relative to the block start (negative when the item began in an earlier block), and the request's first block then adds the `cache_salt`. Events extending a cached prefix inherit the salt through the parent hash |
 
 #### BlockRemoved
 

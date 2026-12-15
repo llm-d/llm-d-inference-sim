@@ -122,7 +122,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 				LoraID:          ev.LoraID,
 				Medium:          &medium,
 				LoraName:        ev.LoraName,
-				ExtraKeys:       cacheSaltExtraKeys(ev),
+				ExtraKeys:       extraKeys(ev),
 			}
 			break
 		}
@@ -139,7 +139,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 			LoraID:          ev.LoraID,
 			Medium:          &medium,
 			LoraName:        ev.LoraName,
-			ExtraKeys:       cacheSaltExtraKeys(ev),
+			ExtraKeys:       extraKeys(ev),
 		}
 
 	case kvcache.ActionRemove:
@@ -180,16 +180,30 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 	return encoded, nil
 }
 
-// cacheSaltExtraKeys returns vLLM's per-block extra_keys for a salted store
-// event: the salt on the first block, nil for the rest. It returns nil when
-// the event carries no salt, so the field is omitted.
-func cacheSaltExtraKeys(ev kvcache.Event) []any {
-	if ev.CacheSalt == nil || len(ev.Hashes) == 0 {
-		return nil
+// extraKeys returns vLLM's per-block extra_keys for a store event: each
+// block's (identifier, offset) multimodal pairs, then the cache salt on the
+// first block. It returns nil when no block has any, so the field is omitted.
+func extraKeys(ev kvcache.Event) []any {
+	var keys []any
+	for i := range ev.Hashes {
+		var block []any
+		if i < len(ev.MMExtraKeys) {
+			for _, key := range ev.MMExtraKeys[i] {
+				block = append(block, []any{key.Identifier, key.Offset})
+			}
+		}
+		if i == 0 && ev.CacheSalt != nil {
+			block = append(block, *ev.CacheSalt)
+		}
+		if block == nil {
+			continue
+		}
+		if keys == nil {
+			keys = make([]any, len(ev.Hashes))
+		}
+		keys[i] = block
 	}
-	extraKeys := make([]any, len(ev.Hashes))
-	extraKeys[0] = []any{*ev.CacheSalt}
-	return extraKeys
+	return keys
 }
 
 func convertUint64ToAnySlice(input []uint64) []any {

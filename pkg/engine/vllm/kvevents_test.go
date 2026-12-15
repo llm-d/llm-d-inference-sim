@@ -169,6 +169,57 @@ var _ = Describe("vLLM KV-event encoder", func() {
 		Entry("map format", true),
 	)
 
+	DescribeTable("emits a block's multimodal items before the cache salt",
+		func(mapFormat bool) {
+			salt := "tenant-a"
+			mm := storeEvent
+			mm.CacheSalt = &salt
+			mm.MMExtraKeys = [][]kvcache.MMExtraKey{{{Identifier: "img", Offset: 3}}, {{Identifier: "img", Offset: -1}}}
+
+			batch := parseAs(engineadapter.EngineTypeVLLM, publishEvents(newEventEncoder(mapFormat), mm))
+			stored, ok := batch.Events[0].(*kvevents.BlockStoredEvent)
+			Expect(ok).To(BeTrue())
+
+			Expect(stored.ExtraKeys).To(HaveLen(2))
+			Expect(stored.ExtraKeys[0]).To(HaveLen(2))
+			Expect(stored.ExtraKeys[0][0]).To(BeAssignableToTypeOf([]any{}))
+			Expect(stored.ExtraKeys[0][1]).To(Equal(salt))
+
+			features, err := kvblock.ParseRawExtraKeys(stored.ExtraKeys, loraName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(features).To(HaveLen(2))
+			Expect(features[0].MMHashes).To(Equal([]kvblock.MMHash{{Hash: "img"}}))
+			Expect(features[0].MMOffsets).To(Equal([]int{3}))
+			Expect(features[0].CacheSalt).To(Equal(salt))
+			Expect(features[1].MMHashes).To(Equal([]kvblock.MMHash{{Hash: "img"}}))
+			Expect(features[1].MMOffsets).To(Equal([]int{-1}))
+			Expect(features[1].CacheSalt).To(BeEmpty())
+		},
+		Entry("list format", false),
+		Entry("map format", true),
+	)
+
+	DescribeTable("emits multimodal items of an unsalted request, nil for a block without any",
+		func(mapFormat bool) {
+			mm := storeEvent
+			mm.MMExtraKeys = [][]kvcache.MMExtraKey{nil, {{Identifier: "img", Offset: -1}}}
+
+			batch := parseAs(engineadapter.EngineTypeVLLM, publishEvents(newEventEncoder(mapFormat), mm))
+			stored, ok := batch.Events[0].(*kvevents.BlockStoredEvent)
+			Expect(ok).To(BeTrue())
+			Expect(stored.ExtraKeys).To(HaveLen(2))
+			Expect(stored.ExtraKeys[0]).To(BeNil())
+
+			features, err := kvblock.ParseRawExtraKeys(stored.ExtraKeys, loraName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(features[0]).To(BeNil())
+			Expect(features[1].MMHashes).To(Equal([]kvblock.MMHash{{Hash: "img"}}))
+			Expect(features[1].MMOffsets).To(Equal([]int{-1}))
+		},
+		Entry("list format", false),
+		Entry("map format", true),
+	)
+
 	DescribeTable("omits extra keys for unsalted requests",
 		func(mapFormat bool) {
 			batch := parseAs(engineadapter.EngineTypeVLLM, publishEvents(newEventEncoder(mapFormat), storeEvent))
