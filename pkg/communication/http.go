@@ -790,8 +790,7 @@ func (c *Communication) sendStreamedTools(respCtx endpoint.ResponseContext, fini
 	toolChunkInsert := api.NewToolCallStreamDelta(tc, tokensStr, index == 0)
 
 	var finishReasonToSend *string
-	if lastTokensChunk && finishReason != nil && (*finishReason == common.LengthFinishReason ||
-		*finishReason == common.ToolsFinishReason ||
+	if lastTokensChunk && finishReason != nil && (*finishReason == common.ToolsFinishReason ||
 		*finishReason == common.CacheThresholdFinishReason) {
 		finishReasonToSend = finishReason
 	}

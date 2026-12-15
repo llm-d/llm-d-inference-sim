@@ -84,6 +84,11 @@ A chat completion whose `response_format` has type `json_object` or `json_schema
 - Echo mode and dataset responses ignore `response_format`.
 - In every mode, a request is rejected with `400 Bad Request` when `response_format` is not an object, has a `type` other than `text`, `json_object`, `json_schema` or `structural_tag`, or has type `json_schema` without a `json_schema.schema`. The schema must also use the subset of JSON Schema that tool parameters allow (see `skip-tool-validation` in the [configuration](configuration.md)); `$ref`, `anyOf`, `oneOf` and schemas without `type` are rejected. `skip-tool-validation` does not turn this check off.
 
+#### Tool Calls
+A response that calls tools counts 3 tokens per call plus the tokens of its arguments. It stops at `max_tokens` or the remaining context window like any other response, with finish reason `LENGTH`:
+- A streamed response sends the arguments generated up to that point.
+- A response that is not streamed has no tool calls when a call was cut short, since the generated text does not parse.
+
 #### Dataset Responses (Optional)
 If a valid SQLite dataset is provided, the simulator attempts to find a matching conversation:
 - Hash Matching: the request prompt is tokenized and hashed and matched against the dataset.

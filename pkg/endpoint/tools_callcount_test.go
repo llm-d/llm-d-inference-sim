@@ -18,6 +18,7 @@ package endpoint
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -127,4 +128,38 @@ var _ = Describe("createToolCalls call-count distribution", func() {
 			Expect(calls).To(BeEmpty())
 		}
 	})
+})
+
+var _ = Describe("truncateToolCalls", func() {
+	// Each call takes the 3 tokens of a tool call plus the 4 tokens of its arguments.
+	newCalls := func() []api.ToolCall {
+		calls := make([]api.ToolCall, 2)
+		for i := range calls {
+			calls[i].Function.Arguments = `{"a":1}`
+			calls[i].Function.SetTokenizedArguments(&api.Tokenized{
+				Tokens:  []uint32{1, 2, 3, 4},
+				Strings: []string{"{", `"a"`, ":1", "}"},
+			})
+		}
+		return calls
+	}
+
+	DescribeTable("keeps the tool calls generated within the token limit",
+		func(limit int, expectedArguments ...string) {
+			calls := truncateToolCalls(newCalls(), limit)
+			Expect(calls).To(HaveLen(len(expectedArguments)))
+			for i, arguments := range expectedArguments {
+				Expect(calls[i].Function.Arguments).To(Equal(arguments))
+				Expect(strings.Join(calls[i].Function.TokenizedArguments().Strings, "")).To(Equal(arguments))
+				Expect(calls[i].Function.TokenizedArguments().Tokens).To(HaveLen(
+					len(calls[i].Function.TokenizedArguments().Strings)))
+			}
+		},
+		Entry("a limit of all the tokens keeps every call", 14, `{"a":1}`, `{"a":1}`),
+		Entry("a limit inside the second call's arguments cuts them", 12, `{"a":1}`, `{"a"`),
+		Entry("a limit before the second call's arguments keeps their first token", 8, `{"a":1}`, `{`),
+		Entry("a limit at the end of the first call drops the second", 7, `{"a":1}`),
+		Entry("a limit inside the first call's arguments drops the second call", 5, `{"a"`),
+		Entry("a limit of one token keeps the first token of the arguments", 1, `{`),
+	)
 })
