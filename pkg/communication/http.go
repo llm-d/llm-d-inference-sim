@@ -177,7 +177,7 @@ func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
 // HandleChatCompletions http handler for /v1/chat/completions
 func (c *Communication) HandleChatCompletions(ctx *fasthttp.RequestCtx) {
 	cfg := c.runtime.Config()
-	c.handleHTTP(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{
+	c.handleHTTP(&endpoint.ChatCompletionsRequest{AllowZeroMaxTokens: cfg.EngineName == "sglang"}, &chatComplHTTPRespBuilder{
 		transport: c.transport, includeReasoningUsage: c.transport.ChatReasoningUsage() || cfg.EnableReasoningParser,
 	}, ctx)
 }
@@ -245,7 +245,12 @@ func (c *Communication) HandleMessagesRender(ctx *fasthttp.RequestCtx) {
 
 // HandleMessagesCountTokens http handler for /v1/messages/count_tokens
 func (c *Communication) HandleMessagesCountTokens(ctx *fasthttp.RequestCtx) {
-	c.handleRender(&endpoint.MessagesCountTokensRequest{}, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
+	req := &endpoint.MessagesCountTokensRequest{
+		MessagesRequest: endpoint.MessagesRequest{
+			AllowEmptyModel: c.runtime.Config().EngineName == "sglang",
+		},
+	}
+	c.handleRender(req, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
 }
 
 // handleRender parses and renders a request without generating a response.
