@@ -47,6 +47,18 @@ var _ = Describe("gRPC", withEngine(vllmEngine, func() {
 		Expect(r.MaxContextLength).To(Equal(uint32(2048)))
 	})
 
+	It("health check reports a running server as healthy", func() {
+		ctx := context.TODO()
+		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}
+		_, comm, _, err := startServerHandle(ctx, common.ModeEcho, args, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		r, err := comm.HealthCheck(ctx, &pb.HealthCheckRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(r.GetHealthy()).To(BeTrue())
+		Expect(r.GetMessage()).To(Equal("Health"))
+	})
+
 	DescribeTable("generate, echo, no streaming",
 		func(maxTokens uint32, finishReason string, ttft string, itl string, expectedTime time.Duration) {
 			ctx := context.TODO()
