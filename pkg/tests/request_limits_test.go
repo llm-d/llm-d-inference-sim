@@ -29,7 +29,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-var _ = Describe("Request limits", func() {
+var _ = Describe("Request limits", forEachEngine(func() {
 	It("enforces max-n-sequences after an /admin/config update", func() {
 		ctx := context.Background()
 		client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName})
@@ -136,4 +136,4 @@ var _ = Describe("Request limits", func() {
 		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 	})
-})
+}))
