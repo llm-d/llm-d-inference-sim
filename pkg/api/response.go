@@ -526,7 +526,8 @@ type ChatCompletionsRespChunk struct {
 	Choices []ChatRespChunkChoice `json:"choices"`
 	// Modality is set to "image" on the synthetic image chunk sent after tokens.
 	Modality string `json:"modality,omitempty"`
-	// PromptTokenIDs holds the prompt token ids in the first chunk when return_token_ids is set
+	// PromptTokenIDs holds the prompt token ids when return_token_ids is set; a stream sends them
+	// in the first chunk of each choice
 	PromptTokenIDs []uint32 `json:"prompt_token_ids,omitempty"`
 }
 

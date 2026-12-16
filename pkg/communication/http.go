@@ -766,7 +766,8 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 	// Choices can end with different finish reasons, so check this choice's own.
 	if finishReason := response.RespCtx.FinishReason(); finishReason != nil && *finishReason == common.CacheThresholdFinishReason {
 		// No tokens to stream but we still need to emit a finish chunk for cache_threshold.
-		return c.sendOrFail(w, respBuilder.createChunk(respCtx, nil, nil, "", finishReason, choiceIdx),
+		// Build it from this choice's own context, whose prompt may differ from the first choice's.
+		return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", finishReason, choiceIdx),
 			"Sending finish chunk failed")
 	}
 

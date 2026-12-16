@@ -95,8 +95,8 @@ Structure of requests/responses
           - token_ids (vllm only, present when `return_token_ids` is set; in a stream, each chunk carries
             its own tokens; for a tool call, the tokens of its arguments, while usage also counts three
             tokens per call for its name, id and type)
-        - prompt_token_ids (vllm only, present when `return_token_ids` is set; in a stream, only in the
-          first chunk)
+        - prompt_token_ids (vllm only, present when `return_token_ids` is set; in a stream, only in each
+          choice's first chunk)
         - usage
           - prompt_tokens
           - completion_tokens

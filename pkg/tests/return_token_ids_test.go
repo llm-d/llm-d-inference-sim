@@ -138,6 +138,16 @@ var _ = Describe("return_token_ids", withEngine("vllm", func() {
 		text := readTokenIDsResponse(client, "/v1/completions", textBody(""))
 		Expect(text.Choices[0].PromptTokenIDs).To(BeNil())
 		Expect(text.Choices[0].TokenIDs).To(BeNil())
+
+		chunks := append(readTokenIDsStream(client, "/v1/chat/completions", chatBody(`,"stream":true`)),
+			readTokenIDsStream(client, "/v1/completions", textBody(`,"stream":true`))...)
+		for _, chunk := range chunks {
+			Expect(chunk.PromptTokenIDs).To(BeNil())
+			for _, choice := range chunk.Choices {
+				Expect(choice.PromptTokenIDs).To(BeNil())
+				Expect(choice.TokenIDs).To(BeNil())
+			}
+		}
 	})
 
 	It("returns prompt and output token ids in a chat completion", func() {
@@ -170,6 +180,28 @@ var _ = Describe("return_token_ids", withEngine("vllm", func() {
 			Expect(chunk.PromptTokenIDs).To(BeNil())
 		}
 		Expect(streamedTokenIDs(chunks)).To(Equal(*want.Choices[0].TokenIDs))
+	})
+
+	It("streams chat prompt ids in the first chunk of each choice", func() {
+		want := readTokenIDsResponse(client, "/v1/chat/completions", chatBody(`,"return_token_ids":true`))
+		chunks := readTokenIDsStream(client, "/v1/chat/completions",
+			chatBody(`,"return_token_ids":true,"stream":true,"n":2`))
+
+		seen := map[int]bool{}
+		withPromptIDs := map[int]int{}
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				if !seen[choice.Index] {
+					seen[choice.Index] = true
+					Expect(chunk.PromptTokenIDs).NotTo(BeNil())
+					Expect(*chunk.PromptTokenIDs).To(Equal(*want.PromptTokenIDs))
+				}
+				if chunk.PromptTokenIDs != nil {
+					withPromptIDs[choice.Index]++
+				}
+			}
+		}
+		Expect(withPromptIDs).To(Equal(map[int]int{0: 1, 1: 1}))
 	})
 
 	It("streams text prompt ids once in the choice and output ids per chunk", func() {
@@ -273,5 +305,48 @@ var _ = Describe("return_token_ids on sglang", withEngine("sglang", func() {
 
 		chunks := readTokenIDsStream(client, "/v1/completions", body+`,"stream":true}`)
 		Expect(streamedTokenIDs(chunks)).To(Equal(*resp.Choices[0].TokenIDs))
+	})
+}))
+
+var _ = Describe("return_token_ids with several prompts", withEngine("vllm", func() {
+	prompts := []string{tokenIDsPrompt, "Completely unrelated words go right here"}
+	textBody := func(extra string) string {
+		return fmt.Sprintf(`{"model":%q,"prompt":[%q,%q],"return_token_ids":true%s}`,
+			common.QwenModelName, prompts[0], prompts[1], extra)
+	}
+
+	// expectOwnPromptIDs checks that each prompt's choice carries that prompt's ids, once.
+	expectOwnPromptIDs := func(client *http.Client, chunks []tokenIDsResponse) {
+		sent := map[int]int{}
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				if choice.PromptTokenIDs != nil {
+					sent[choice.Index]++
+					Expect(*choice.PromptTokenIDs).To(Equal(tokenize(client,
+						fmt.Sprintf(`{"model":%q,"prompt":%q}`, common.QwenModelName, prompts[choice.Index]))))
+				}
+			}
+		}
+		Expect(sent).To(Equal(map[int]int{0: 1, 1: 1}))
+	}
+
+	It("sends each prompt its own prompt ids", func() {
+		client, err := startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeEcho})
+		Expect(err).NotTo(HaveOccurred())
+
+		expectOwnPromptIDs(client, []tokenIDsResponse{readTokenIDsResponse(client, "/v1/completions", textBody(""))})
+		expectOwnPromptIDs(client, readTokenIDsStream(client, "/v1/completions", textBody(`,"stream":true`)))
+	})
+
+	It("sends each prompt its own prompt ids when the cache hit threshold ends the choices", func() {
+		client, err := startServerWithArgsAndEnv(context.TODO(), common.ModeEcho,
+			[]string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeEcho, "--enable-kvcache",
+				"--kv-cache-size", "16", "--block-size", "8", "--global-cache-hit-threshold", "0.5"},
+			map[string]string{"POD_IP": "localhost"})
+		Expect(err).NotTo(HaveOccurred())
+
+		chunks := readTokenIDsStream(client, "/v1/completions", textBody(`,"stream":true`))
+		expectOwnPromptIDs(client, chunks)
 	})
 }))

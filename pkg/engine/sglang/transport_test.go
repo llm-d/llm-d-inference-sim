@@ -179,8 +179,8 @@ var _ = Describe("tokenize response decoration", func() {
 	})
 })
 
-// sglang's chat completions place token ids per choice and only when not
-// streaming, so the simulator leaves them off chat.
+// sglang's chat completions return token ids in a different layout from vLLM's,
+// so the simulator leaves them off chat.
 var _ = Describe("chat return_token_ids", func() {
 	It("should be off", func() {
 		Expect(New().ChatReturnTokenIDs()).To(BeFalse())

@@ -241,9 +241,8 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 // chat-completion usage.
 func (Engine) ChatReasoningUsage() bool { return true }
 
-// ChatReturnTokenIDs is false: sglang's chat completions place the ids per
-// choice as prompt_token_ids and response_token_ids, and only when not
-// streaming, which the simulator does not model.
+// ChatReturnTokenIDs is false: sglang's chat completions return token ids in a
+// different layout from vLLM's, which the simulator does not model.
 func (Engine) ChatReturnTokenIDs() bool { return false }
 
 // messagesErrorBody puts the error in the Anthropic envelope, with the type

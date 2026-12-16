@@ -164,13 +164,9 @@ func aggregateChatUsage(respCtxPerChoice []endpoint.ResponseContext, includeReas
 // shared boilerplate; override only what differs.
 type baseRespBuilder struct{}
 
-// returnTokenIDs reports whether the request asked for token ids in the response.
-func returnTokenIDs(respCtx endpoint.ResponseContext) bool {
-	return respCtx.RequestContext().Request().GetReturnTokenIDs()
-}
-
-// promptTokenIDs returns the prompt token ids to send, or nil unless the request set return_token_ids.
-func promptTokenIDs(respCtx endpoint.ResponseContext) []uint32 {
+// requestedPromptTokenIDs returns the prompt token ids to send, or nil unless the request set
+// return_token_ids. Chat completions go through chatComplHTTPRespBuilder.promptTokenIDs instead.
+func requestedPromptTokenIDs(respCtx endpoint.ResponseContext) []uint32 {
 	req := respCtx.RequestContext().Request()
 	if !req.GetReturnTokenIDs() || req.TokenizedPrompt() == nil {
 		return nil
@@ -178,9 +174,10 @@ func promptTokenIDs(respCtx endpoint.ResponseContext) []uint32 {
 	return req.TokenizedPrompt().Tokens
 }
 
-// outputTokenIDs returns tokens' ids to send, or nil unless the request set return_token_ids.
-func outputTokenIDs(respCtx endpoint.ResponseContext, tokens *api.Tokenized) []uint32 {
-	if tokens == nil || !returnTokenIDs(respCtx) {
+// requestedOutputTokenIDs returns tokens' ids to send, or nil unless the request set
+// return_token_ids. Chat completions go through chatComplHTTPRespBuilder.outputTokenIDs instead.
+func requestedOutputTokenIDs(respCtx endpoint.ResponseContext, tokens *api.Tokenized) []uint32 {
+	if tokens == nil || !respCtx.RequestContext().Request().GetReturnTokenIDs() {
 		return nil
 	}
 	return tokens.Tokens
@@ -218,8 +215,8 @@ func (respBuilder *textComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		baseChoice := api.CreateBaseResponseChoice(i, choiceCtx.FinishReason())
 		respText := strings.Join(t.Strings, "")
 		choice := respBuilder.transport.DecorateTextChoice(api.CreateTextRespChoice(baseChoice, respText))
-		choice.PromptTokenIDs = promptTokenIDs(choiceCtx)
-		choice.TokenIDs = outputTokenIDs(choiceCtx, &t)
+		choice.PromptTokenIDs = requestedPromptTokenIDs(choiceCtx)
+		choice.TokenIDs = requestedOutputTokenIDs(choiceCtx, &t)
 
 		// Generate logprobs if requested for text completion
 		if choiceCtx.TopLogprobs() != nil {
@@ -267,8 +264,8 @@ func (respBuilder *textComplHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 	}
 	choice := respBuilder.transport.DecorateTextChoice(
 		api.CreateTextRespChoice(api.CreateBaseResponseChoice(choiceIdx, finishReason), tokensStr))
-	choice.TokenIDs = outputTokenIDs(respCtx, tokens)
-	if ids := promptTokenIDs(respCtx); ids != nil && !respBuilder.promptIDsSent[choiceIdx] {
+	choice.TokenIDs = requestedOutputTokenIDs(respCtx, tokens)
+	if ids := requestedPromptTokenIDs(respCtx); ids != nil && !respBuilder.promptIDsSent[choiceIdx] {
 		if respBuilder.promptIDsSent == nil {
 			respBuilder.promptIDsSent = make(map[int]bool)
 		}
@@ -339,7 +336,7 @@ func (respBuilder *chatComplHTTPRespBuilder) promptTokenIDs(respCtx endpoint.Res
 	if !respBuilder.transport.ChatReturnTokenIDs() {
 		return nil
 	}
-	return promptTokenIDs(respCtx)
+	return requestedPromptTokenIDs(respCtx)
 }
 
 // outputTokenIDs returns tokens' ids to send, or nil unless the request set
@@ -349,7 +346,7 @@ func (respBuilder *chatComplHTTPRespBuilder) outputTokenIDs(respCtx endpoint.Res
 	if !respBuilder.transport.ChatReturnTokenIDs() {
 		return nil
 	}
-	return outputTokenIDs(respCtx, tokens)
+	return requestedOutputTokenIDs(respCtx, tokens)
 }
 
 func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
@@ -470,7 +467,9 @@ func (respBuilder *chatComplHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 func (respBuilder *chatComplHTTPRespBuilder) createChunk(respCtx endpoint.ResponseContext, tokens *api.Tokenized,
 	tool *api.ToolCall, role string, finishReason *string, choiceIdx int) sseChunk {
 	// Advance the counter before splitting, so both halves are numbered from where
-	// the previous batch stopped.
+	// the previous batch stopped. Tool-call chunks pass their argument tokens only for
+	// return_token_ids; the counter feeds the reasoning split and logprobs, which tool
+	// calls do not use, so they do not advance it.
 	start := 0
 	if tool == nil && tokens != nil && len(tokens.Strings) > 0 {
 		if respBuilder.tokenPos == nil {
