@@ -675,7 +675,7 @@ var _ = Describe("Responses response envelopes", func() {
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
 		if !stream {
-			c.sendNonStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1)
+			c.sendNonStream(httpCtx, *respChan, &responsesHTTPRespBuilder{transport: fakeTransport{}}, 1)
 			var resp map[string]any
 			Expect(json.Unmarshal(httpCtx.Response.Body(), &resp)).To(Succeed())
 			return "", resp, nil

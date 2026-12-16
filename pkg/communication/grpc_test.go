@@ -30,7 +30,8 @@ import (
 // package gates on the active engine -- gRPC support and the error wire format
 // -- independent of any real engine.
 type fakeTransport struct {
-	grpcSupported bool
+	grpcSupported         bool
+	keepsCutNamedToolCall bool
 }
 
 func (fakeTransport) NewRequestValidator() (RequestValidator, error) { return nil, nil }
@@ -59,6 +60,8 @@ func (fakeTransport) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api
 }
 
 func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
+
+func (f fakeTransport) KeepsCutNamedToolCall() bool { return f.keepsCutNamedToolCall }
 
 func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 

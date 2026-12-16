@@ -209,6 +209,10 @@ func (Engine) StreamErrorInBand(err api.Error, route api.ErrorRoute) bool {
 // the function: sglang treats a named tool_choice like required.
 func (Engine) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
 
+// KeepsCutNamedToolCall is false: sglang parses a call to the function named in
+// tool_choice out of a JSON list, as for required, which a cut leaves unclosed.
+func (Engine) KeepsCutNamedToolCall() bool { return false }
+
 // DecorateTextChoice sets matched_stop to null, the same way DecorateChatChoice
 // does for chat completions.
 func (Engine) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice {
