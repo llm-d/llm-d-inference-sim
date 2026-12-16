@@ -151,6 +151,12 @@ var _ = Describe("choice decoration", func() {
 	})
 })
 
+var _ = Describe("forwarded prompt token ids", func() {
+	It("should be ignored, since sglang has no kv_transfer_params", func() {
+		Expect(New().ForwardedPromptTokenIDs()).To(BeFalse())
+	})
+})
+
 // sglang's count_tokens response carries input_tokens alone.
 var _ = Describe("messages count_tokens decoration", func() {
 	It("should leave the response unchanged", func() {

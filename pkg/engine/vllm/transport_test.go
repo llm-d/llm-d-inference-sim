@@ -114,6 +114,12 @@ var _ = Describe("chat tool-call finish reason", func() {
 	})
 })
 
+var _ = Describe("forwarded prompt token ids", func() {
+	It("should be used as the prompt", func() {
+		Expect(New().ForwardedPromptTokenIDs()).To(BeTrue())
+	})
+})
+
 var _ = Describe("messages count_tokens decoration", func() {
 	It("should add context_management with the original input tokens", func() {
 		resp := New().DecorateMessagesCountTokens(api.MessagesCountTokensResponse{InputTokens: 7})

@@ -412,6 +412,8 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		req.SetCacheThresholdFinishReason(parsedValue)
 	}
 
+	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs())
+
 	headerOverride, _ := strconv.ParseBool(string(ctx.Request.Header.Peek(XSendImageHeader)))
 	req.SetSendImage(c.runtime.ShouldSendImage(headerOverride))
 

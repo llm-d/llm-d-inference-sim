@@ -132,6 +132,11 @@ func (Engine) ChatReasoningUsage() bool { return false }
 // with the prompt ids at the top level and the output ids on each choice.
 func (Engine) ChatReturnTokenIDs() bool { return true }
 
+// ForwardedPromptTokenIDs is true: vLLM uses a chat completion's
+// kv_transfer_params.prompt_token_ids as the prompt, without rendering the
+// messages.
+func (Engine) ForwardedPromptTokenIDs() bool { return true }
+
 // DecorateChatChunkChoice adds no fields: vLLM has no equivalent of sglang's
 // matched_stop.
 func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice {
