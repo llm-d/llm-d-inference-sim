@@ -229,6 +229,7 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 			Expect(json.NewDecoder(getResp.Body).Decode(&modelsResp)).To(Succeed())
 			Expect(modelsResp.Data).To(HaveLen(3))
 			Expect(modelsResp.Data[2].ID).To(Equal("lora1"))
+			Expect(modelsResp.Data[2].Root).To(Equal("/path/to/lora1"))
 		},
 		Entry("unload, unknown adapter", "/v1/unload_lora_adapter",
 			`{"lora_name":"unknown-lora"}`, http.StatusNotFound, "NotFoundError",
@@ -245,7 +246,34 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 		Entry("load, no path", "/v1/load_lora_adapter",
 			`{"lora_name":"lora9"}`, http.StatusBadRequest, "InvalidUserInput",
 			"Both 'lora_name' and 'lora_path' must be provided."),
+		Entry("load, adapter already loaded", "/v1/load_lora_adapter",
+			`{"lora_name":"lora1","lora_path":"/other/path"}`, http.StatusBadRequest, "InvalidUserInput",
+			"The lora adapter 'lora1' has already been loaded. If you want to load the adapter in place, set 'load_inplace' to True."),
 	)
+
+	It("Should reload a loaded adapter in place", func() {
+		client, err := startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+				"--lora-modules", "{\"name\":\"lora1\",\"path\":\"/path/to/lora1\"}"})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Post("http://localhost/v1/load_lora_adapter", "application/json",
+			strings.NewReader(`{"lora_name":"lora1","lora_path":"/other/path","load_inplace":true}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.Body.Close()).To(Succeed())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+		getResp, err := client.Get("http://localhost/v1/models")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(getResp.Body.Close()).To(Succeed())
+		}()
+		var modelsResp api.ModelsResponse
+		Expect(json.NewDecoder(getResp.Body).Decode(&modelsResp)).To(Succeed())
+		Expect(modelsResp.Data).To(HaveLen(2))
+		Expect(modelsResp.Data[1].ID).To(Equal("lora1"))
+		Expect(modelsResp.Data[1].Root).To(Equal("/other/path"))
+	})
 
 	It("Should unload an adapter once and load it again", func() {
 		client, err := startServerWithArgs(context.TODO(),

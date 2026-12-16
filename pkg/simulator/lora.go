@@ -29,8 +29,9 @@ import (
 )
 
 type loadLoraRequest struct {
-	LoraName string `json:"lora_name"`
-	LoraPath string `json:"lora_path"`
+	LoraName    string `json:"lora_name"`
+	LoraPath    string `json:"lora_path"`
+	LoadInplace bool   `json:"load_inplace"`
 }
 
 type unloadLoraRequest struct {
@@ -90,7 +91,14 @@ func (s *SimContext) LoadLoraAdaptor(body []byte) *api.Error {
 		return loraRequestError(fmt.Sprintf("The lora adapter '%s' conflicts with a served base model.", req.LoraName))
 	}
 
-	s.loraAdaptors.Store(req.LoraName, req.LoraPath)
+	if req.LoadInplace {
+		s.loraAdaptors.Store(req.LoraName, req.LoraPath)
+		return nil
+	}
+	if _, loaded := s.loraAdaptors.LoadOrStore(req.LoraName, req.LoraPath); loaded {
+		return loraRequestError(fmt.Sprintf("The lora adapter '%s' has already been loaded. "+
+			"If you want to load the adapter in place, set 'load_inplace' to True.", req.LoraName))
+	}
 	return nil
 }
 
