@@ -18,6 +18,7 @@ package communication
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"testing"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
+	"github.com/llm-d/llm-d-inference-sim/pkg/simulator"
+	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/valyala/fasthttp"
@@ -184,6 +187,117 @@ func TestStrictValidationAdditionalEndpoints(t *testing.T) {
 			tc.handler(c, ctx)
 			if validator.calls != 1 || ctx.Response.StatusCode() != 400 {
 				t.Fatalf("calls=%d response=%s", validator.calls, &ctx.Response)
+			}
+		})
+	}
+}
+
+func newLiveTestComm(t *testing.T, engineName string) (*Communication, context.CancelFunc) {
+	t.Helper()
+	config := common.NewConfig()
+	config.Model = common.TestModelName
+	config.Mode = common.ModeEcho
+	config.ServedModelNames = []string{config.Model}
+	config.DisplayModelName = config.Model
+	config.EngineName = engineName
+
+	sim, err := simulator.New(logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sim.Context.SetConfig(config)
+	sim.Context.Tokenizer = tokenizer.NewSimpleTokenizer()
+	sim.Context.Engine = stubEngine{}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := sim.InitializeSim(ctx); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+
+	c := New(logr.Discard(), sim, &sim.Context)
+	c.transport = fakeTransport{}
+	return c, cancel
+}
+
+func TestEngineLiveHTTPValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		engine     string
+		path       string
+		handler    func(*Communication, *fasthttp.RequestCtx)
+		body       string
+		wantStatus int
+	}{
+		{
+			name:       "sglang count_tokens empty model allowed",
+			engine:     "sglang",
+			path:       messagesRoute + "/count_tokens",
+			handler:    (*Communication).HandleMessagesCountTokens,
+			body:       `{"model":"","messages":[{"role":"user","content":"hi"}]}`,
+			wantStatus: fasthttp.StatusOK,
+		},
+		{
+			name:       "vllm count_tokens empty model rejected",
+			engine:     "vllm",
+			path:       messagesRoute + "/count_tokens",
+			handler:    (*Communication).HandleMessagesCountTokens,
+			body:       `{"model":"","messages":[{"role":"user","content":"hi"}]}`,
+			wantStatus: fasthttp.StatusBadRequest,
+		},
+		{
+			name:       "sglang chat max_tokens 0 allowed",
+			engine:     "sglang",
+			path:       strictChatPath,
+			handler:    (*Communication).HandleChatCompletions,
+			body:       fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_tokens":0}`, common.TestModelName),
+			wantStatus: fasthttp.StatusOK,
+		},
+		{
+			name:       "sglang chat max_completion_tokens 0 allowed",
+			engine:     "sglang",
+			path:       strictChatPath,
+			handler:    (*Communication).HandleChatCompletions,
+			body:       fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_completion_tokens":0}`, common.TestModelName),
+			wantStatus: fasthttp.StatusOK,
+		},
+		{
+			name:       "sglang chat max_tokens -1 rejected",
+			engine:     "sglang",
+			path:       strictChatPath,
+			handler:    (*Communication).HandleChatCompletions,
+			body:       fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_tokens":-1}`, common.TestModelName),
+			wantStatus: fasthttp.StatusBadRequest,
+		},
+		{
+			name:       "vllm chat max_tokens 0 rejected",
+			engine:     "vllm",
+			path:       strictChatPath,
+			handler:    (*Communication).HandleChatCompletions,
+			body:       fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_tokens":0}`, common.TestModelName),
+			wantStatus: fasthttp.StatusBadRequest,
+		},
+		{
+			name:       "vllm chat max_completion_tokens 0 rejected",
+			engine:     "vllm",
+			path:       strictChatPath,
+			handler:    (*Communication).HandleChatCompletions,
+			body:       fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_completion_tokens":0}`, common.TestModelName),
+			wantStatus: fasthttp.StatusBadRequest,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, cancel := newLiveTestComm(t, tc.engine)
+			defer cancel()
+
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetRequestURI(tc.path)
+			ctx.Request.Header.SetContentType("application/json")
+			ctx.Request.SetBodyString(tc.body)
+			tc.handler(c, ctx)
+
+			if ctx.Response.StatusCode() != tc.wantStatus {
+				t.Fatalf("got status %d, want %d; body=%s", ctx.Response.StatusCode(), tc.wantStatus, ctx.Response.Body())
 			}
 		})
 	}

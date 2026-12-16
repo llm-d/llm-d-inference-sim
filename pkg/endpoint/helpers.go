@@ -54,7 +54,11 @@ func ValidatePromptCount(req api.Request, maxPrompts int) *api.Error {
 }
 
 func validateRequest(req api.Request) *api.Error {
-	if err := validateSamplingParams(req); err != nil {
+	return validateRequestParams(req, false)
+}
+
+func validateRequestParams(req api.Request, allowZeroMaxTokens bool) *api.Error {
+	if err := validateSamplingParams(req, allowZeroMaxTokens); err != nil {
 		return err
 	}
 
@@ -68,13 +72,13 @@ func validateRequest(req api.Request) *api.Error {
 
 // validateSamplingParams holds the checks vLLM makes when it builds the sampling
 // params, which its chat completions render route does as well.
-func validateSamplingParams(req api.Request) *api.Error {
+func validateSamplingParams(req api.Request, allowZeroMaxTokens bool) *api.Error {
 	if n := req.GetRawN(); n != nil && *n <= 0 {
 		err := api.NewError("n must be at least 1", fasthttp.StatusBadRequest, nil)
 		return &err
 	}
 
-	if req.GetMaxCompletionTokens() != nil && *req.GetMaxCompletionTokens() <= 0 {
+	if maxTokens := req.GetMaxCompletionTokens(); maxTokens != nil && (*maxTokens < 0 || (!allowZeroMaxTokens && *maxTokens == 0)) {
 		err := api.NewError(common.InvalidMaxTokensErrMsg, fasthttp.StatusBadRequest, nil)
 		return &err
 	}

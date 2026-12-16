@@ -33,6 +33,9 @@ import (
 type MessagesRequest struct {
 	ChatCompletionsRequest
 	orig api.MessagesRequest // retains original Anthropic fields for validation
+	// AllowEmptyModel permits an empty model on /v1/messages/count_tokens for
+	// engines like SGLang that do not require one there.
+	AllowEmptyModel bool
 }
 
 // Unmarshal parses the Anthropic Messages API body and converts it to a
@@ -165,7 +168,7 @@ func (m *MessagesRequest) ValidateBody() *api.Error {
 		return err
 	}
 	// The Messages API requires a model, unlike the OpenAI endpoints
-	if m.GetModel() == "" {
+	if !m.AllowEmptyModel && m.GetModel() == "" {
 		err := api.NewError("Model is required", fasthttp.StatusBadRequest, nil)
 		return &err
 	}
