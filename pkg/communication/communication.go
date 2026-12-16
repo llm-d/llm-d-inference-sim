@@ -129,6 +129,10 @@ type Transport interface {
 	// count in a chat-completion usage on its own: SGLang does, while vLLM
 	// reports it only with --enable-reasoning-parser, which the caller adds.
 	ChatReasoningUsage() bool
+	// ChatReturnTokenIDs reports whether a chat completion carries the
+	// top-level prompt_token_ids and the per-choice token_ids when the request
+	// sets return_token_ids. Text completions carry them on every engine.
+	ChatReturnTokenIDs() bool
 	// DecorateTokenizeResponse adds any fields this engine puts on a /tokenize
 	// response beyond count, tokens and max_model_len; tokenStrs are the
 	// prompt's token strings.

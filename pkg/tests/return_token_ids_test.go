@@ -235,3 +235,43 @@ var _ = Describe("return_token_ids with reasoning and tools", withEngine("vllm",
 		Expect(streamedTokenIDs(chunks)).To(HaveLen(usage.CompletionTokens - 3*calls))
 	})
 }))
+
+var _ = Describe("return_token_ids on sglang", withEngine("sglang", func() {
+	var client *http.Client
+
+	BeforeEach(func() {
+		var err error
+		client, err = startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeEcho})
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("leaves token ids off chat completions", func() {
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"return_token_ids":true`,
+			common.QwenModelName, tokenIDsPrompt)
+
+		resp := readTokenIDsResponse(client, "/v1/chat/completions", body+`}`)
+		Expect(resp.PromptTokenIDs).To(BeNil())
+		Expect(resp.Choices[0].TokenIDs).To(BeNil())
+
+		for _, chunk := range readTokenIDsStream(client, "/v1/chat/completions", body+`,"stream":true}`) {
+			Expect(chunk.PromptTokenIDs).To(BeNil())
+			for _, choice := range chunk.Choices {
+				Expect(choice.TokenIDs).To(BeNil())
+			}
+		}
+	})
+
+	It("returns prompt and output token ids per choice in a text completion", func() {
+		body := fmt.Sprintf(`{"model":%q,"prompt":%q,"return_token_ids":true`, common.QwenModelName, tokenIDsPrompt)
+
+		resp := readTokenIDsResponse(client, "/v1/completions", body+`}`)
+		Expect(resp.Choices[0].PromptTokenIDs).NotTo(BeNil())
+		Expect(*resp.Choices[0].PromptTokenIDs).To(HaveLen(resp.Usage.PromptTokens))
+		Expect(resp.Choices[0].TokenIDs).NotTo(BeNil())
+		Expect(*resp.Choices[0].TokenIDs).To(HaveLen(resp.Usage.CompletionTokens))
+
+		chunks := readTokenIDsStream(client, "/v1/completions", body+`,"stream":true}`)
+		Expect(streamedTokenIDs(chunks)).To(Equal(*resp.Choices[0].TokenIDs))
+	})
+}))

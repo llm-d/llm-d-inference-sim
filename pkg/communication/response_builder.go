@@ -333,6 +333,25 @@ type chatComplHTTPRespBuilder struct {
 	tokenPos map[int]int
 }
 
+// promptTokenIDs returns the prompt token ids to send, or nil unless the request set
+// return_token_ids and the engine returns token ids on chat completions.
+func (respBuilder *chatComplHTTPRespBuilder) promptTokenIDs(respCtx endpoint.ResponseContext) []uint32 {
+	if !respBuilder.transport.ChatReturnTokenIDs() {
+		return nil
+	}
+	return promptTokenIDs(respCtx)
+}
+
+// outputTokenIDs returns tokens' ids to send, or nil unless the request set
+// return_token_ids and the engine returns token ids on chat completions.
+func (respBuilder *chatComplHTTPRespBuilder) outputTokenIDs(respCtx endpoint.ResponseContext,
+	tokens *api.Tokenized) []uint32 {
+	if !respBuilder.transport.ChatReturnTokenIDs() {
+		return nil
+	}
+	return outputTokenIDs(respCtx, tokens)
+}
+
 func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
@@ -381,7 +400,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		}
 
 		choice := respBuilder.transport.DecorateChatChoice(api.CreateChatRespChoice(baseChoice, message))
-		choice.TokenIDs = outputTokenIDs(choiceCtx, &t)
+		choice.TokenIDs = respBuilder.outputTokenIDs(choiceCtx, &t)
 
 		// Generate logprobs if requested. Positions run over the whole output, reasoning
 		// included, so they stay aligned with the token indices the response reports.
@@ -395,7 +414,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 	}
 
 	resp := api.CreateChatCompletionsResponse(baseResp, choices)
-	resp.PromptTokenIDs = promptTokenIDs(respCtx)
+	resp.PromptTokenIDs = respBuilder.promptTokenIDs(respCtx)
 	resp.ECTransferParams = respCtx.ECTransferParams()
 	return resp
 }
@@ -506,7 +525,7 @@ func (respBuilder *chatComplHTTPRespBuilder) createReasoningChunk(
 	// the client suppresses reasoning, and the position counter has to advance across both
 	// halves so content logprobs continue where reasoning left off.
 	choice.Logprobs = respBuilder.createLogprobs(reasoningTokens.Strings, respCtx, startPos)
-	choice.TokenIDs = outputTokenIDs(respCtx, reasoningTokens)
+	choice.TokenIDs = respBuilder.outputTokenIDs(respCtx, reasoningTokens)
 	return &jsonDataChunk{data: api.CreateChatCompletionsRespChunk(base,
 		[]api.ChatRespChunkChoice{respBuilder.transport.DecorateChatChunkChoice(choice)})}
 }
@@ -543,9 +562,9 @@ func (respBuilder *chatComplHTTPRespBuilder) createContentChunk(respCtx endpoint
 
 	if len(role) > 0 {
 		chunk.Choices[0].Delta.Role = role
-		chunk.PromptTokenIDs = promptTokenIDs(respCtx)
+		chunk.PromptTokenIDs = respBuilder.promptTokenIDs(respCtx)
 	}
-	chunk.Choices[0].TokenIDs = outputTokenIDs(respCtx, tokens)
+	chunk.Choices[0].TokenIDs = respBuilder.outputTokenIDs(respCtx, tokens)
 	if tool != nil {
 		chunk.Choices[0].Delta.ToolCalls = []api.ToolCall{*tool}
 	} else if tokens != nil && len(tokens.Strings) > 0 {

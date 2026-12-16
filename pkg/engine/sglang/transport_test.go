@@ -178,3 +178,11 @@ var _ = Describe("tokenize response decoration", func() {
 			[]string{"Hello ", "world"})).To(Equal(resp))
 	})
 })
+
+// sglang's chat completions place token ids per choice and only when not
+// streaming, so the simulator leaves them off chat.
+var _ = Describe("chat return_token_ids", func() {
+	It("should be off", func() {
+		Expect(New().ChatReturnTokenIDs()).To(BeFalse())
+	})
+})

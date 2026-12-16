@@ -104,6 +104,10 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 // chat-completion usage only under --enable-reasoning-parser.
 func (Engine) ChatReasoningUsage() bool { return false }
 
+// ChatReturnTokenIDs is true: vLLM's chat completions honor return_token_ids,
+// with the prompt ids at the top level and the output ids on each choice.
+func (Engine) ChatReturnTokenIDs() bool { return true }
+
 // DecorateChatChunkChoice adds no fields: vLLM has no equivalent of sglang's
 // matched_stop.
 func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRespChunkChoice {
