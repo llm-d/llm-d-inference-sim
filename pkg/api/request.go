@@ -199,7 +199,8 @@ type baseCompletionsRequest struct {
 	// N is the number of completion choices to generate for each prompt.
 	// Optional and defaults to 1.
 	N *int `json:"n,omitempty"`
-	// ReturnTokenIDs adds the prompt and output token ids to the response, as in vLLM
+	// ReturnTokenIDs adds the prompt and output token ids to the response: on completions on
+	// every engine, on chat completions only under vLLM (see the ChatReturnTokenIDs transport hook)
 	ReturnTokenIDs bool `json:"return_token_ids,omitempty"`
 }
 

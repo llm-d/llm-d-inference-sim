@@ -148,7 +148,7 @@ type ChatCompletionsResponse struct {
 	baseCompletionsResponse
 	// Choices list of Choices of the response, according of OpenAI API
 	Choices []ChatRespChoice `json:"choices"`
-	// PromptTokenIDs holds the prompt token ids when return_token_ids is set
+	// PromptTokenIDs holds the prompt token ids
 	PromptTokenIDs []uint32 `json:"prompt_token_ids,omitempty"`
 	// ECTransferParams holds simulated encoder-cache transfer params per mm hash
 	ECTransferParams map[string]ECTransferParams `json:"ec_transfer_params,omitempty"`
@@ -490,7 +490,7 @@ type ChatRespChoice struct {
 	Message Message `json:"message"`
 	// Logprobs contains the log probabilities for the response
 	Logprobs *ChatLogprobs `json:"logprobs,omitempty"`
-	// TokenIDs holds the output token ids when return_token_ids is set
+	// TokenIDs holds the output token ids
 	TokenIDs []uint32 `json:"token_ids,omitempty"`
 }
 
@@ -526,8 +526,8 @@ type ChatCompletionsRespChunk struct {
 	Choices []ChatRespChunkChoice `json:"choices"`
 	// Modality is set to "image" on the synthetic image chunk sent after tokens.
 	Modality string `json:"modality,omitempty"`
-	// PromptTokenIDs holds the prompt token ids when return_token_ids is set; a stream sends them
-	// in the first chunk of each choice
+	// PromptTokenIDs holds the prompt token ids; a stream sends them in the first chunk of each
+	// choice
 	PromptTokenIDs []uint32 `json:"prompt_token_ids,omitempty"`
 }
 
@@ -538,7 +538,7 @@ type ChatRespChunkChoice struct {
 	Delta Message `json:"delta"`
 	// Logprobs contains the log probabilities for the response chunk
 	Logprobs *ChatLogprobs `json:"logprobs,omitempty"`
-	// TokenIDs holds the chunk's output token ids when return_token_ids is set
+	// TokenIDs holds the chunk's output token ids
 	TokenIDs []uint32 `json:"token_ids,omitempty"`
 }
 
