@@ -31,31 +31,39 @@ import (
 var _ = Describe("Responses tool_choice validation", func() {
 	const weatherTool = `"tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{}}}]`
 
-	DescribeTable("rejects with 400",
-		func(path string, fields string, wantMsg string) {
-			client, err := startServer(context.TODO(), common.ModeRandom)
-			Expect(err).NotTo(HaveOccurred())
+	expectRejected := func(path, fields, wantMsg string) {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
 
-			reqBody := fmt.Sprintf(`{"model":%q,"input":%q,%s}`, common.TestModelName, testUserMessage, fields)
-			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
-			Expect(err).NotTo(HaveOccurred())
-			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
-			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+		reqBody := fmt.Sprintf(`{"model":%q,"input":%q,%s}`, common.TestModelName, testUserMessage, fields)
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 
-			body, err := io.ReadAll(resp.Body)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(string(body)).To(ContainSubstring(wantMsg))
-			Expect(string(body)).To(ContainSubstring(`"param":"tool_choice"`))
-		},
-		Entry("a named tool that is not in tools, streaming", "/v1/responses",
-			weatherTool+`,"tool_choice":{"type":"function","name":"get_time"},"stream":true`,
-			"Tool choice 'function' not found in 'tools' parameter."),
-		Entry("required without tools", "/v1/responses", `"tool_choice":"required"`,
-			"Tool choice 'required' must be specified with 'tools' parameter."),
-		Entry("a named tool that is not in tools, on render", "/v1/responses/render",
-			weatherTool+`,"tool_choice":{"type":"function","name":"get_time"}`,
-			"Tool choice 'function' not found in 'tools' parameter."),
-		Entry("required without tools, on render", "/v1/responses/render", `"tool_choice":"required"`,
-			"Tool choice 'required' must be specified with 'tools' parameter."),
-	)
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(body)).To(ContainSubstring(wantMsg))
+		Expect(string(body)).To(ContainSubstring(`"param":"tool_choice"`))
+	}
+
+	Context("shared endpoint", forEachEngine(func() {
+		DescribeTable("rejects with 400", expectRejected,
+			Entry("a named tool that is not in tools, streaming", "/v1/responses",
+				weatherTool+`,"tool_choice":{"type":"function","name":"get_time"},"stream":true`,
+				"Tool choice 'function' not found in 'tools' parameter."),
+			Entry("required without tools", "/v1/responses", `"tool_choice":"required"`,
+				"Tool choice 'required' must be specified with 'tools' parameter."),
+		)
+	}))
+
+	Context("render endpoint", withEngine(vllmEngine, func() {
+		DescribeTable("rejects with 400", expectRejected,
+			Entry("a named tool that is not in tools, on render", "/v1/responses/render",
+				weatherTool+`,"tool_choice":{"type":"function","name":"get_time"}`,
+				"Tool choice 'function' not found in 'tools' parameter."),
+			Entry("required without tools, on render", "/v1/responses/render", `"tool_choice":"required"`,
+				"Tool choice 'required' must be specified with 'tools' parameter."),
+		)
+	}))
 })

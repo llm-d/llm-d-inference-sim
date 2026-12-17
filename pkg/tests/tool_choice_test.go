@@ -77,32 +77,40 @@ var _ = Describe("Chat completions tool_choice checks", func() {
 	const invalidString = "Invalid value for `tool_choice`: banana!"
 	const minTokensAboveMax = "min_tokens must be less than or equal to max_tokens=4, got 8."
 
-	DescribeTable("are rejected with 400",
-		func(path string, fields string, wantErr string) {
-			client, err := startServer(context.TODO(), common.ModeRandom)
-			Expect(err).NotTo(HaveOccurred())
+	expectRejected := func(path, fields, wantErr string) {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
 
-			reqBody := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],%s}`,
-				common.TestModelName, testUserMessage, fields)
-			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
-			Expect(err).NotTo(HaveOccurred())
-			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
-			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+		reqBody := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],%s}`,
+			common.TestModelName, testUserMessage, fields)
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 
-			body, err := io.ReadAll(resp.Body)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(string(body)).To(ContainSubstring(wantErr))
-		},
-		Entry("custom with tools", "/v1/chat/completions", chatTools+","+custom, invalidFunction),
-		Entry("custom with tools omitted", "/v1/chat/completions", custom, toolsNotSet),
-		Entry("custom with tools on render", "/v1/chat/completions/render", chatTools+","+custom, invalidFunction),
-		Entry("required with tools omitted on render", "/v1/chat/completions/render", `"tool_choice":"required"`, toolsNotSet),
-		Entry("an unknown string", "/v1/chat/completions", chatTools+","+unknownString, invalidString),
-		Entry("an unknown string on render", "/v1/chat/completions/render", chatTools+","+unknownString, invalidString),
-		Entry("the flat function shape", "/v1/chat/completions", chatTools+","+flatFunction, invalidFunction),
-		Entry("the flat function shape on render", "/v1/chat/completions/render", chatTools+","+flatFunction, invalidFunction),
-		Entry("min_tokens above max_tokens", "/v1/chat/completions", `"max_tokens":4,"min_tokens":8`, minTokensAboveMax),
-		Entry("min_tokens above max_tokens on render", "/v1/chat/completions/render", `"max_tokens":4,"min_tokens":8`,
-			minTokensAboveMax),
-	)
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(body)).To(ContainSubstring(wantErr))
+	}
+
+	Context("shared endpoint", forEachEngine(func() {
+		DescribeTable("are rejected with 400", expectRejected,
+			Entry("custom with tools", "/v1/chat/completions", chatTools+","+custom, invalidFunction),
+			Entry("custom with tools omitted", "/v1/chat/completions", custom, toolsNotSet),
+			Entry("an unknown string", "/v1/chat/completions", chatTools+","+unknownString, invalidString),
+			Entry("the flat function shape", "/v1/chat/completions", chatTools+","+flatFunction, invalidFunction),
+			Entry("min_tokens above max_tokens", "/v1/chat/completions", `"max_tokens":4,"min_tokens":8`, minTokensAboveMax),
+		)
+	}))
+
+	Context("render endpoint", withEngine(vllmEngine, func() {
+		DescribeTable("are rejected with 400", expectRejected,
+			Entry("custom with tools on render", "/v1/chat/completions/render", chatTools+","+custom, invalidFunction),
+			Entry("required with tools omitted on render", "/v1/chat/completions/render", `"tool_choice":"required"`, toolsNotSet),
+			Entry("an unknown string on render", "/v1/chat/completions/render", chatTools+","+unknownString, invalidString),
+			Entry("the flat function shape on render", "/v1/chat/completions/render", chatTools+","+flatFunction, invalidFunction),
+			Entry("min_tokens above max_tokens on render", "/v1/chat/completions/render", `"max_tokens":4,"min_tokens":8`,
+				minTokensAboveMax),
+		)
+	}))
 })
