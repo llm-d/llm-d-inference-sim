@@ -211,6 +211,16 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	// Audio holds the audio output when the client requested the "audio" modality.
 	Audio *ChatAudio `json:"audio,omitempty"`
+	// emptyContent marshals an empty content as "content":"" instead of omitting it.
+	emptyContent bool
+}
+
+// SetStreamRole sets the role on the delta that opens a streamed chat choice.
+// vLLM sends that delta as {"role":...,"content":""}, so an empty content is
+// written out instead of omitted.
+func (m *Message) SetStreamRole(role string) {
+	m.Role = role
+	m.emptyContent = true
 }
 
 // SetReasoning stores text as this message's reasoning prefix under field, the
@@ -225,8 +235,8 @@ func (m *Message) SetReasoning(field string, text string) {
 }
 
 // MarshalJSON omits the content field entirely when it carries no data
-// (empty Raw and nil Structured), so finish-reason-only deltas marshal as
-// {"role":...} or {} rather than {"content":""}.
+// (empty Raw and nil Structured) and SetStreamRole was not called, so
+// finish-reason-only deltas marshal as {} rather than {"content":""}.
 func (m Message) MarshalJSON() ([]byte, error) {
 	type alias struct {
 		Role             string     `json:"role,omitempty"`
@@ -239,11 +249,14 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	a := alias{Role: m.Role, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Audio: m.Audio,
 		Reasoning: m.Reasoning, ReasoningContent: m.ReasoningContent}
-	if m.Content.Raw != "" || len(m.Content.Structured) > 0 {
+	switch {
+	case m.Content.Raw != "" || len(m.Content.Structured) > 0:
 		a.Content = &m.Content
-	} else if (m.Reasoning != nil || m.ReasoningContent != nil) && m.Role == RoleAssistant {
+	case (m.Reasoning != nil || m.ReasoningContent != nil) && m.Role == RoleAssistant:
 		// A reasoning-only complete message has JSON null content, not an absent field.
 		a.Content = json.RawMessage("null")
+	case m.emptyContent:
+		a.Content = &m.Content
 	}
 	return json.Marshal(a)
 }
