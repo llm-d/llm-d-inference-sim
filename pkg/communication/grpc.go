@@ -102,7 +102,7 @@ func (c *Communication) Embed(ctx context.Context, in *pb.EmbedRequest) (*pb.Emb
 
 // Health check
 func (c *Communication) HealthCheck(ctx context.Context, in *pb.HealthCheckRequest) (*pb.HealthCheckResponse, error) {
-	return nil, nil
+	return &pb.HealthCheckResponse{Healthy: true, Message: "Health"}, nil
 }
 
 // Abort a running request
