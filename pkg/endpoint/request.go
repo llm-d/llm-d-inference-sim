@@ -275,11 +275,9 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		return nil, &oaiServerError
 	}
 
-	reqCtx.start()
-
 	// A request below its cache hit threshold is not added to the KV cache, so it
 	// does not raise the hit rate of the other choices of its prompt.
-	prefixCacheStats, inKVCache, oaiServerError := reqCtx.kvCacheOnRequestStart(reqCtx.cacheHitThreshold(req))
+	prefixCacheStats, inKVCache, oaiServerError := reqCtx.startWithKVCache(reqCtx.cacheHitThreshold(req))
 	if oaiServerError != nil {
 		return nil, oaiServerError
 	}
@@ -385,8 +383,30 @@ func (reqCtx *baseRequestContext) kvCacheID() string {
 
 func (reqCtx *baseRequestContext) kvCacheOnRequestStart(minHitRate float64) (stat metrics.PrefixCacheQueried,
 	started bool, oaiServerError *api.Error) {
-	return reqCtx.runtime.KVCacheOnRequestStart(kvCacheRequest{Request: reqCtx.Request(), id: reqCtx.kvCacheID()},
-		minHitRate)
+	stat, started, waited, oaiServerError := reqCtx.runtime.KVCacheOnRequestStart(
+		kvCacheRequest{Request: reqCtx.Request(), id: reqCtx.kvCacheID()}, minHitRate, reqCtx.respChannel.Done)
+	reqCtx.queueTime += waited.Seconds()
+	return stat, started, oaiServerError
+}
+
+// startWithKVCache starts the request once it holds its KV-cache blocks. A
+// request abandoned while it waits for them never starts.
+func (reqCtx *baseRequestContext) startWithKVCache(minHitRate float64) (metrics.PrefixCacheQueried, bool, *api.Error) {
+	stat, started, oaiServerError := reqCtx.kvCacheOnRequestStart(minHitRate)
+	if oaiServerError == nil || !reqCtx.abandoned() {
+		reqCtx.start()
+	}
+	return stat, started, oaiServerError
+}
+
+// abandoned reports whether the request's response is no longer read.
+func (reqCtx *baseRequestContext) abandoned() bool {
+	select {
+	case <-reqCtx.respChannel.Done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (reqCtx *baseRequestContext) KVCacheOnTokenGenerated(outputTokens []uint32) {
