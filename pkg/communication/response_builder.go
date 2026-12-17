@@ -328,6 +328,8 @@ type chatComplHTTPRespBuilder struct {
 	// reasoning budget needs that count and logprobs need the position of the next
 	// token, which is the same number, so one always-advancing counter serves both.
 	tokenPos map[int]int
+	// choices whose prompt token ids were already streamed
+	promptIDsSent map[int]bool
 }
 
 // promptTokenIDs returns the prompt token ids to send, or nil unless the request set
@@ -337,6 +339,22 @@ func (respBuilder *chatComplHTTPRespBuilder) promptTokenIDs(respCtx endpoint.Res
 		return nil
 	}
 	return requestedPromptTokenIDs(respCtx)
+}
+
+// firstChunkPromptTokenIDs returns the prompt token ids to stream in a chunk of choiceIdx, or nil
+// unless promptTokenIDs has them and no earlier chunk of that choice carried them. The role chunk
+// is usually a choice's first, but a choice that cache_threshold ends before any token has none.
+func (respBuilder *chatComplHTTPRespBuilder) firstChunkPromptTokenIDs(respCtx endpoint.ResponseContext,
+	choiceIdx int) []uint32 {
+	ids := respBuilder.promptTokenIDs(respCtx)
+	if ids == nil || respBuilder.promptIDsSent[choiceIdx] {
+		return nil
+	}
+	if respBuilder.promptIDsSent == nil {
+		respBuilder.promptIDsSent = make(map[int]bool)
+	}
+	respBuilder.promptIDsSent[choiceIdx] = true
+	return ids
 }
 
 // outputTokenIDs returns tokens' ids to send, or nil unless the request set
@@ -561,8 +579,8 @@ func (respBuilder *chatComplHTTPRespBuilder) createContentChunk(respCtx endpoint
 
 	if len(role) > 0 {
 		chunk.Choices[0].Delta.Role = role
-		chunk.PromptTokenIDs = respBuilder.promptTokenIDs(respCtx)
 	}
+	chunk.PromptTokenIDs = respBuilder.firstChunkPromptTokenIDs(respCtx, choiceIdx)
 	chunk.Choices[0].TokenIDs = respBuilder.outputTokenIDs(respCtx, tokens)
 	if tool != nil {
 		chunk.Choices[0].Delta.ToolCalls = []api.ToolCall{*tool}

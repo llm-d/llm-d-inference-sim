@@ -27,6 +27,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -41,7 +42,9 @@ type tokenIDsResponse struct {
 		Index          int       `json:"index"`
 		PromptTokenIDs *[]uint32 `json:"prompt_token_ids"`
 		TokenIDs       *[]uint32 `json:"token_ids"`
+		FinishReason   *string   `json:"finish_reason"`
 		Delta          struct {
+			Role      string `json:"role"`
 			ToolCalls []struct {
 				ID string `json:"id"`
 			} `json:"tool_calls"`
@@ -71,7 +74,10 @@ func readTokenIDsResponse(client *http.Client, path, body string) tokenIDsRespon
 }
 
 func readTokenIDsStream(client *http.Client, path, body string) []tokenIDsResponse {
-	resp := postJSON(client, path, body)
+	return decodeTokenIDsStream(postJSON(client, path, body))
+}
+
+func decodeTokenIDsStream(resp *http.Response) []tokenIDsResponse {
 	defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 	var chunks []tokenIDsResponse
 	scanner := bufio.NewScanner(resp.Body)
@@ -201,6 +207,33 @@ var _ = Describe("return_token_ids", withEngine("vllm", func() {
 				}
 			}
 		}
+		Expect(withPromptIDs).To(Equal(map[int]int{0: 1, 1: 1}))
+	})
+
+	It("streams chat prompt ids for choices the cache hit threshold ends", func() {
+		want := readTokenIDsResponse(client, "/v1/chat/completions", chatBody(`,"return_token_ids":true`))
+		resp := postChatCompletions(client, chatBody(`,"return_token_ids":true,"stream":true,"n":2`),
+			map[string]string{communication.CacheThresholdFinishReasonHeader: "true"})
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		chunks := decodeTokenIDsStream(resp)
+
+		withPromptIDs := map[int]int{}
+		finishReasons := map[int]string{}
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				// The choices end before any token, so no role chunk is sent.
+				Expect(choice.Delta.Role).To(BeEmpty())
+				if choice.FinishReason != nil {
+					finishReasons[choice.Index] = *choice.FinishReason
+				}
+				if chunk.PromptTokenIDs != nil {
+					withPromptIDs[choice.Index]++
+					Expect(*chunk.PromptTokenIDs).To(Equal(*want.PromptTokenIDs))
+				}
+			}
+		}
+		Expect(finishReasons).To(Equal(map[int]string{
+			0: common.CacheThresholdFinishReason, 1: common.CacheThresholdFinishReason}))
 		Expect(withPromptIDs).To(Equal(map[int]int{0: 1, 1: 1}))
 	})
 
