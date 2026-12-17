@@ -18,6 +18,7 @@ package simulator
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/valyala/fasthttp"
@@ -25,18 +26,7 @@ import (
 
 // isValidModel checks if the given model is the base model or one of "loaded" LoRAs
 func (s *SimContext) isValidModel(model string) bool {
-	for _, name := range s.Config().ServedModelNames {
-		if model == name {
-			return true
-		}
-	}
-	for _, lora := range s.getLoras() {
-		if model == lora {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(s.Config().ServedModelNames, model) || s.isLora(model)
 }
 
 // ValidateModel checks that model is a known base model or a loaded LoRA adapter.

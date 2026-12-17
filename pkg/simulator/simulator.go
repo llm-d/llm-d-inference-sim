@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/valyala/fasthttp"
 	"k8s.io/klog/v2"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -379,10 +378,10 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	}
 
 	// the model defined in the request should be checked here; an empty model means the served model
-	if model := req.GetModel(); model != "" && !s.Context.isValidModel(model) {
-		serverErr := api.NewError(fmt.Sprintf("The model `%s` does not exist.",
-			model), fasthttp.StatusNotFound, nil)
-		return 0, false, nil, &serverErr, false
+	if model := req.GetModel(); model != "" {
+		if serverErr := s.Context.ValidateModel(model); serverErr != nil {
+			return 0, false, nil, serverErr, false
+		}
 	}
 
 	// the model is valid, update the displayed model which will be different from the model mentioned in the request only in case of base model aliases

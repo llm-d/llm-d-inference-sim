@@ -65,11 +65,6 @@ func getRandomFailure(config *common.Configuration, random *common.Random) api.E
 		availableFailures = config.FailureTypes
 	}
 
-	if len(availableFailures) == 0 {
-		// Fallback to server_error if no valid types
-		return predefinedFailures[common.FailureTypeServerError]
-	}
-
 	randomIndex := random.RandomInt(0, len(availableFailures)-1)
 	randomType := availableFailures[randomIndex]
 
