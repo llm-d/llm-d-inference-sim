@@ -76,6 +76,11 @@ const (
 
 var promptTokenSources = []string{promptSourceLocalCompute, promptSourceLocalCacheHit, promptSourceExternalKVTransfer}
 
+// vllmFinishReasons are vLLM's FinishReason values (vllm/v1/engine). Real and
+// fake request_success_total both carry a series for each, 0 until counted.
+var vllmFinishReasons = []string{common.StopFinishReason, common.LengthFinishReason,
+	common.AbortFinishReason, common.ErrorFinishReason, common.RepetitionFinishReason}
+
 var modelLabel = []string{api.PromLabelModelName}
 
 // TokenBucketMantissas matches vLLM's build_1_2_5_buckets() in metrics.py.
@@ -1146,6 +1151,9 @@ func (m *vllmMetricsAdapter) setInitialValues() {
 			m.promptTokensBySourceTotal.WithLabelValues(m.config.DisplayModelName, source).Add(0)
 		}
 		m.promptTokensCachedTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
+		for _, reason := range vllmFinishReasons {
+			m.requestSuccessTotal.WithLabelValues(m.config.DisplayModelName, reason).Add(0)
+		}
 	}
 	m.cacheConfig.WithLabelValues(
 		strconv.Itoa(m.config.KVCache.TokenBlockSize),

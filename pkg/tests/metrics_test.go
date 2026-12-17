@@ -191,6 +191,92 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 		})
 	})
 
+	Describe("request_success_total zero series", func() {
+		// vLLM pre-creates a request_success_total series for every finish reason
+		finishReasons := []string{"stop", "length", "abort", "error", "repetition"}
+		successPrefix := func(reason string) string {
+			return fmt.Sprintf("%s{finished_reason=\"%s\",model_name=\"%s\"}",
+				vllm.VLLMSuccessTotalMetricName, reason, common.TestModelName)
+		}
+
+		It("should expose a zero series for every reason before any request", func() {
+			ctx := context.TODO()
+			args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom}
+
+			client, err := startServerWithArgs(ctx, args)
+			Expect(err).NotTo(HaveOccurred())
+
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				for _, reason := range finishReasons {
+					g.Expect(metricsData).To(ContainSubstring(successPrefix(reason) + " 0\n"))
+				}
+			})
+		})
+
+		It("should count exactly one success across all reasons after one request", func() {
+			ctx := context.TODO()
+			args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom}
+
+			client, err := startServerWithArgs(ctx, args)
+			Expect(err).NotTo(HaveOccurred())
+
+			openaiclient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
+			_, err = openaiclient.Chat.Completions.New(ctx, params)
+			Expect(err).NotTo(HaveOccurred())
+
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				metricsLines := strings.Split(metricsData, "\n")
+				total := 0
+				for _, reason := range finishReasons {
+					value := findIntMetric(metricsLines, successPrefix(reason))
+					g.Expect(value).NotTo(BeNil(), "missing series for finished_reason=%s", reason)
+					total += *value
+				}
+				g.Expect(total).To(Equal(1))
+			})
+		})
+
+		DescribeTable("should carry the same five reasons with and without fake metrics",
+			func(fakeMetrics, update string, want map[string]int) {
+				ctx := context.TODO()
+				args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom}
+				if fakeMetrics != "" {
+					args = append(args, "--fake-metrics", fakeMetrics)
+				}
+				client, err := startServerWithArgs(ctx, args)
+				Expect(err).NotTo(HaveOccurred())
+				if update != "" {
+					resp, err := postFakeMetricsUpdate(client, update)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(resp.StatusCode).To(Equal(http.StatusOK))
+					Expect(resp.Body.Close()).To(Succeed())
+				}
+
+				eventuallyThenConsistentlyMetrics(client, func(g Gomega, metricsData string) {
+					got := map[string]int{}
+					for _, line := range strings.Split(metricsData, "\n") {
+						rest, ok := strings.CutPrefix(line, vllm.VLLMSuccessTotalMetricName+`{finished_reason="`)
+						if !ok {
+							continue
+						}
+						reason, sample, _ := strings.Cut(rest, `"`)
+						_, value, _ := strings.Cut(sample, "} ")
+						count, err := strconv.Atoi(value)
+						g.Expect(err).NotTo(HaveOccurred(), "line: %s", line)
+						got[reason] = count
+					}
+					g.Expect(got).To(Equal(want))
+				})
+			},
+			Entry("real metrics", "", "",
+				map[string]int{"stop": 0, "length": 0, "abort": 0, "error": 0, "repetition": 0}),
+			Entry("fake metrics at startup", `{"request-success-total":{"stop":5,"abort":2}}`, "",
+				map[string]int{"stop": 5, "length": 0, "abort": 2, "error": 0, "repetition": 0}),
+			Entry("fake metrics enabled through /admin/config", "", `{"request-success-total":{"stop":5,"error":1,"repetition":3}}`,
+				map[string]int{"stop": 5, "length": 0, "abort": 0, "error": 1, "repetition": 3}),
+		)
+	})
+
 	DescribeTable("should send correct running and waiting requests metrics with failures",
 		func(stream bool) {
 			ctx := context.TODO()
