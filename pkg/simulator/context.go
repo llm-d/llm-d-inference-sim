@@ -543,12 +543,14 @@ func (s *SimContext) simulateImageGenerationLatency(done <-chan struct{}) bool {
 	return sleepUnlessDone(latency, done)
 }
 
-// simulateInterTokenLatency waits for the inter-token latency and returns false
-// if done is closed first.
-func (s *SimContext) simulateInterTokenLatency(done <-chan struct{}) bool {
+// simulateInterTokenLatency moves due one inter-token latency later and waits until
+// then, so that timer overshoot does not add up over a response. It returns false if
+// done is closed first.
+func (s *SimContext) simulateInterTokenLatency(due *time.Time, done <-chan struct{}) bool {
 	perTokenLatency := s.latencyCalc().GetInterTokenLatency(&InterTokenParams{
 		RunningReqs: s.nRunningReqs.Load()})
-	if !sleepUnlessDone(perTokenLatency, done) {
+	*due = due.Add(perTokenLatency)
+	if !sleepUnlessDone(time.Until(*due), done) {
 		return false
 	}
 	common.WriteToChannel(s.metricsBus.TokenGenerated,
