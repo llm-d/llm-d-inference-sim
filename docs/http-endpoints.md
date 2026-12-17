@@ -49,6 +49,7 @@ Structure of requests/responses
           - include_usage
         - ignore_eos
         - cache_hit_threshold
+        - return_token_ids
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
@@ -91,6 +92,11 @@ Structure of requests/responses
               - logprob
               - bytes
               - top_logprobs
+          - token_ids (vllm only, present when `return_token_ids` is set; in a stream, each chunk carries
+            its own tokens; for a tool call, the tokens of its arguments, while usage also counts three
+            tokens per call for its name, id and type)
+        - prompt_token_ids (vllm only, present when `return_token_ids` is set; in a stream, only in each
+          choice's first chunk)
         - usage
           - prompt_tokens
           - completion_tokens
@@ -126,6 +132,7 @@ Structure of requests/responses
         - ignore_eos
         - logprobs
         - cache_hit_threshold
+        - return_token_ids
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
@@ -148,6 +155,9 @@ Structure of requests/responses
             - token_logprobs
             - top_logprobs
             - text_offset
+          - prompt_token_ids (present when `return_token_ids` is set; in a stream, only in the choice's
+            first chunk)
+          - token_ids (present when `return_token_ids` is set; in a stream, each chunk carries its own tokens)
         - usage
         - object
         - kv_transfer_params

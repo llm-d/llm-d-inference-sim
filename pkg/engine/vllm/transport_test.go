@@ -145,3 +145,9 @@ var _ = Describe("tokenize response decoration", func() {
 		Expect(resp.TokenStrs).To(BeNil())
 	})
 })
+
+var _ = Describe("chat return_token_ids", func() {
+	It("should be on", func() {
+		Expect(New().ChatReturnTokenIDs()).To(BeTrue())
+	})
+})

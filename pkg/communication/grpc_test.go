@@ -81,6 +81,8 @@ func (fakeTransport) ReasoningFieldName() string { return api.ReasoningField }
 
 func (fakeTransport) ChatReasoningUsage() bool { return false }
 
+func (fakeTransport) ChatReturnTokenIDs() bool { return true }
+
 func (fakeTransport) DecorateTokenizeResponse(resp api.TokenizeResponse, _ api.TokenizeRequest, _ []string) api.TokenizeResponse {
 	return resp
 }

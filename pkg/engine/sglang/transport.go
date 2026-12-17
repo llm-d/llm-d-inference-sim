@@ -245,6 +245,10 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 // chat-completion usage.
 func (Engine) ChatReasoningUsage() bool { return true }
 
+// ChatReturnTokenIDs is false: sglang's chat completions return token ids in a
+// different layout from vLLM's, which the simulator does not model.
+func (Engine) ChatReturnTokenIDs() bool { return false }
+
 // messagesErrorBody puts the error in the Anthropic envelope, with the type
 // mapped to Anthropic's vocabulary and a server error's message replaced.
 func messagesErrorBody(err api.Error) any {
