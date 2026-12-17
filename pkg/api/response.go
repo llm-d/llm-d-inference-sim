@@ -902,6 +902,8 @@ type ResponsesItemEvent struct {
 // GenerateResponse defines structure of generate response
 type GenerateResponse struct {
 	baseResponse
+	Created          int64                       `json:"created,omitempty"`
+	Usage            *Usage                      `json:"usage,omitempty"`
 	Choices          []GenerateRespChoice        `json:"choices"`
 	GenRequestID     string                      `json:"request_id"`
 	ECTransferParams map[string]ECTransferParams `json:"ec_transfer_params"`
