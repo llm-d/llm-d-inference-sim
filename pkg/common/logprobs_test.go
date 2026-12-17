@@ -45,7 +45,7 @@ var _ = Describe("Logprobs", func() {
 				Expect(topLogprob).To(HaveKey(tokens[i]))
 			}
 
-			// Check text offsets are calculated correctly (byte-based)
+			// Check text offsets are calculated correctly (character-based)
 			expectedOffsets := []int{0, 6, 7, 11} // " Paris" - 6, "," - 1, " the" -4, " capital" - 11
 			for i, expected := range expectedOffsets {
 				Expect(logprobs.TextOffset[i]).To(Equal(expected))
@@ -54,6 +54,15 @@ var _ = Describe("Logprobs", func() {
 			// Check deterministic logprobs
 			expectedLogprob0 := -1.0 // defaultLogprob - float64(0%3)*0.1
 			Expect(logprobs.TokenLogprobs[0]).To(Equal(expectedLogprob0))
+		})
+		It("should count text offsets in characters, not bytes", func() {
+			// vLLM and the OpenAI API report text_offset in characters (Python's
+			// len), so multi-byte UTF-8 tokens advance the offset by one per
+			// character.
+			tokens := []string{"Caf", "é", " 東京", " 🙂", "!"}
+			logprobs := GenerateTextLogprobs(tokens, 1)
+
+			Expect(logprobs.TextOffset).To(Equal([]int{0, 3, 4, 7, 9}))
 		})
 	})
 

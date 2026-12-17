@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/valyala/fasthttp"
 
@@ -257,7 +258,7 @@ func (respBuilder *textComplHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 				logprobs.TextOffset = append(logprobs.TextOffset, respBuilder.textOffset[choiceIdx])
 			}
 			respBuilder.tokenPos[choiceIdx]++
-			respBuilder.textOffset[choiceIdx] += len(tok)
+			respBuilder.textOffset[choiceIdx] += utf8.RuneCountInString(tok)
 		}
 		if len(logprobs.Tokens) > 0 {
 			choice.Logprobs = logprobs

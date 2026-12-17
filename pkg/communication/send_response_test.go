@@ -23,6 +23,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
@@ -882,4 +883,80 @@ var _ = Describe("handleHTTP abort", func() {
 		Expect(recorder.ctx.Done()).To(BeClosed())
 		Eventually(sim.OpenRequests).Should(BeZero())
 	})
+})
+
+// vLLM reports text_offset in characters (Python's len), as the OpenAI API
+// does, so a multi-byte UTF-8 character advances the offset by one, not by its
+// byte length.
+var _ = Describe("Text completions logprobs text_offset", func() {
+	const prompt = "Café au lait in 東京 costs ¥500 🙂 today"
+
+	// checkOffsets checks that every token's text_offset is the number of
+	// characters of the text before it.
+	checkOffsets := func(tokens []string, offsets []int) {
+		Expect(strings.Join(tokens, "")).To(Equal(prompt))
+		Expect(offsets).To(HaveLen(len(tokens)))
+		text := ""
+		for i, tok := range tokens {
+			Expect(offsets[i]).To(Equal(utf8.RuneCountInString(text)), "text_offset of token %d (%q)", i, tok)
+			text += tok
+		}
+	}
+
+	DescribeTable("counts characters, not bytes",
+		func(stream bool) {
+			// The prompt has multi-byte characters, so a byte count would differ.
+			Expect(utf8.RuneCountInString(prompt)).NotTo(Equal(len(prompt)))
+
+			ctx := context.Background()
+			sim := newRunningSim(ctx)
+
+			req := &endpoint.TextCompletionsParsedRequest{}
+			Expect(req.Unmarshal([]byte(fmt.Sprintf(`{"model":%q,"prompt":%q,"logprobs":1,"stream":%t}`,
+				common.TestModelName, prompt, stream)))).To(Succeed())
+			req.SetRequestID("text-offset")
+			numChoices, isStream, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+			Expect(topErr).To(BeNil())
+			Expect(isStream).To(Equal(stream))
+
+			c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+			httpCtx := &fasthttp.RequestCtx{}
+			builder := &textComplHTTPRespBuilder{transport: c.transport}
+
+			var tokens []string
+			var offsets []int
+			if !stream {
+				c.sendNonStream(httpCtx, *respChan, builder, numChoices)
+				Expect(httpCtx.Response.StatusCode()).To(Equal(fasthttp.StatusOK))
+				var resp api.TextCompletionsResponse
+				Expect(json.Unmarshal(httpCtx.Response.Body(), &resp)).To(Succeed())
+				Expect(resp.Choices).To(HaveLen(1))
+				Expect(resp.Choices[0].Logprobs).NotTo(BeNil())
+				tokens = resp.Choices[0].Logprobs.Tokens
+				offsets = resp.Choices[0].Logprobs.TextOffset
+			} else {
+				first := <-respChan.Channel
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				body, err := io.ReadAll(httpCtx.Response.BodyStream())
+				Expect(err).NotTo(HaveOccurred())
+				for _, line := range strings.Split(string(body), "\n") {
+					data, ok := strings.CutPrefix(line, "data: ")
+					if !ok || data == "[DONE]" {
+						continue
+					}
+					var chunk api.TextCompletionsResponse
+					Expect(json.Unmarshal([]byte(data), &chunk)).To(Succeed())
+					for _, choice := range chunk.Choices {
+						if choice.Logprobs != nil {
+							tokens = append(tokens, choice.Logprobs.Tokens...)
+							offsets = append(offsets, choice.Logprobs.TextOffset...)
+						}
+					}
+				}
+			}
+			checkOffsets(tokens, offsets)
+		},
+		Entry("non-streaming", false),
+		Entry("streaming", true),
+	)
 })

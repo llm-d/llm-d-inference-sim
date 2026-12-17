@@ -18,6 +18,7 @@ package common
 
 import (
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 )
@@ -169,7 +170,9 @@ func GenerateTextLogprobs(tokens []string, logprobsCount int) *api.TextLogprobs 
 	offset := 0
 	for i, token := range tokens {
 		logprobs.TextOffset[i] = offset
-		offset += len(token) // Use byte length
+		// text_offset counts characters (Unicode code points), as vLLM and the
+		// OpenAI API do, not bytes
+		offset += utf8.RuneCountInString(token)
 
 		// Calculate main token probability using helper function
 		mainLogprob := calculateLogprob(i, 0)
