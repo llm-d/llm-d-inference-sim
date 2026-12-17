@@ -143,7 +143,7 @@ var anthropicGetTimeTool = map[string]any{
 // /v1/messages. Each engine's full status-to-type mapping is covered in its own
 // package; this is the single value the specs below need.
 var messagesBadRequestType = map[string]string{
-	vllmEngine: "BadRequestError",
+	vllmEngine: "invalid_request_error",
 	"sglang":   "invalid_request_error",
 }
 

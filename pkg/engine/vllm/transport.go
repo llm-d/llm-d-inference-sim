@@ -75,14 +75,38 @@ func (Engine) BindGRPC(server *grpc.Server, comm *communication.Communication) b
 
 // ErrorBody frames err the way vLLM does: wrapped under an "error" key as the
 // OpenAI API specifies, on every route but the Messages API's. There vLLM
-// translates the same error object into the Anthropic envelope field by field,
-// keeping its own error-type spelling rather than mapping it to Anthropic's
-// vocabulary.
+// answers in the Anthropic envelope, with the error type translated from the
+// status code into Anthropic's vocabulary.
 func (Engine) ErrorBody(err api.Error, route api.ErrorRoute) any {
 	if route == api.ErrorRouteMessages {
-		return api.NewMessagesErrorResponse(err.Type, err.Message)
+		return api.NewMessagesErrorResponse(messagesErrorType(err.Code), err.Message)
 	}
 	return api.ErrorResponse{Error: err}
+}
+
+// messagesErrorTypes is vLLM's status-to-type table for the Messages API
+// (translate_error_type in vllm/entrypoints/anthropic/protocol.py).
+var messagesErrorTypes = map[int]string{
+	fasthttp.StatusBadRequest:            "invalid_request_error",
+	fasthttp.StatusUnauthorized:          "authentication_error",
+	fasthttp.StatusForbidden:             "permission_error",
+	fasthttp.StatusNotFound:              "not_found_error",
+	fasthttp.StatusRequestEntityTooLarge: "request_too_large",
+	fasthttp.StatusTooManyRequests:       "rate_limit_error",
+	fasthttp.StatusServiceUnavailable:    "overloaded_error",
+}
+
+// messagesErrorType is the Messages API error type vLLM reports for a status:
+// the table's entry, else api_error for a server error and invalid_request_error
+// for any other status.
+func messagesErrorType(code int) string {
+	if t, ok := messagesErrorTypes[code]; ok {
+		return t
+	}
+	if code >= fasthttp.StatusInternalServerError {
+		return "api_error"
+	}
+	return "invalid_request_error"
 }
 
 // StreamErrorBody frames a streaming error frame the same way ErrorBody does:
