@@ -251,6 +251,22 @@ var _ = Describe("Simulator configuration", func() {
 	}
 	tests = append(tests, test)
 
+	// Config with prefill contention
+	c = createDefaultConfig(common.QwenModelName, nil)
+	c.Port = 8001
+	c.Lora.MaxLoras = 1
+	c.Lora.MaxCPULoras = 1
+	c.Latencies.PrefillContention = true
+	c.Latencies.LongPrefillTokenThreshold = 2048
+	test = testCase{
+		name: "basic config file with prefill contention",
+		args: []string{"cmd", "--config", "../../../manifests/basic-config.yaml",
+			"--prefill-contention", "--long-prefill-token-threshold", "2048",
+		},
+		expectedConfig: c,
+	}
+	tests = append(tests, test)
+
 	// Config from config_with_fake.yaml file
 	c = createDefaultConfig(common.QwenModelName, nil)
 	c.FakeMetrics = &VLLMFakeMetrics{
@@ -839,6 +855,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "time factor under load cannot be less than 1.0",
 		},
 		{
+			name: "invalid long-prefill-token-threshold",
+			args: []string{"cmd", "--long-prefill-token-threshold", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "long prefill token threshold cannot be negative",
+		},
+		{
 			name: "invalid ttft",
 			args: []string{"cmd", "--fake-metrics", "{\"ttft-buckets-values\":[1, 2, -10, 1]}",
 				"--config", "../../../manifests/vllm-config.yaml"},
@@ -1359,6 +1381,7 @@ var _ = Describe("boolean flags", func() {
 		Entry("enforce-eager", "enforce-eager"),
 		Entry("enable-prefix-caching", "enable-prefix-caching"),
 		Entry("enable-legacy-render", "enable-legacy-render"),
+		Entry("prefill-contention", "prefill-contention"),
 	)
 
 	It("lets --no-strict override strict validation enabled in YAML", func() {

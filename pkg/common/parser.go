@@ -281,6 +281,9 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.DurationVar(&config.Latencies.KVCacheTransferTimeStdDev, "kv-cache-transfer-time-std-dev", config.Latencies.KVCacheTransferTimeStdDev, "Standard deviation for time for KV-cache transfer per token from a remote instance, e.g. 100ms")
 	f.Int64Var(&config.Seed, "seed", config.Seed, "Random seed for operations (if not set, current Unix time in nanoseconds is used)")
 	f.Float64Var(&config.Latencies.TimeFactorUnderLoad, "time-factor-under-load", config.Latencies.TimeFactorUnderLoad, "Time factor under load (must be >= 1.0)")
+	AddToggle(f, &config.Latencies.PrefillContention,
+		"prefill-contention", "Add to a request's prefill the uncached prompt tokens the other requests in prefill still have to prefill", "Do not add other requests' prompt tokens to a request's prefill")
+	f.IntVar(&config.Latencies.LongPrefillTokenThreshold, "long-prefill-token-threshold", config.Latencies.LongPrefillTokenThreshold, "Maximum number of tokens each other request in prefill adds with prefill-contention (0 means no limit)")
 
 	f.IntVar(&config.ToolCalls.MaxToolCallIntegerParam, "max-tool-call-integer-param", config.ToolCalls.MaxToolCallIntegerParam, "Maximum possible value of integer parameters in a tool call")
 	f.IntVar(&config.ToolCalls.MinToolCallIntegerParam, "min-tool-call-integer-param", config.ToolCalls.MinToolCallIntegerParam, "Minimum possible value of integer parameters in a tool call")

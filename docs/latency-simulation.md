@@ -139,6 +139,25 @@ The linear model is a good approximation for typical prompt sizes — FlashAtten
 chunking make observed latency scale close to linear in practice. `prefill-time-std-dev` is
 applied to the total prefill time; sampled values are clamped to ±70% of the mean.
 
+### `prefill-contention` / `long-prefill-token-threshold`
+
+Used by the `per-token` calculator. With an unset calculator, used when
+`time-to-first-token` and its std-dev are both zero.
+
+vLLM's scheduler gives the running requests their tokens in each step before it adds a
+waiting request, so a request whose prompt is mostly cached still waits for the cold prompt
+tokens of the requests already in prefill. With `prefill-contention` set, its prefill time
+counts them:
+
+```
+prefill_time = prefill-overhead + (n - n_cached + n_others) * prefill-time-per-token
+```
+
+`n_others` adds up, over the other requests in prefill when this one starts, the uncached
+prompt tokens each still has to prefill: its uncached tokens times the fraction of its
+prefill time that has not elapsed, capped at `long-prefill-token-threshold` when that is
+above zero. A request that prefills remotely (P/D) neither adds to `n_others` nor pays it.
+
 ### `kv-cache-transfer-latency` / `kv-cache-transfer-latency-std-dev`
 
 Used by the `constant` calculator (P/D only). With an unset calculator, takes precedence

@@ -538,6 +538,8 @@ var _ = Describe("admin struct tags", func() {
 			"kv-cache-transfer-time-per-token":  "latency",
 			"kv-cache-transfer-time-std-dev":    "latency",
 			"time-factor-under-load":            "latency",
+			"prefill-contention":                "latency",
+			"long-prefill-token-threshold":      "latency",
 			"latency-calculator":                "latency",
 			"time-to-generate-image":            "latency",
 			"time-to-generate-image-std-dev":    "latency",

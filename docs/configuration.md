@@ -108,6 +108,8 @@ For a detailed explanation of how the simulator models inference time and what e
 - `prefill-time-std-dev`: applied to the total computed prefill time (`prefill-overhead` + per-token cost). Used by the `per-token` calculator. With an unset calculator, ignored when `time-to-first-token` is non-zero.
 - `kv-cache-transfer-time-per-token`: time to transfer KV cache per prompt token in disaggregated P/D, optional, by default zero. Used by the `per-token` calculator. With an unset calculator, ignored when `kv-cache-transfer-latency` is non-zero.
 - `kv-cache-transfer-time-std-dev`: applied to the total computed KV transfer time. Used by the `per-token` calculator. With an unset calculator, ignored when `kv-cache-transfer-latency` is non-zero.
+- `prefill-contention`, `no-prefill-contention`: add to a request's prefill the uncached prompt tokens that the other requests in prefill still have to prefill when it starts; see [Latency Simulation](latency-simulation.md). Optional, off by default. Used by the `per-token` calculator. With an unset calculator, ignored when `time-to-first-token` is non-zero.
+- `long-prefill-token-threshold`: the most tokens each other request in prefill adds with `prefill-contention`, as the vLLM option of the same name caps a long prefill's share of a step. Optional, by default zero (no cap). No effect without `prefill-contention`.
 
 #### Load factor
 
