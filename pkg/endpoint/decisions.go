@@ -40,6 +40,7 @@ const (
 	SystemOneProtocol DecisionProtocol = iota
 	DecisionsProtocol
 	SGLangSystemOneProtocol
+	SGLangDecisionsProtocol
 )
 
 const (
@@ -66,6 +67,9 @@ type DecisionRequest struct {
 	sglang       sglangDecisionControls
 	questions    []decisionQuestion
 	input        string
+
+	sglangDecisions sglangDecisionsOptions
+	sglangLabelIDs  []uint32
 	// Retain wire fields whose presence or value matters after normalization.
 	systemOne           api.SystemOneRequest
 	decisions           api.DecisionRequest
@@ -73,8 +77,11 @@ type DecisionRequest struct {
 }
 
 func (d *DecisionRequest) Unmarshal(data []byte) error {
-	if d.Protocol == SGLangSystemOneProtocol {
+	switch d.Protocol {
+	case SGLangSystemOneProtocol:
 		return d.parseSGLangSystemOne(data)
+	case SGLangDecisionsProtocol:
+		return d.parseSGLangDecisions(data)
 	}
 	var controls struct {
 		Stream               bool              `json:"stream"`
@@ -99,25 +106,20 @@ func (d *DecisionRequest) Unmarshal(data []byte) error {
 }
 
 func (d *DecisionRequest) Validate(_ *ToolsValidator) *api.Error {
-	if d.Protocol == SGLangSystemOneProtocol {
-		if err := d.sglang.validate("/v1/systemone", d.DefaultModel); err != nil {
-			apiErr := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-			return &apiErr
-		}
-		return nil
-	}
 	var err error
-	if d.unsupportedControls {
+	switch {
+	case d.Protocol == SGLangSystemOneProtocol:
+		err = d.sglang.validate("/v1/systemone", d.DefaultModel)
+	case d.Protocol == SGLangDecisionsProtocol:
+		err = d.validateSGLangDecisions()
+	case d.unsupportedControls:
 		err = errors.New("decision simulation does not support streaming, media inputs, or return_prompt_token_ids")
-	} else {
-		switch d.Protocol {
-		case SystemOneProtocol:
-			err = d.validateSystemOne()
-		case DecisionsProtocol:
-			err = d.validateDecisions()
-		default:
-			err = errors.New("unknown decision protocol")
-		}
+	case d.Protocol == SystemOneProtocol:
+		err = d.validateSystemOne()
+	case d.Protocol == DecisionsProtocol:
+		err = d.validateDecisions()
+	default:
+		err = errors.New("unknown decision protocol")
 	}
 	if err != nil {
 		apiErr := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
@@ -161,8 +163,16 @@ type decisionReqCtx struct {
 
 func (r *decisionReqCtx) Request() Request { return r.req }
 
+func (r *decisionReqCtx) promptText() string {
+	prompt := r.req.input + "\n" + r.req.questions[0].prompt
+	if r.req.Protocol == SGLangDecisionsProtocol {
+		prompt += "\nAnswer:"
+	}
+	return prompt
+}
+
 func (r *decisionReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
-	tokens, _, err := r.runtime.GetTokenizer().RenderText(r.req.input + "\n" + r.req.questions[0].prompt)
+	tokens, _, err := r.runtime.GetTokenizer().RenderText(r.promptText())
 	// Decision responses need token IDs for usage and cache lookups, not prompt text.
 	return tokens, nil, nil, err
 }
@@ -182,6 +192,14 @@ func (*decisionReqCtx) createStructuredOutput() (*api.Tokenized, string, error) 
 func (r *decisionReqCtx) HandleRequest() (ResponseContext, *api.Error) {
 	if err := r.tokenize(); err != nil {
 		return nil, err
+	}
+	if r.req.Protocol == SGLangDecisionsProtocol && r.req.sglangDecisions.returnPromptTokenIDs {
+		ids, err := sglangDecisionLabelIDs(r.runtime.GetTokenizer(), r.promptText(), r.req.TokenizedPrompt().Tokens, r.req.questions[0])
+		if err != nil {
+			apiErr := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
+			return nil, &apiErr
+		}
+		r.req.sglangLabelIDs = ids
 	}
 	inputTokens := r.req.TokenizedPrompt().Length()
 	output := &api.Tokenized{Tokens: []uint32{0}}

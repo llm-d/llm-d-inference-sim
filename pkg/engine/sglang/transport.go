@@ -46,6 +46,7 @@ const objectError = "error"
 // not at sglang's /ready.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
 	handle := comm.DecisionHandler(endpoint.SGLangSystemOneProtocol, systemOneResponse, writeSystemOneParseError)
+	r.POST("/v1/decisions", comm.HandleSGLangDecisions)
 	r.POST("/v1/systemone", func(ctx *fasthttp.RequestCtx) {
 		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
 		if err != nil || mediaType != "application/json" {
@@ -59,7 +60,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	})
 }
 
-func systemOneResponse(req *endpoint.DecisionRequest, _ string, usage api.OpenAIDecisionUsage) any {
+func systemOneResponse(req *endpoint.DecisionRequest, _ []endpoint.ResponseContext, _ string, usage api.OpenAIDecisionUsage) any {
 	// The simulated worker emits a token to drive timing.
 	return endpoint.SGLangSystemOneResponse{
 		Model:   req.DefaultModel,

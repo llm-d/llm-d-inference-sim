@@ -54,7 +54,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	r.GET("/is_sleeping", comm.HandleIsSleeping)
 }
 
-func systemOneResponse(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
+func systemOneResponse(req *endpoint.DecisionRequest, _ []endpoint.ResponseContext, model string, usage api.OpenAIDecisionUsage) any {
 	answers, diagnostics := req.SystemOneAnswers()
 	return api.SystemOneResponse{
 		ID:          "decision-" + req.GetRequestID(),
