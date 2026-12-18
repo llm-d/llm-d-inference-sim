@@ -350,12 +350,14 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 		return
 	}
 
-	// update number of successful requests per finish reason
-	// vLLM labels the counter with the engine's finish reason, which is stop for
-	// a request that ended in tool calls: tool_calls exists only in the response.
+	// Disaggregated response reasons describe the handoff, while vLLM's
+	// counter labels describe how generation ended.
 	finishedReason := ev.FinishReason
-	if finishedReason == common.ToolsFinishReason {
+	switch finishedReason {
+	case common.ToolsFinishReason, common.CacheThresholdFinishReason:
 		finishedReason = common.StopFinishReason
+	case common.RemoteDecodeFinishReason:
+		finishedReason = common.FinishReason(ev.MaxTokens, ev.GenerationTokens)
 	}
 	common.WriteToChannel(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason}, m.logger)
 

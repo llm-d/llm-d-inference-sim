@@ -248,6 +248,32 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			}).Should(Succeed())
 		})
 
+		It("uses vLLM finish reasons for disaggregated request counts", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+			maxTokens := int64(2)
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{
+				FinishReason: common.RemoteDecodeFinishReason, GenerationTokens: 2,
+				GenTokensPerChoice: []int{2}, MaxTokens: &maxTokens,
+			})
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{
+				FinishReason: common.RemoteDecodeFinishReason, GenerationTokens: 1,
+				GenTokensPerChoice: []int{1}, MaxTokens: &maxTokens,
+			})
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{
+				FinishReason: common.CacheThresholdFinishReason, GenTokensPerChoice: []int{0},
+			})
+
+			expected := fmt.Sprintf(`
+# HELP vllm:request_success_total Count of successfully processed requests.
+# TYPE vllm:request_success_total counter
+vllm:request_success_total{finished_reason="length",model_name=%q} 1
+vllm:request_success_total{finished_reason="stop",model_name=%q} 2
+`, common.TestModelName, common.TestModelName)
+			Eventually(func() error {
+				return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected), VLLMSuccessTotalMetricName)
+			}).Should(Succeed())
+		})
+
 		It("updates the KV-cache usage gauge", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
