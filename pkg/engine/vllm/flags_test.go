@@ -1178,6 +1178,47 @@ kvcache:
 		Expect(config.KVCache.ZMQTopic).To(Equal("from-flag"))
 	})
 
+	It("takes the publisher settings from --kv-events-config as vLLM does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5570", ` +
+				`"topic": "kv@static", "replay_endpoint": "tcp://*:5580", "buffer_steps": 64}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
+		Expect(config.KVCache.KVEventsReplayEndpoint).To(Equal("tcp://*:5580"))
+		Expect(config.KVCache.KVEventsReplayQueueSize).To(Equal(64))
+
+		config, err = createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "enable_kv_cache_events defaults to false")
+	})
+
+	It("reads kv-events-config from a config file and lets an explicit zmq-endpoint override it", func() {
+		path := writeConfig(`
+model: test-model
+kvcache:
+  enable-kvcache: true
+  zmq-endpoint: tcp://127.0.0.1:5590
+kv-events-config:
+  enable_kv_cache_events: true
+  endpoint: tcp://*:5570
+`)
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--zmq-endpoint", "tcp://127.0.0.1:5591"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://127.0.0.1:5591"))
+	})
+
+	It("rejects SGLang's fields in --kv-events-config", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", "test-model",
+			"--kv-events-config", `{"enable_kv_cache_events": true, "bind": true}`})
+		Expect(err).To(MatchError(ContainSubstring("not fields of vLLM's")))
+	})
+
 	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache"})
 		Expect(err).NotTo(HaveOccurred())
