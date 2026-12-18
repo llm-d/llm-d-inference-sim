@@ -1136,10 +1136,13 @@ func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []en
 	choice.Index = 0
 	choice.FinishReason = respCtx.FinishReason()
 	resp := &api.GenerateResponse{
+		Created:          time.Now().Unix(),
+		Usage:            aggregateUsage(respCtxPerChoice),
 		Choices:          []api.GenerateRespChoice{choice},
 		GenRequestID:     respCtx.RequestID(),
 		ECTransferParams: respCtx.ECTransferParams(),
 	}
+	resp.Model = respCtx.DisplayModel()
 	if respCtx.DoRemoteDecode() {
 		resp.KVParams = api.BuildPrefillKVTransferParams()
 	}

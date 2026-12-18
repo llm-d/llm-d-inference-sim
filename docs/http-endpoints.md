@@ -467,6 +467,7 @@ Structure of requests/responses
           - tp_size
     - **response**
         - id
+        - created
         - model
         - object
         - request_id
@@ -474,6 +475,7 @@ Structure of requests/responses
             - index
             - finish_reason
             - token_ids
+        - usage
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
