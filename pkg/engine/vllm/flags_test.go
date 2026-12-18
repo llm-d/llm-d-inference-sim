@@ -59,10 +59,14 @@ func defaultConfig() *common.Configuration {
 
 func createConfigWithModel(model string, servedModelNames []string) *common.Configuration {
 	c := defaultConfig()
-	// KV cache is disabled by default, and a disabled cache reports its
-	// sizing/hashing/eventing fields as all-zero; tests that enable it
-	// restore defaultConfig().KVCache explicitly.
-	c.KVCache = common.KVCacheConfig{}
+	// KV cache is disabled by default. Validation keeps the three values
+	// cache_config_info publishes and zeroes the settings only a running
+	// cache reads. Tests that enable the cache restore defaultConfig().KVCache.
+	c.KVCache = common.KVCacheConfig{
+		KVCacheSize:    c.KVCache.KVCacheSize,
+		KVCacheDType:   c.KVCache.KVCacheDType,
+		TokenBlockSize: c.KVCache.TokenBlockSize,
+	}
 
 	c.Model = model
 	if len(servedModelNames) > 0 {
@@ -388,16 +392,20 @@ var _ = Describe("Simulator configuration", func() {
 	}
 	tests = append(tests, test)
 
-	// kv-cache-only flags without --enable-kvcache are inert: the whole
-	// KVCache block reports all-zero rather than the flag values.
+	// Without --enable-kvcache the cache stays off, so eventing settings are
+	// dropped. Block size, dtype, and cache size are what cache_config_info
+	// publishes, so an explicit flag still shows up there.
 	c = createConfigWithModel(common.TestModelName, nil)
 	c.Lora.MaxCPULoras = 1
 	c.Seed = 100
+	c.KVCache.KVCacheSize = 2048
+	c.KVCache.KVCacheDType = "fp8"
+	c.KVCache.TokenBlockSize = 32
 	test = testCase{
-		name: "kv-cache flags without --enable-kvcache report an all-zero KVCache block",
+		name: "kv-cache flags without --enable-kvcache keep the cache_config_info fields",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100",
-			"--kv-cache-size", "2048", "--block-size", "32", "--zmq-endpoint", "tcp://127.0.0.1:5559",
-			"--event-batch-size", "8"},
+			"--kv-cache-size", "2048", "--block-size", "32", "--kv-cache-dtype", "fp8",
+			"--zmq-endpoint", "tcp://127.0.0.1:5559", "--event-batch-size", "8"},
 		expectedConfig: c,
 	}
 	tests = append(tests, test)
