@@ -1841,3 +1841,112 @@ var _ = Describe("Request model", forEachEngine(func() {
 		}
 	})
 }))
+
+var _ = Describe("vLLM /detokenize and /version", withEngine(vllmEngine, func() {
+	postJSON := func(client *http.Client, path, body string) (int, []byte) {
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		respBody, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, respBody
+	}
+
+	It("round-trips a prompt through /tokenize and /detokenize", func() {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		status, body := postJSON(client, "/tokenize", `{"prompt":"Hello world"}`)
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		var tokenizeResp api.TokenizeResponse
+		Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
+		Expect(tokenizeResp.Tokens).NotTo(BeEmpty())
+
+		payload, err := json.Marshal(map[string]any{"tokens": tokenizeResp.Tokens})
+		Expect(err).NotTo(HaveOccurred())
+		status, body = postJSON(client, "/detokenize", string(payload))
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		var detokenizeResp api.DetokenizeResponse
+		Expect(json.Unmarshal(body, &detokenizeResp)).To(Succeed())
+		Expect(detokenizeResp.Prompt).To(Equal("Hello world"))
+	})
+
+	It("renders ids this process has not produced as unknown tokens", func() {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		status, body := postJSON(client, "/detokenize", `{"tokens":[9707,1879]}`)
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		Expect(string(body)).To(Equal(`{"prompt":"<unk_9707><unk_1879>"}`))
+	})
+
+	DescribeTable("input validation",
+		func(reqBody string, expectedStatus int, expectedBody string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			status, body := postJSON(client, "/detokenize", reqBody)
+			Expect(status).To(Equal(expectedStatus), string(body))
+			Expect(string(body)).To(ContainSubstring(expectedBody))
+		},
+		Entry("rejects a request without tokens", `{}`,
+			http.StatusBadRequest, "tokens"),
+		Entry("rejects null tokens", `{"tokens":null}`,
+			http.StatusBadRequest, "tokens"),
+		Entry("rejects a negative token id", `{"tokens":[-1]}`,
+			http.StatusBadRequest, "Failed to read and parse detokenize request body"),
+		Entry("rejects a token id that is not an integer", `{"tokens":[1.5]}`,
+			http.StatusBadRequest, "Failed to read and parse detokenize request body"),
+		Entry("decodes an empty token list", `{"tokens":[]}`,
+			http.StatusOK, `"prompt":""`),
+	)
+
+	DescribeTable("model validation",
+		func(reqBody string, expectedStatus int, expectedMsg string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			status, body := postJSON(client, "/detokenize", reqBody)
+			Expect(status).To(Equal(expectedStatus), string(body))
+			Expect(string(body)).To(ContainSubstring(expectedMsg))
+		},
+		Entry("rejects an unknown model", `{"tokens":[1],"model":"unknown-model"}`,
+			http.StatusNotFound, "The model `unknown-model` does not exist."),
+		Entry("accepts a request without a model", `{"tokens":[1]}`,
+			http.StatusOK, `"prompt":`),
+	)
+
+	It("returns the default vLLM version", func() {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Get("http://localhost/version")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+		Expect(string(body)).To(Equal(`{"version":"` + common.DefaultVLLMVersion + `"}`))
+	})
+
+	It("returns the version named by --vllm-version", func() {
+		client, err := startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+				"--vllm-version", "0.11.0"})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Get("http://localhost/version")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+		Expect(string(body)).To(Equal(`{"version":"0.11.0"}`))
+	})
+}))

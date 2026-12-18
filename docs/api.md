@@ -12,7 +12,7 @@ Currently, the simulator supports a partial OpenAI-compatible API:
 
 For details see the [HTTP Endpoints Guide](http-endpoints.md)
 
-In addition, a set of the vLLM HTTP endpoints are supported. The render and derender endpoints are served by the vLLM engine only; the SGLang engine does not serve them:
+In addition, a set of the vLLM HTTP endpoints are supported. The render and derender endpoints, `/detokenize`, and `/version` are served by the vLLM engine only; the SGLang engine does not serve them:
 
 | Endpoint | Description |
 |---|---|
@@ -21,6 +21,8 @@ In addition, a set of the vLLM HTTP endpoints are supported. The render and dere
 | /v1/load_lora_adapter   | Simulates the dynamic registration of a LoRA adapter. As in vLLM, a request without `lora_name` or `lora_path`, whose `lora_name` is a served model name, or whose `lora_name` is already loaded and `load_inplace` is not `true`, is rejected with `400 Bad Request`. With `load_inplace: true`, a loaded adapter takes the new `lora_path` |
 | /v1/unload_lora_adapter | Simulates the dynamic unloading and unregistration of a LoRA adapter. As in vLLM, an adapter that is not loaded is rejected with `404 Not Found`, and a request without `lora_name` with `400 Bad Request` |
 | /tokenize               | Tokenizes input text and returns token information. An optional `model`, when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`. A request with neither `prompt` nor `messages` is rejected with `400 Bad Request`. With `return_token_strs`, the vLLM engine returns `token_strs`. With the simulated tokenizer, `token_strs` is the simulator's split of the text. With `--render-url`, [Tokenization](tokenization.md#huggingface-mode-real-models) says where `tokens` and `token_strs` come from. A `400 Bad Request` from the render service is returned as a `400` with the render service's message. |
+| /detokenize             | Converts token ids back to text and returns `{"prompt":"..."}`. `tokens` is required; a missing field, `null`, or a value that is not an array of non-negative integers is rejected with `400 Bad Request`. An empty array returns `{"prompt":""}`. An optional `model`, when set, is checked the same way as on `/tokenize`. With the simulated tokenizer, ids this process has produced join back to the original text and any other id is rendered as `<unk_ID>`. With `--render-url`, decoding uses the render service's `/v1/completions/derender`, the same path as the derender endpoints. A `400 Bad Request` from the render service is returned as a `400` with the render service's message. |
+| /version                | `GET` returns `{"version":"<vllm-version>"}`. The string is `--vllm-version`, which defaults to `0.34.0`. |
 | /v1/completions/render       | Returns the token IDs for a `/v1/completions` request body without generating a response |
 | /v1/chat/completions/render  | Returns the token IDs (and multimodal features when applicable) for a `/v1/chat/completions` request body without generating a response |
 | /v1/responses/render         | Returns the token IDs (and multimodal features when applicable) for a `/v1/responses` request body without generating a response; stateless — `previous_response_id` is rejected. Disabled by `--enable-legacy-render` |
