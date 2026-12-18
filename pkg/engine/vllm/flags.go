@@ -82,6 +82,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	// os.Args.
 	loraModuleNames := common.GetParamValueFromArgs("lora-modules")
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned too, so that it is applied before the
+	// flags it maps onto are registered and an explicit one still overrides it.
+	kvEventsConfigValues := common.GetParamValueFromArgs(common.KVEventsConfigParam)
 
 	if err := unmarshalYAMLGroups(cfg, rawYAML); err != nil {
 		return err
@@ -90,6 +93,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		return err
 	}
 	delete(rawYAML, "enable-reasoning-parser")
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, true); err != nil {
+		return err
+	}
 
 	registerFlags(f, cfg)
 
@@ -196,6 +202,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.Var(&dummyMultiString, "fake-metrics", "A set of metrics to report to Prometheus instead of the real metrics")
 	f.Lookup("fake-metrics").NoOptDefVal = dummy
 	f.Lookup("fake-metrics").DefValue = ""
+	f.StringVar(&dummyString, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as vLLM's --kv-events-config: endpoint, topic, replay_endpoint "+
+			"and buffer_steps set zmq-endpoint, zmq-topic, kv-events-replay-endpoint and kv-events-replay-queue-size")
 }
 
 // unmarshalYAMLGroups builds the config groups whose YAML wire format this

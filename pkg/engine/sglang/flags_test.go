@@ -402,4 +402,31 @@ var _ = Describe("Setting names", func() {
 		Expect(shown).To(HaveKeyWithValue("context-length", BeEquivalentTo(512)))
 		Expect(shown).NotTo(HaveKey("max-model-len"))
 	})
+
+	It("should take the publisher settings from --kv-events-config as sglang does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"publisher": "zmq", "endpoint": "tcp://*:5570", "bind": true, "topic": "kv@static"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "sglang's default publisher is null")
+	})
+
+	It("should read kv-events-config from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(
+			"model: " + common.TestModelName + "\nenable-kvcache: true\n" +
+				`kv-events-config: '{"publisher": "zmq", "endpoint": "tcp://*:5571"}'` + "\n")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5571"))
+	})
+
+	It("should reject vLLM's enable_kv_cache_events in --kv-events-config", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--kv-events-config", `{"enable_kv_cache_events": true}`})
+		Expect(err).To(MatchError(ContainSubstring("not a field of SGLang's")))
+	})
 })

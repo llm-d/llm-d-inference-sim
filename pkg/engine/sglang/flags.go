@@ -39,8 +39,14 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned as vLLM mode does it, though this engine
+	// registers none of the flags it maps onto.
+	kvEventsConfigValues := common.GetParamValueFromArgs(common.KVEventsConfigParam)
 
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
+		return err
+	}
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, false); err != nil {
 		return err
 	}
 
@@ -75,6 +81,11 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 
 	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
 		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
+
+	// Declared only so it appears in --help; its value was pre-scanned above.
+	var kvEventsConfig string
+	f.StringVar(&kvEventsConfig, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as SGLang's --kv-events-config; events are published only with \"publisher\": \"zmq\"")
 
 	return nil
 }
