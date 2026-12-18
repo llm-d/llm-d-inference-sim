@@ -354,8 +354,15 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	// vLLM labels the counter with the engine's finish reason, which is stop for
 	// a request that ended in tool calls: tool_calls exists only in the response.
 	finishedReason := ev.FinishReason
-	if finishedReason == common.ToolsFinishReason {
+	switch finishedReason {
+	case common.ToolsFinishReason:
+		// tool_calls exists only in the response.
 		finishedReason = common.StopFinishReason
+	case common.RemoteDecodeFinishReason, common.CacheThresholdFinishReason:
+		// Simulator-only finish reasons. vLLM never labels this counter with
+		// them, so count these requests under "length", the label the
+		// simulator already treats cache_threshold like in /v1/messages.
+		finishedReason = common.LengthFinishReason
 	}
 	common.WriteToChannel(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason}, m.logger)
 
