@@ -27,7 +27,7 @@ Add `--enable-kvcache` (CLI) or `enable-kvcache: true` (YAML config):
 
 All KV cache parameters can be set via CLI flags or the equivalent YAML keys (names are identical). In a YAML config file, all of these except `global-cache-hit-threshold` may be nested under a top-level `kvcache:` key (see the example below); the old flat top-level keys are still accepted for backward compatibility.
 
-The defaults below apply only once `enable-kvcache` is true. When it is `false` (the default), every other field in this table reports as zero/empty regardless of what was passed on the command line or in the config file, since none of them have any effect while the cache is disabled.
+The defaults below apply once `enable-kvcache` is true. When it is `false` (the default), hashing and eventing fields in this table report as zero/empty regardless of what was passed, since a disabled cache does not use them. `kv-cache-size`, `kv-cache-dtype`, and `block-size` are kept either way: vLLM publishes them on `vllm:cache_config_info`, and keeping them does not start the cache.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -273,7 +273,7 @@ When KV cache is enabled, the response `usage` object includes cached token info
 | `vllm:kv_cache_usage_perc` | Fraction of KV cache blocks currently in use (0–1). Updated after each request starts and finishes. |
 | `vllm:prefix_cache_hits_total` | Cumulative number of prompt tokens served from cache across all requests |
 | `vllm:prefix_cache_queries_total` | Cumulative number of prompt tokens checked against the cache across all requests |
-| `vllm:cache_config_info` | Static info gauge with labels `cache_dtype`, `num_gpu_blocks`, `num_cpu_blocks`, `block_size` |
+| `vllm:cache_config_info` | Static info gauge with labels `cache_dtype`, `num_gpu_blocks`, `num_cpu_blocks`, `block_size`. `num_cpu_blocks` is `0`. The other three follow `kv-cache-dtype`, `kv-cache-size`, and `block-size` even when the cache is off. |
 
 The hit rate at any point is `prefix_cache_hits_total / prefix_cache_queries_total`.
 
