@@ -249,6 +249,10 @@ func (Engine) ChatReasoningUsage() bool { return true }
 // different layout from vLLM's, which the simulator does not model.
 func (Engine) ChatReturnTokenIDs() bool { return false }
 
+// ForwardedPromptTokenIDs is false: sglang's chat completions have no
+// kv_transfer_params, so they always render the messages.
+func (Engine) ForwardedPromptTokenIDs() bool { return false }
+
 // messagesErrorBody puts the error in the Anthropic envelope, with the type
 // mapped to Anthropic's vocabulary and a server error's message replaced.
 func messagesErrorBody(err api.Error) any {
