@@ -86,10 +86,15 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 			return err
 		}
 	} else {
-		// KV cache is disabled: its sizing/hashing/eventing settings are unused,
-		// so report them as all-zero rather than leaking whatever defaults or
-		// unused flags/YAML values happened to be set.
-		cfg.KVCache = common.KVCacheConfig{}
+		// The cache is off, so hashing and eventing settings are unused and
+		// must not leak. vLLM still publishes block size, dtype, and the GPU
+		// block count on cache_config_info, which the router reads, so those
+		// three are kept.
+		cfg.KVCache = common.KVCacheConfig{
+			KVCacheSize:    cfg.KVCache.KVCacheSize,
+			KVCacheDType:   cfg.KVCache.KVCacheDType,
+			TokenBlockSize: cfg.KVCache.TokenBlockSize,
+		}
 	}
 
 	if cfg.FakeMetrics != nil {
