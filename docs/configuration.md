@@ -157,6 +157,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 - `render-timeout`: Timeout for tokenizer render requests (e.g. `30s`). Default is `30s`.
 - `mm-render-timeout`: Timeout for multi-modal tokenizer render requests (e.g. `60s`). Default is `60s`.
 - `enable-legacy-render`: Disable the `/v1/responses/render` and `/v1/messages/render` endpoints, matching vLLM versions that predate them. Callers probing the renderer for Responses or Messages render support then fall back to the chat-completions render path. Applies to the vLLM engine, which is the only one serving the render endpoints. Default is `false`.
+- `vllm-version`: Version string `GET /version` returns. vLLM reports its package version on that route, so this is the vLLM release the simulator reports. Applies to the vLLM engine. Default is `0.34.0`.
 
 ### Embeddings
 - `default-embedding-dimensions`: default size of embedding vectors returned by `/v1/embeddings` when the request does not specify a `dimensions` field, optional, defaults to 384.

@@ -67,6 +67,10 @@ const (
 
 	// DefaultPort is the port the simulator listens on when none is configured.
 	DefaultPort = 8000
+
+	// DefaultVLLMVersion is the version string GET /version returns when
+	// --vllm-version is unset. It is the vLLM release the render image is pinned to.
+	DefaultVLLMVersion = "0.34.0"
 )
 
 var (
@@ -273,6 +277,12 @@ type Configuration struct {
 	// EnableReasoningParser controls vLLM-style completion token details.
 	// ReasoningPercentage controls the emitted split independently.
 	EnableReasoningParser bool `yaml:"-" json:"enable-reasoning-parser"`
+
+	// VLLMVersion is the version string GET /version returns. vLLM reports its
+	// package version on that route, so this is the vLLM release the simulator
+	// reports. Default is DefaultVLLMVersion. The vLLM engine owns the flag
+	// and the YAML key.
+	VLLMVersion string `yaml:"-" json:"vllm-version"`
 
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.

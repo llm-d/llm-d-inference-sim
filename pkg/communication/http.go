@@ -960,6 +960,66 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
+// HandleDetokenize http handler for POST /detokenize
+func (c *Communication) HandleDetokenize(ctx *fasthttp.RequestCtx) {
+	c.logger.V(logging.TRACE).Info("Detokenize request received")
+	var req api.DetokenizeRequest
+	if err := json.Unmarshal(ctx.Request.Body(), &req); err != nil {
+		c.logger.Error(err, "failed to read and parse detokenize request body")
+		errToSend := api.NewError("Failed to read and parse detokenize request body, "+err.Error(), fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	if req.Tokens == nil {
+		errToSend := api.NewError("detokenize request must have a tokens field", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	// an empty model means the served model, matching vLLM and /tokenize
+	if req.Model != "" {
+		if err := c.runtime.ValidateModel(req.Model); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+	}
+
+	text, err := c.runtime.GetTokenizer().Detokenize(*req.Tokens)
+	if err != nil {
+		if badRequest := endpoint.RenderBadRequest(err); badRequest != nil {
+			c.sendError(ctx, badRequest, false)
+			return
+		}
+		c.logger.Error(err, "failed to detokenize")
+		errToSend := api.NewError("Failed to detokenize, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+
+	data, err := json.Marshal(api.DetokenizeResponse{Prompt: text})
+	if err != nil {
+		errToSend := api.NewError("Response body creation failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	ctx.Response.Header.SetContentType("application/json")
+	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+	ctx.Response.SetBody(data)
+}
+
+// HandleVersion http handler for GET /version
+func (c *Communication) HandleVersion(ctx *fasthttp.RequestCtx) {
+	c.logger.V(logging.TRACE).Info("Version request received")
+	data, err := json.Marshal(api.VersionResponse{Version: c.Config().VLLMVersion})
+	if err != nil {
+		errToSend := api.NewError("Response body creation failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	ctx.Response.Header.SetContentType("application/json")
+	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+	ctx.Response.SetBody(data)
+}
+
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
 	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
