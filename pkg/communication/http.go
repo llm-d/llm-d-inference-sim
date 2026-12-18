@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"strconv"
 	"strings"
@@ -183,7 +184,7 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 
 // DecisionHandler shares request execution while the engine owns the response format.
 func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
-	build func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any,
+	build func(*endpoint.DecisionRequest, []endpoint.ResponseContext, string, api.OpenAIDecisionUsage) any,
 	parseError func(*fasthttp.RequestCtx, error) bool,
 ) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
@@ -193,9 +194,35 @@ func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
 }
 
 func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
-	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
+	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, _ []endpoint.ResponseContext, model string, usage api.OpenAIDecisionUsage) any {
 		return api.DecisionsResponse{Model: model, Answers: req.DecisionAnswers(), Usage: usage}
 	}, nil)(ctx)
+}
+
+func sglangDecisionJSON(ctx *fasthttp.RequestCtx) bool {
+	mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
+	return err == nil && mediaType == "application/json"
+}
+
+func (c *Communication) HandleSGLangDecisions(ctx *fasthttp.RequestCtx) {
+	if !sglangDecisionJSON(ctx) {
+		err := api.NewError("Unsupported Media Type: Only 'application/json' is allowed", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &err, false)
+		return
+	}
+	c.DecisionHandler(endpoint.SGLangDecisionsProtocol,
+		func(req *endpoint.DecisionRequest, contexts []endpoint.ResponseContext, _ string, usage api.OpenAIDecisionUsage) any {
+			return endpoint.SGLangDecisionsResponse{
+				Object:              "decisions",
+				Model:               req.SGLangDecisionsModel(),
+				PromptFormatVersion: endpoint.SGLangDecisionPromptVersion,
+				Answers:             req.SGLangDecisionsAnswers(contexts),
+				Usage: endpoint.SGLangDecisionUsage{
+					PromptTokens: usage.InputTokens,
+					TotalTokens:  usage.InputTokens,
+				},
+			}
+		}, nil)(ctx)
 }
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render
