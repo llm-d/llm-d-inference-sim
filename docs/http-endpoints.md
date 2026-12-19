@@ -457,6 +457,7 @@ Structure of requests/responses
             - url
             - uuid (the item's mm hash; when absent, the hash the simulated tokenizer's render gives the URL)
         - ignore_eos (same as `sampling_params.ignore_eos`)
+        - return_token_ids
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
@@ -470,6 +471,7 @@ Structure of requests/responses
         - model
         - object
         - request_id
+        - prompt_token_ids (present when `return_token_ids` is set; in a stream, only in the first chunk)
         - choices
             - index
             - finish_reason

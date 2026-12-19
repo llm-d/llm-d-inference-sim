@@ -1123,7 +1123,10 @@ func (*decisionHTTPRespBuilder) createLastChunk(endpoint.ResponseContext, string
 
 var _ responseBuilder = (*decisionHTTPRespBuilder)(nil)
 
-type generateHTTPRespBuilder struct{ baseRespBuilder }
+type generateHTTPRespBuilder struct {
+	baseRespBuilder
+	promptIDsSent bool
+}
 
 func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
@@ -1138,6 +1141,7 @@ func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []en
 	resp := &api.GenerateResponse{
 		Choices:          []api.GenerateRespChoice{choice},
 		GenRequestID:     respCtx.RequestID(),
+		PromptTokenIDs:   requestedPromptTokenIDs(respCtx),
 		ECTransferParams: respCtx.ECTransferParams(),
 	}
 	if respCtx.DoRemoteDecode() {
@@ -1166,10 +1170,17 @@ func (respBuilder *generateHTTPRespBuilder) createChunk(respCtx endpoint.Respons
 	if tokens != nil {
 		choice.TokenIDs = tokens.Tokens
 	}
-	return &jsonDataChunk{data: &api.GenerateStreamResponse{
+	chunk := &api.GenerateStreamResponse{
 		RequestID: respCtx.RequestID(),
 		Choices:   []api.GenerateRespChoice{choice},
-	}}
+	}
+	if !respBuilder.promptIDsSent {
+		if ids := requestedPromptTokenIDs(respCtx); ids != nil {
+			chunk.PromptTokenIDs = ids
+			respBuilder.promptIDsSent = true
+		}
+	}
+	return &jsonDataChunk{data: chunk}
 }
 
 func (respBuilder *generateHTTPRespBuilder) createLastChunk(respCtx endpoint.ResponseContext, finishReason string, choiceIdx int) sseChunk {

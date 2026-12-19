@@ -904,6 +904,7 @@ type GenerateResponse struct {
 	baseResponse
 	Choices          []GenerateRespChoice        `json:"choices"`
 	GenRequestID     string                      `json:"request_id"`
+	PromptTokenIDs   []uint32                    `json:"prompt_token_ids,omitempty"`
 	ECTransferParams map[string]ECTransferParams `json:"ec_transfer_params"`
 }
 
@@ -913,9 +914,10 @@ type GenerateRespChoice struct {
 }
 
 type GenerateStreamResponse struct {
-	RequestID string               `json:"request_id"`
-	Choices   []GenerateRespChoice `json:"choices"`
-	Usage     *Usage               `json:"usage,omitempty"`
+	RequestID      string               `json:"request_id"`
+	Choices        []GenerateRespChoice `json:"choices"`
+	PromptTokenIDs []uint32             `json:"prompt_token_ids,omitempty"`
+	Usage          *Usage               `json:"usage,omitempty"`
 }
 
 type ECTransferParams struct {
