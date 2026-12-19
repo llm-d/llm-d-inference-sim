@@ -902,11 +902,14 @@ type ResponsesItemEvent struct {
 // GenerateResponse defines structure of generate response
 type GenerateResponse struct {
 	baseResponse
-	Created          int64                       `json:"created,omitempty"`
-	Usage            *Usage                      `json:"usage,omitempty"`
-	Choices          []GenerateRespChoice        `json:"choices"`
-	GenRequestID     string                      `json:"request_id"`
-	ECTransferParams map[string]ECTransferParams `json:"ec_transfer_params"`
+	Created          int64                          `json:"created,omitempty"`
+	Usage            *Usage                         `json:"usage,omitempty"`
+	Choices          []GenerateRespChoice           `json:"choices"`
+	GenRequestID     string                         `json:"request_id"`
+	PromptTokenIDs   []uint32                       `json:"prompt_token_ids"`
+	MMPlaceholders   map[string][]RenderPlaceholder `json:"mm_placeholders"`
+	MMHashes         map[string][]string            `json:"mm_hashes"`
+	ECTransferParams map[string]ECTransferParams    `json:"ec_transfer_params"`
 }
 
 type GenerateRespChoice struct {
@@ -915,9 +918,12 @@ type GenerateRespChoice struct {
 }
 
 type GenerateStreamResponse struct {
-	RequestID string               `json:"request_id"`
-	Choices   []GenerateRespChoice `json:"choices"`
-	Usage     *Usage               `json:"usage,omitempty"`
+	RequestID      string                         `json:"request_id"`
+	Choices        []GenerateRespChoice           `json:"choices"`
+	PromptTokenIDs []uint32                       `json:"prompt_token_ids,omitempty"`
+	MMPlaceholders map[string][]RenderPlaceholder `json:"mm_placeholders,omitempty"`
+	MMHashes       map[string][]string            `json:"mm_hashes,omitempty"`
+	Usage          *Usage                         `json:"usage,omitempty"`
 }
 
 type ECTransferParams struct {

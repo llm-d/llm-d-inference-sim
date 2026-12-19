@@ -457,6 +457,7 @@ Structure of requests/responses
             - url
             - uuid (the item's mm hash; when absent, the hash the simulated tokenizer's render gives the URL)
         - ignore_eos (same as `sampling_params.ignore_eos`)
+        - return_token_ids
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
@@ -471,6 +472,9 @@ Structure of requests/responses
         - model
         - object
         - request_id
+        - prompt_token_ids (present when `return_token_ids` is set; `null` in non-streaming responses when unset or `false`; in a stream, only in the first chunk and omitted otherwise)
+        - mm_placeholders (map from modality to placeholder regions `{offset, length}`)
+        - mm_hashes (map from modality to media hash strings)
         - choices
             - index
             - finish_reason
@@ -490,6 +494,8 @@ Structure of requests/responses
             - size_bytes
             - nixl_agent_metadata_b64
             - metadata (placeholder metadata of the item, e.g. `image_grid_thw`; see [Render endpoints](#render-endpoints))
+
+    With `return_token_ids: true`, the simulated tokenizer supplies `mm_placeholders` and `mm_hashes` for media `content_parts` (see [Render endpoints](#render-endpoints)). Streams include these maps only in the first chunk. When metadata is unavailable or `return_token_ids` is omitted or `false`, non-streaming responses return both fields as `null` and streams omit them from every chunk, matching vLLM.
 
 - `/v1/systemone` with `--engine vllm`
     - **request**
@@ -691,7 +697,7 @@ For everything else, behavior depends on the active tokenizer (selected automati
 | video | `<\|video_pad\|>` | 32 | `{"video_grid_thw": [2, 8, 8]}` |
 | audio | `<\|audio_pad\|>` | 16 | `{"audio_num_tokens": [16]}` |
 
-`/inference/v1/generate` with `content_parts` expects each item's run collapsed to one pad token, as a disaggregation coordinator sends it with `mm_payload: none`. With the simulated tokenizer the simulator expands each collapsed token back to its run, so prompt token counts and KV-cache blocks match the rendered prompt. With the HuggingFace tokenizer the token IDs are used as sent.
+`/inference/v1/generate` with `content_parts` expects each item's run collapsed to one pad token, as a disaggregation coordinator sends it with `mm_payload: none`. With the simulated tokenizer the simulator expands each collapsed token back to its run and builds the corresponding multimodal metadata, so prompt token counts, KV-cache blocks, and `return_token_ids` fields (`prompt_token_ids`, `mm_placeholders`, `mm_hashes`) match the rendered prompt. With the HuggingFace tokenizer (`--render-url`), the simulator passes through pre-tokenized `token_ids` without generating multimodal metadata. When requested, `prompt_token_ids` echoes the input `token_ids` as sent.
 
 ### Derender endpoints
 
