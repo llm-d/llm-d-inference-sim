@@ -429,4 +429,11 @@ var _ = Describe("Setting names", func() {
 			"--kv-events-config", `{"enable_kv_cache_events": true}`})
 		Expect(err).To(MatchError(ContainSubstring("not a field of SGLang's")))
 	})
+
+	It("should apply the last of repeated --kv-events-config flags, as sglang does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"publisher": "null"}`, `--kv-events-config={"publisher": "zmq", "endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+	})
 })

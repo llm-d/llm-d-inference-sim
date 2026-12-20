@@ -84,7 +84,7 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
 	// kv-events-config is pre-scanned too, so that it is applied before the
 	// flags it maps onto are registered and an explicit one still overrides it.
-	kvEventsConfigValues := common.GetParamValueFromArgs(common.KVEventsConfigParam)
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
 
 	if err := unmarshalYAMLGroups(cfg, rawYAML); err != nil {
 		return err

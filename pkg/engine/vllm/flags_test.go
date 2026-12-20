@@ -1219,6 +1219,18 @@ kv-events-config:
 		Expect(err).To(MatchError(ContainSubstring("not fields of vLLM's")))
 	})
 
+	It("applies the last of repeated --kv-events-config flags, as vLLM does", func() {
+		enable := `{"enable_kv_cache_events": true, "endpoint": "tcp://*:5570"}`
+		for _, flags := range [][]string{
+			{"--kv-events-config", `{"publisher": "null"}`, "--kv-events-config", enable},
+			{`--kv-events-config={"publisher": "null"}`, "--kv-events-config=" + enable},
+		} {
+			config, err := createSimConfig(append([]string{"cmd", "--model", "test-model", "--enable-kvcache"}, flags...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		}
+	})
+
 	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache"})
 		Expect(err).NotTo(HaveOccurred())

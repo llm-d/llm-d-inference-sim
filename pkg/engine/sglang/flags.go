@@ -41,7 +41,7 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
 	// kv-events-config is pre-scanned as vLLM mode does it, though this engine
 	// registers none of the flags it maps onto.
-	kvEventsConfigValues := common.GetParamValueFromArgs(common.KVEventsConfigParam)
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
 
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
 		return err

@@ -112,4 +112,20 @@ var _ = Describe("KV-events config", func() {
 		Expect(kv.ZMQEndpoint).To(Equal("tcp://*:5601"))
 		Expect(raw).To(BeEmpty())
 	})
+
+	DescribeTable("should read the last --kv-events-config",
+		func(args []string, want []string) {
+			Expect(lastParamValueFromArgs(args, KVEventsConfigParam)).To(Equal(want))
+		},
+		Entry("separate value", []string{"--model", "m", "--kv-events-config", "a"}, []string{"a"}),
+		Entry("separate value before another flag", []string{"--kv-events-config", "a", "--model", "m"}, []string{"a"}),
+		Entry("with =", []string{"--kv-events-config=a", "--model", "m"}, []string{"a"}),
+		Entry("repeated", []string{"--kv-events-config", "a", "--model", "m", "--kv-events-config", "b"}, []string{"b"}),
+		Entry("repeated with =", []string{"--kv-events-config", "a", "--kv-events-config=b"}, []string{"b"}),
+		Entry("= then separate", []string{"--kv-events-config=a", "--kv-events-config", "b"}, []string{"b"}),
+	)
+
+	It("should return nil without --kv-events-config", func() {
+		Expect(lastParamValueFromArgs([]string{"--model", "m", "--zmq-endpoint", "tcp://*:5557"}, KVEventsConfigParam)).To(BeNil())
+	})
 })

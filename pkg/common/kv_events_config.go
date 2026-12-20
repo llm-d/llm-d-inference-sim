@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 )
 
 // KVEventsConfigParam names the flag and the config file key that take the
@@ -51,6 +53,40 @@ type kvEventsConfig struct {
 	// Bind and Format are SGLang's. vLLM has neither.
 	Bind   *bool   `json:"bind"`
 	Format *string `json:"format"`
+}
+
+// KVEventsConfigFromArgs returns the value of the last --kv-events-config in
+// os.Args, nil when the flag is absent. A repeated flag keeps its last value,
+// as in pflag, vLLM and SGLang.
+func KVEventsConfigFromArgs() []string {
+	return lastParamValueFromArgs(os.Args[1:], KVEventsConfigParam)
+}
+
+// lastParamValueFromArgs reads the values of the last --param in args, given
+// as "--param value" or "--param=value".
+func lastParamValueFromArgs(args []string, param string) []string {
+	last := -1
+	for i, arg := range args {
+		if arg == "--"+param || strings.HasPrefix(arg, "--"+param+"=") {
+			last = i
+		}
+	}
+	if last < 0 {
+		return nil
+	}
+	if value, found := strings.CutPrefix(args[last], "--"+param+"="); found {
+		return []string{value}
+	}
+	values := []string{}
+	for _, arg := range args[last+1:] {
+		if strings.HasPrefix(arg, "--") {
+			break
+		}
+		if arg != "" {
+			values = append(values, arg)
+		}
+	}
+	return values
 }
 
 // ApplyKVEventsConfig sets the publisher settings in kv from a KV-events
@@ -106,12 +142,7 @@ func ApplyKVEventsConfig(kv *KVCacheConfig, flagValues []string, rawYAML map[str
 	return nil
 }
 
-// apply writes c over kv's publisher settings. Events are published only when
-// the engine would publish them: in vLLM mode when enable_kv_cache_events is
-// true, with the publisher then defaulting to "zmq", and in SGLang mode only
-// with "publisher": "zmq", since SGLang's default publisher is "null".
-// Otherwise nothing is published, as with an empty zmq-endpoint. hwm and
-// max_queue_size are accepted and have no effect.
+// apply writes c over kv's publisher settings.
 func (c *kvEventsConfig) apply(kv *KVCacheConfig, vllm bool) error {
 	if vllm && (c.Bind != nil || c.Format != nil) {
 		return errors.New("bind and format are not fields of vLLM's KV-events config")
@@ -138,6 +169,7 @@ func (c *kvEventsConfig) apply(kv *KVCacheConfig, vllm bool) error {
 	}
 
 	if !enabled || publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
 		kv.ZMQEndpoint = ""
 		kv.KVEventsReplayEndpoint = ""
 		return nil
