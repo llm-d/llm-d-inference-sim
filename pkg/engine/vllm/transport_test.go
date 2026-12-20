@@ -115,8 +115,9 @@ var _ = Describe("chat tool-call finish reason", func() {
 })
 
 var _ = Describe("forwarded prompt token ids", func() {
-	It("should be used as the prompt", func() {
-		Expect(New().ForwardedPromptTokenIDs()).To(BeTrue())
+	It("should be used as the prompt only with --enable-prompt-token-ids", func() {
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{})).To(BeFalse())
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{EnablePromptTokenIDs: true})).To(BeTrue())
 	})
 })
 

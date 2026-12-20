@@ -71,9 +71,13 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		return client
 	}
 
-	Context("on vllm", withEngine(vllmEngine, func() {
+	Context("on vllm with --enable-prompt-token-ids", withEngine(vllmEngine, func() {
+		startEnabled := func(extraArgs ...string) *http.Client {
+			return startServer(append([]string{"--enable-prompt-token-ids"}, extraArgs...)...)
+		}
+
 		It("should use the forwarded ids as the prompt", func() {
-			client := startServer()
+			client := startEnabled()
 			rendered := usageOf(chat(client, textMessages, "", ""))
 			Expect(rendered.PromptTokens).NotTo(Equal(5))
 
@@ -83,14 +87,14 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		})
 
 		It("should use them next to the other kv_transfer_params fields", func() {
-			client := startServer()
+			client := startEnabled()
 			usage := usageOf(chat(client, textMessages,
 				`{"do_remote_decode": false, "prompt_token_ids": [11, 12, 13], "remote_host": null}`, ""))
 			Expect(usage.PromptTokens).To(Equal(3))
 		})
 
 		It("should count them in a streamed usage", func() {
-			client := startServer()
+			client := startEnabled()
 			status, data := chat(client, textMessages, `{"prompt_token_ids": [11, 12, 13, 14, 15, 16, 17]}`,
 				`, "stream": true, "stream_options": {"include_usage": true}`)
 			Expect(status).To(Equal(http.StatusOK))
@@ -111,7 +115,7 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		})
 
 		It("should return the forwarded ids as prompt_token_ids, ready to resume from", func() {
-			client := startServer()
+			client := startEnabled()
 			status, data := chat(client, textMessages, `{"prompt_token_ids": [11, 12, 13, 14, 15]}`,
 				`, "return_token_ids": true`)
 			Expect(status).To(Equal(http.StatusOK), string(data))
@@ -129,14 +133,14 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		})
 
 		It("should render the messages when the ids are null", func() {
-			client := startServer()
+			client := startEnabled()
 			rendered := usageOf(chat(client, textMessages, "", ""))
 			usage := usageOf(chat(client, textMessages, `{"prompt_token_ids": null}`, ""))
 			Expect(usage.PromptTokens).To(Equal(rendered.PromptTokens))
 		})
 
 		It("should ignore the ids, valid or not, when the messages carry media", func() {
-			client := startServer()
+			client := startEnabled()
 			messages := `[{"role": "user", "content": [{"type": "text", "text": "describe"},` +
 				`{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]`
 			rendered := usageOf(chat(client, messages, "", ""))
@@ -147,7 +151,7 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		})
 
 		It("should read only the exact prompt_token_ids key, as vLLM does", func() {
-			client := startServer()
+			client := startEnabled()
 			rendered := usageOf(chat(client, textMessages, "", ""))
 			Expect(usageOf(chat(client, textMessages, `{"PROMPT_TOKEN_IDS": [11, 12]}`, "")).PromptTokens).
 				To(Equal(rendered.PromptTokens))
@@ -155,7 +159,7 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 
 		DescribeTable("should ignore the ids, valid or not, when the request asks for the rendered prompt",
 			func(field string) {
-				client := startServer()
+				client := startEnabled()
 				rendered := usageOf(chat(client, textMessages, "", ""))
 				Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": [11, 12]}`, field)).PromptTokens).
 					To(Equal(rendered.PromptTokens))
@@ -168,14 +172,14 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		)
 
 		It("should use the ids when echo and return_prompt_text are false", func() {
-			client := startServer()
+			client := startEnabled()
 			Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": [11, 12]}`,
 				`, "echo": false, "return_prompt_text": false`)).PromptTokens).To(Equal(2))
 		})
 
 		DescribeTable("should reject malformed ids with vLLM's error",
 			func(ids string) {
-				client := startServer()
+				client := startEnabled()
 				status, data := chat(client, textMessages, `{"prompt_token_ids": `+ids+`}`, "")
 				Expect(status).To(Equal(http.StatusBadRequest))
 				apiErr := apiErrorFromBody(data)
@@ -191,7 +195,7 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		)
 
 		It("should reject an id too large for a token id", func() {
-			client := startServer()
+			client := startEnabled()
 			status, data := chat(client, textMessages, `{"prompt_token_ids": [1, 10000000000]}`, "")
 			Expect(status).To(Equal(http.StatusBadRequest))
 			Expect(apiErrorFromBody(data).Message).To(Equal(
@@ -199,7 +203,7 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		})
 
 		It("should reject a forwarded prompt longer than max-model-len with vLLM's error", func() {
-			client := startServer("--max-model-len", "10")
+			client := startEnabled("--max-model-len", "10")
 			Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": [1, 2, 3, 4, 5, 6, 7]}`, "")).PromptTokens).
 				To(Equal(7))
 
@@ -228,7 +232,8 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 		It("should hit the KV cache blocks a resumed prompt shares with the first attempt", func() {
 			const blockSize = 8
 			client, err := startServerWithArgsAndEnv(context.TODO(), "", []string{"cmd", "--model", common.TestModelName,
-				"--enable-kvcache", "--block-size", strconv.Itoa(blockSize), "--zmq-endpoint", ""},
+				"--enable-kvcache", "--block-size", strconv.Itoa(blockSize), "--zmq-endpoint", "",
+				"--enable-prompt-token-ids"},
 				map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
@@ -245,6 +250,46 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 			Expect(usage.PromptTokensDetails).NotTo(BeNil())
 			Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(16))
 		})
+
+		It("should leave text completions unchanged, as vLLM does", func() {
+			client := startEnabled()
+			body := fmt.Sprintf(`{"model": "%s", "max_tokens": 2, "prompt": [1, 2, 3], "kv_transfer_params": `+
+				`{"prompt_token_ids": [11, 12, 13, 14, 15]}}`, common.TestModelName)
+			resp, err := client.Post("http://localhost/v1/completions", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var textResp api.TextCompletionsResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&textResp)).To(Succeed())
+			Expect(textResp.Usage).NotTo(BeNil())
+			Expect(textResp.Usage.PromptTokens).To(Equal(3))
+		})
+	}))
+
+	Context("on vllm without --enable-prompt-token-ids", withEngine(vllmEngine, func() {
+		It("should render the messages and not check the ids, as vLLM does by default", func() {
+			client := startServer()
+			rendered := usageOf(chat(client, textMessages, "", ""))
+			Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": [11, 12, 13, 14, 15]}`, "")).PromptTokens).
+				To(Equal(rendered.PromptTokens))
+			Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": [-1]}`, "")).PromptTokens).
+				To(Equal(rendered.PromptTokens))
+			Expect(usageOf(chat(client, textMessages, `{"prompt_token_ids": 5}`, "")).PromptTokens).
+				To(Equal(rendered.PromptTokens))
+		})
+
+		It("should return the rendered prompt ids with return_token_ids", func() {
+			client := startServer()
+			status, data := chat(client, textMessages, `{"prompt_token_ids": [11, 12, 13, 14, 15]}`,
+				`, "return_token_ids": true`)
+			Expect(status).To(Equal(http.StatusOK), string(data))
+			var resp api.ChatCompletionsResponse
+			Expect(json.Unmarshal(data, &resp)).To(Succeed())
+			Expect(resp.PromptTokenIDs).To(HaveLen(resp.Usage.PromptTokens))
+			Expect(resp.PromptTokenIDs).NotTo(Equal([]uint32{11, 12, 13, 14, 15}))
+		})
 	}))
 
 	Context("on sglang", withEngine("sglang", func() {
@@ -257,20 +302,4 @@ var _ = Describe("kv_transfer_params.prompt_token_ids", func() {
 				To(Equal(rendered.PromptTokens))
 		})
 	}))
-
-	It("should leave text completions unchanged, as vLLM does", func() {
-		client := startServer()
-		body := fmt.Sprintf(`{"model": "%s", "max_tokens": 2, "prompt": [1, 2, 3], "kv_transfer_params": `+
-			`{"prompt_token_ids": [11, 12, 13, 14, 15]}}`, common.TestModelName)
-		resp, err := client.Post("http://localhost/v1/completions", "application/json", strings.NewReader(body))
-		Expect(err).NotTo(HaveOccurred())
-		defer func() {
-			Expect(resp.Body.Close()).To(Succeed())
-		}()
-		Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		var textResp api.TextCompletionsResponse
-		Expect(json.NewDecoder(resp.Body).Decode(&textResp)).To(Succeed())
-		Expect(textResp.Usage).NotTo(BeNil())
-		Expect(textResp.Usage.PromptTokens).To(Equal(3))
-	})
 })

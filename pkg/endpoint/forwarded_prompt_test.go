@@ -85,6 +85,19 @@ var _ = Describe("forwarded prompt token ids", func() {
 				To(Equal(forwardedPrompt{ids: json.RawMessage(`[1, 2]`)}))
 		})
 
+		It("should read a chat completion's ids only when they are used", func() {
+			body := []byte(`{"model": "m", "messages": [{"role": "user", "content": "hi"}], ` +
+				`"kv_transfer_params": {"prompt_token_ids": [1, 2]}}`)
+			var unused ChatCompletionsRequest
+			Expect(unused.Unmarshal(body)).To(Succeed())
+			Expect(unused.forwardedPrompt.ids).To(BeNil())
+
+			var used ChatCompletionsRequest
+			used.SetUsesForwardedPromptTokenIDs(true)
+			Expect(used.Unmarshal(body)).To(Succeed())
+			Expect(used.forwardedPrompt.ids).To(Equal(json.RawMessage(`[1, 2]`)))
+		})
+
 		DescribeTable("should read no ids",
 			func(fields string) {
 				Expect(read(fields).ids).To(BeNil())

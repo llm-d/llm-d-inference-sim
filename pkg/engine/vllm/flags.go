@@ -144,6 +144,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 		"strict", "Validate OpenAI completion requests against vLLM-compatible constraints", "Disable strict request validation")
 	common.AddToggle(f, &cfg.EnableReasoningParser,
 		"enable-reasoning-parser", "Include reasoning token details in chat completion usage", "Omit reasoning token details from chat completion usage")
+	common.AddToggle(f, &cfg.EnablePromptTokenIDs,
+		"enable-prompt-token-ids", "Use a chat completion's kv_transfer_params.prompt_token_ids as its prompt",
+		"Render a chat completion's messages even when it carries kv_transfer_params.prompt_token_ids")
 	f.IntVar(&cfg.Lora.MaxLoras, "max-loras", cfg.Lora.MaxLoras, "Maximum number of LoRAs in a single batch")
 	f.IntVar(&cfg.Lora.MaxCPULoras, "max-cpu-loras", cfg.Lora.MaxCPULoras, "Maximum number of LoRAs to store in CPU memory")
 
@@ -257,14 +260,18 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 	// leave fake metrics unset, so it is claimed even though nothing was read.
 	delete(rawYAML, "fake-metrics")
 
-	// Two settings with no group of their own, whose flags this engine registers
+	// Settings with no group of their own, whose flags this engine registers
 	// and whose behavior it implements: sleep mode needs this engine's dev-mode
-	// env var and its /sleep routes, and the encoder-only mode is vLLM's spelling
-	// for skipping the language component.
+	// env var and its /sleep routes, the encoder-only mode is vLLM's spelling
+	// for skipping the language component, and forwarded prompt ids are a
+	// vLLM kv_transfer_params field.
 	if err := claimBool(rawYAML, "enable-sleep-mode", &cfg.EnableSleepMode); err != nil {
 		return err
 	}
 	if err := claimBool(rawYAML, "mm-encoder-only", &cfg.MMEncoderOnly); err != nil {
+		return err
+	}
+	if err := claimBool(rawYAML, "enable-prompt-token-ids", &cfg.EnablePromptTokenIDs); err != nil {
 		return err
 	}
 

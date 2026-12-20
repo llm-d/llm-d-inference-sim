@@ -145,9 +145,10 @@ type Request interface {
 	// ReasoningPercentageOverride returns the reasoning share this request
 	// carries, or nil when it carries none.
 	ReasoningPercentageOverride() *int
-	// SetUsesForwardedPromptTokenIDs records whether the active engine uses
+	// SetUsesForwardedPromptTokenIDs records whether the request uses
 	// kv_transfer_params.prompt_token_ids as the prompt instead of rendering
-	// the request. Requests that do not read the field ignore it.
+	// it. Call it before Unmarshal, which reads the field only when it is used.
+	// Requests that do not read the field ignore it.
 	SetUsesForwardedPromptTokenIDs(bool)
 }
 

@@ -58,7 +58,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
-          - prompt_token_ids (vllm only; used as the prompt instead of the rendered `messages`. Ignored, without being checked, when `echo` or `return_prompt_text` is true or a message carries media. Otherwise anything other than a non-empty list of non-negative integers, or an id above 4294967295, is rejected with `400 Bad Request`; vLLM also rejects ids outside the model's vocabulary, which the simulator does not check. A forwarded prompt longer than `max-model-len` gets vLLM's `Input length (N) exceeds model's maximum context length (M).`, and one exactly as long gets vLLM's `max_tokens must be at least 1, got 0.`)
+          - prompt_token_ids (vllm only, with `--enable-prompt-token-ids`; used as the prompt instead of the rendered `messages`; see [configuration](configuration.md#forwarded-prompt-token-ids). Ignored, without being checked, when `echo` or `return_prompt_text` is true or a message carries media. Otherwise anything other than a non-empty list of non-negative integers, or an id above 4294967295, is rejected with `400 Bad Request`; vLLM also rejects ids outside the model's vocabulary, which the simulator does not check. A forwarded prompt longer than `max-model-len` gets vLLM's `Input length (N) exceeds model's maximum context length (M).`, and one exactly as long gets vLLM's `max_tokens must be at least 1, got 0.`)
     - **response**
         - id
         - created
@@ -312,7 +312,7 @@ Structure of requests/responses
     - **request** — same shape as `/v1/chat/completions`. `tool_choice` (against `tools`), `n`, `max_tokens`/`max_completion_tokens` and `min_tokens` are checked as on `/v1/chat/completions`, before the request is rendered or sent to the render service, so an invalid value gets the same `400 Bad Request` with either tokenizer. After rendering, the prompt length is checked against `--max-model-len` and `min_tokens` against the tokens left for the response, as on `/v1/chat/completions`. Of the other fields, only `model` and `messages` are inspected
         - model
         - messages (same structure as `/v1/chat/completions`, including `image_url`, `audio_url`, `input_audio`, and `video_url` content blocks)
-        - kv_transfer_params (not read; vLLM's render route uses `prompt_token_ids` as `/v1/chat/completions` does)
+        - kv_transfer_params (not read; with `--enable-prompt-token-ids`, vLLM's render route uses `prompt_token_ids` as `/v1/chat/completions` does)
     - **response** — single JSON object
         - token_ids
         - features (present only when at least one message contains an `image_url`, `audio_url`, `input_audio`, or `video_url` block)

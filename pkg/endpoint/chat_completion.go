@@ -42,8 +42,8 @@ type ChatCompletionsRequest struct {
 	// forwardedPrompt holds kv_transfer_params.prompt_token_ids as received,
 	// and whether vLLM would ignore them for this request.
 	forwardedPrompt forwardedPrompt
-	// usesForwardedPromptTokenIDs records whether the active engine uses
-	// kv_transfer_params.prompt_token_ids as the prompt, as vLLM does.
+	// usesForwardedPromptTokenIDs records whether kv_transfer_params.prompt_token_ids
+	// is used as the prompt, as vLLM does with --enable-prompt-token-ids.
 	usesForwardedPromptTokenIDs bool
 	// forwardedPromptTokenIDs is the prompt Validate accepted from
 	// kv_transfer_params.prompt_token_ids, to be used instead of rendering the
@@ -142,7 +142,9 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 		ChatTemplateKwargs:   present(raw.ChatTemplateKwargs),
 	}
 	c.responseFormat = present(raw.ResponseFormat)
-	c.forwardedPrompt = readForwardedPrompt(data)
+	if c.usesForwardedPromptTokenIDs {
+		c.forwardedPrompt = readForwardedPrompt(data)
+	}
 	return nil
 }
 

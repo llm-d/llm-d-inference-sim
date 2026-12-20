@@ -251,7 +251,7 @@ func (Engine) ChatReturnTokenIDs() bool { return false }
 
 // ForwardedPromptTokenIDs is false: sglang's chat completions have no
 // kv_transfer_params, so they always render the messages.
-func (Engine) ForwardedPromptTokenIDs() bool { return false }
+func (Engine) ForwardedPromptTokenIDs(*common.Configuration) bool { return false }
 
 // messagesErrorBody puts the error in the Anthropic envelope, with the type
 // mapped to Anthropic's vocabulary and a server error's message replaced.

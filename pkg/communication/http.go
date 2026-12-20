@@ -375,6 +375,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		}
 	}
 
+	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs(c.runtime.Config()))
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
 		if decision, ok := respBuilder.(*decisionHTTPRespBuilder); ok &&
 			decision.parseError != nil && decision.parseError(ctx, err) {
@@ -411,8 +412,6 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	if parsedValue, err := strconv.ParseBool(headerValue); err == nil {
 		req.SetCacheThresholdFinishReason(parsedValue)
 	}
-
-	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs())
 
 	headerOverride, _ := strconv.ParseBool(string(ctx.Request.Header.Peek(XSendImageHeader)))
 	req.SetSendImage(c.runtime.ShouldSendImage(headerOverride))

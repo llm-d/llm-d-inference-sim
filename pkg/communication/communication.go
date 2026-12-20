@@ -137,10 +137,10 @@ type Transport interface {
 	// top-level prompt_token_ids and the per-choice token_ids when the request
 	// sets return_token_ids. Text completions carry them on every engine.
 	ChatReturnTokenIDs() bool
-	// ForwardedPromptTokenIDs reports whether a request that carries
-	// kv_transfer_params.prompt_token_ids uses them as its prompt instead of
-	// rendering the request.
-	ForwardedPromptTokenIDs() bool
+	// ForwardedPromptTokenIDs reports whether, under cfg, a request that
+	// carries kv_transfer_params.prompt_token_ids uses them as its prompt
+	// instead of rendering the request.
+	ForwardedPromptTokenIDs(cfg *common.Configuration) bool
 	// DecorateTokenizeResponse adds any fields this engine puts on a /tokenize
 	// response beyond count, tokens and max_model_len; tokenStrs are the
 	// prompt's token strings.
