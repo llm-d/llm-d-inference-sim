@@ -1879,7 +1879,9 @@ var _ = Describe("vLLM /detokenize and /version", withEngine(vllmEngine, func() 
 
 		status, body := postJSON(client, "/detokenize", `{"tokens":[9707,1879]}`)
 		Expect(status).To(Equal(http.StatusOK), string(body))
-		Expect(string(body)).To(Equal(`{"prompt":"<unk_9707><unk_1879>"}`))
+		var detokenizeResp api.DetokenizeResponse
+		Expect(json.Unmarshal(body, &detokenizeResp)).To(Succeed())
+		Expect(detokenizeResp.Prompt).To(Equal("<unk_9707><unk_1879>"))
 	})
 
 	DescribeTable("input validation",
