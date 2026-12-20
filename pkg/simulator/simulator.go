@@ -506,6 +506,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 
 		nTokens := 0
 		startDecode := time.Now()
+		tokenDue := startDecode
 		if endpoint.RespIsEmpty(respCtx) {
 			common.WriteToChannel(reqCtx.ResponseChannel(),
 				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
@@ -530,7 +531,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 				n := len(respCtx.ResponseTokens().Tokens)
 				for i, token := range respCtx.ResponseTokens().Tokens {
 					if i != 0 {
-						if !s.Context.simulateInterTokenLatency(done) {
+						if !s.Context.simulateInterTokenLatency(&tokenDue, done) {
 							return generated, false
 						}
 						nTokens++
@@ -557,7 +558,7 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 					n := len(args.Tokens)
 					for i, token := range args.Tokens {
 						if i != 0 {
-							if !s.Context.simulateInterTokenLatency(done) {
+							if !s.Context.simulateInterTokenLatency(&tokenDue, done) {
 								return generated, false
 							}
 							nTokens++

@@ -697,3 +697,24 @@ var _ = Describe("sleepUnlessDone", func() {
 		Entry("stops a loop without latency once done is closed", time.Duration(0), closed, false),
 	)
 })
+
+var _ = Describe("simulateInterTokenLatency", func() {
+	It("does not add timer overshoot to the decode time of a long response", func() {
+		const tokens = 20000
+		sim := newHandleRequestTestSim(context.Background(), 1,
+			"--inter-token-latency", "10us", "--max-model-len", "100000")
+		bus := useUnreadMetricsBus(sim)
+
+		req := newTextCompletionsRequestWithChoices("long", 1)
+		req.Prompt = []api.PromptInput{{Text: strings.Repeat("token ", tokens)}}
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		var decode metrics.DecodeEnded
+		Expect(bus.DecodeEnded.Channel).To(Receive(&decode))
+		// The latencies add up to 0.2s. Timers fire tens of microseconds late,
+		// so a full wait for every token would take more than 1s.
+		Expect(decode.DecodeDuration).To(And(BeNumerically(">=", 0.19), BeNumerically("<", 0.6)))
+	})
+})
