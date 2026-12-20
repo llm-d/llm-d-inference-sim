@@ -1140,10 +1140,13 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})
 
-		DescribeTable("Should send correct kv cache config metrics", func(cacheDType, expectedDType string) {
+		DescribeTable("Should send correct kv cache config metrics", func(cacheDType, expectedDType string, enableKVCache bool) {
 			ctx := context.TODO()
 			args := []string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeRandom,
-				"--kv-cache-size", "16", "--block-size", "8", "--enable-kvcache"}
+				"--kv-cache-size", "16", "--block-size", "8"}
+			if enableKVCache {
+				args = append(args, "--enable-kvcache")
+			}
 			if cacheDType != "" {
 				args = append(args, "--kv-cache-dtype", cacheDType)
 			}
@@ -1162,9 +1165,10 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 			Expect(metricsData).To(ContainSubstring(fmt.Sprintf(
 				"vllm:cache_config_info{block_size=\"8\",cache_dtype=%q,num_cpu_blocks=\"0\",num_gpu_blocks=\"16\"} 1", expectedDType)))
 		},
-			Entry("default dtype", "", "auto"),
-			Entry("explicit auto dtype", "auto", "auto"),
-			Entry("TurboQuant dtype", "turboquant_4bit_nc", "turboquant_4bit_nc"),
+			Entry("default dtype", "", "auto", true),
+			Entry("explicit auto dtype", "auto", "auto", true),
+			Entry("TurboQuant dtype", "turboquant_4bit_nc", "turboquant_4bit_nc", true),
+			Entry("cache off", "", "auto", false),
 		)
 
 	})

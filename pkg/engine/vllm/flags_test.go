@@ -625,6 +625,18 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "token block size should be one of the following",
 		},
 		{
+			name: "invalid (zero) kv-cache-size without --enable-kvcache",
+			args: []string{"cmd", "--kv-cache-size", "0",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "KV cache size must be at least 1",
+		},
+		{
+			name: "invalid block-size without --enable-kvcache",
+			args: []string{"cmd", "--block-size", "7",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "token block size should be one of the following",
+		},
+		{
 			name: "invalid (negative) event-batch-size",
 			args: []string{"cmd", "--enable-kvcache", "--event-batch-size", "-35",
 				"--config", "../../../manifests/vllm-config.yaml"},

@@ -56,15 +56,18 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		return errors.New("the KV cache is not supported in --mm-encoder-only mode")
 	}
 
-	if cfg.KVCache.EnableKVCache {
-		if cfg.KVCache.TokenBlockSize != 8 && cfg.KVCache.TokenBlockSize != 16 && cfg.KVCache.TokenBlockSize != 32 &&
-			cfg.KVCache.TokenBlockSize != 64 && cfg.KVCache.TokenBlockSize != 128 {
-			return errors.New("token block size should be one of the following: 8, 16, 32, 64, 128")
-		}
+	// cache_config_info publishes these even when the cache is off, so they
+	// are checked regardless of EnableKVCache.
+	if cfg.KVCache.TokenBlockSize != 8 && cfg.KVCache.TokenBlockSize != 16 && cfg.KVCache.TokenBlockSize != 32 &&
+		cfg.KVCache.TokenBlockSize != 64 && cfg.KVCache.TokenBlockSize != 128 {
+		return errors.New("token block size should be one of the following: 8, 16, 32, 64, 128")
+	}
 
-		if cfg.KVCache.KVCacheSize < 1 {
-			return errors.New("KV cache size must be at least 1")
-		}
+	if cfg.KVCache.KVCacheSize < 1 {
+		return errors.New("KV cache size must be at least 1")
+	}
+
+	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.EventBatchSize < 1 {
 			return errors.New("event batch size cannot less than 1")
 		}
