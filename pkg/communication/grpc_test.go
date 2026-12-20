@@ -17,13 +17,21 @@ limitations under the License.
 package communication
 
 import (
+	"context"
+	"net"
+
 	"github.com/buaazp/fasthttprouter"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
 )
 
 // fakeTransport is a minimal Transport double for testing the behaviour this
@@ -38,7 +46,10 @@ func (fakeTransport) NewRequestValidator() (RequestValidator, error) { return ni
 
 func (fakeTransport) BindHTTP(*fasthttprouter.Router, *Communication) {}
 
-func (f fakeTransport) BindGRPC(*grpc.Server, *Communication) bool {
+func (f fakeTransport) BindGRPC(server *grpc.Server, comm *Communication) bool {
+	if f.grpcSupported {
+		pb.RegisterVllmEngineServer(server, comm)
+	}
 	return f.grpcSupported
 }
 
@@ -105,4 +116,27 @@ var _ = Describe("bindGRPC", func() {
 		Expect(ok).To(BeTrue())
 		Expect(server).NotTo(BeNil())
 	})
+
+	DescribeTable("serves the standard gRPC health service",
+		func(service string, expectedStatus healthpb.HealthCheckResponse_ServingStatus, expectedCode codes.Code) {
+			server, ok := comm.bindGRPC(fakeTransport{grpcSupported: true})
+			Expect(ok).To(BeTrue())
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			Expect(err).NotTo(HaveOccurred())
+			go func() { _ = server.Serve(listener) }()
+			DeferCleanup(server.Stop)
+
+			conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(conn.Close)
+
+			resp, err := healthpb.NewHealthClient(conn).Check(context.TODO(), &healthpb.HealthCheckRequest{Service: service})
+			Expect(status.Code(err)).To(Equal(expectedCode))
+			Expect(resp.GetStatus()).To(Equal(expectedStatus))
+		},
+		Entry("the server as a whole", "", healthpb.HealthCheckResponse_SERVING, codes.OK),
+		Entry("the engine service", "vllm.grpc.engine.VllmEngine", healthpb.HealthCheckResponse_SERVING, codes.OK),
+		Entry("the health service itself", "grpc.health.v1.Health", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
+		Entry("an unknown service", "unknown.Service", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
+	)
 })
