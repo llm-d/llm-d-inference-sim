@@ -83,6 +83,22 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	// Held for the lifetime of the server: error bodies are framed by the engine.
 	c.transport = transport
 
+	var handler fasthttp.RequestHandler
+	if c.ranks != nil {
+		handler = c.rankDispatcher(transport)
+	} else {
+		handler = c.routes(transport)
+	}
+	if c.runtime.Config().LogHTTP {
+		handler = c.logHTTPMiddleware(handler)
+	}
+	return c.serveHTTP(ctx, listener, handler)
+}
+
+// routes returns the handler of c's own routes, with transport's added.
+func (c *Communication) routes(transport Transport) fasthttp.RequestHandler {
+	c.transport = transport
+
 	r := fasthttprouter.New()
 
 	// support completion APIs
@@ -111,12 +127,11 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	r.POST("/admin/config", c.HandlePostAdminConfig)
 
 	transport.BindHTTP(r, c)
+	return r.Handler
+}
 
-	handler := r.Handler
-	if c.runtime.Config().LogHTTP {
-		handler = c.logHTTPMiddleware(handler)
-	}
-
+func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
+	handler fasthttp.RequestHandler) (*fasthttp.Server, <-chan error, error) {
 	server := &fasthttp.Server{
 		ErrorHandler:       c.HandleError,
 		Handler:            handler,
@@ -352,6 +367,9 @@ func (c *Communication) addResponseHeaders(ctx *fasthttp.RequestCtx, requestID s
 	}
 	if cfg.EnableRequestIDHeaders {
 		ctx.Response.Header.Add(RequestIDHeader, requestID)
+	}
+	if cfg.DPSinglePort {
+		ctx.Response.Header.Add(ServedDataParallelRankHeader, strconv.Itoa(cfg.Rank))
 	}
 }
 
@@ -962,15 +980,21 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
-	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
-		c.sendError(ctx, err, false)
+	for _, rank := range c.served() {
+		if err := rank.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
 	}
 }
 
 func (c *Communication) HandleUnloadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Unload lora request received")
-	if err := c.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
-		c.sendError(ctx, err, false)
+	for _, rank := range c.served() {
+		if err := rank.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
 	}
 }
 
@@ -1039,7 +1063,11 @@ func (c *Communication) HandleMooncakeQuery(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleIsSleeping(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.TRACE).Info("/is_sleeping request received")
 
-	data, err := json.Marshal(map[string]bool{"is_sleeping": c.runtime.IsSleeping()})
+	sleeping := true
+	for _, rank := range c.served() {
+		sleeping = sleeping && rank.runtime.IsSleeping()
+	}
+	data, err := json.Marshal(map[string]bool{"is_sleeping": sleeping})
 	if err != nil {
 		c.logger.Error(err, "failed to marshal isSleeping response")
 		errToSend := api.NewError("Failed to marshal isSleeping response, "+err.Error(), fasthttp.StatusInternalServerError, nil)
@@ -1055,7 +1083,11 @@ func (c *Communication) HandleIsSleeping(ctx *fasthttp.RequestCtx) {
 // HandleSleep http handler for /sleep
 func (c *Communication) HandleSleep(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Sleep request received")
-	if !c.runtime.Sleep() {
+	slept := false
+	for _, rank := range c.served() {
+		slept = rank.runtime.Sleep() || slept
+	}
+	if !slept {
 		c.logger.V(logging.INFO).Info("Sleep request received, skipped since simulator not in dev mode or sleep support is not enabled")
 		ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
 		return
@@ -1079,8 +1111,12 @@ func (c *Communication) HandleWakeUp(ctx *fasthttp.RequestCtx) {
 		tags = append(tags, string(tag))
 	}
 
+	awake := true
+	for _, rank := range c.served() {
+		awake = rank.runtime.WakeUp(tags) && awake
+	}
 	resp := wakeUpResponse{Status: "sleeping"}
-	if c.runtime.WakeUp(tags) {
+	if awake {
 		resp.Status = "awake"
 	}
 	// vLLM reports null, not an empty list, when no tag is named
@@ -1378,10 +1414,12 @@ func (c *Communication) HandleGetAdminConfig(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandlePostAdminConfig(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Update admin config request received")
 
-	if err := c.runtime.ApplyConfigUpdate(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
-		return
+	for _, rank := range c.served() {
+		if err := rank.runtime.ApplyConfigUpdate(ctx.Request.Body()); err != nil {
+			errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
+			c.sendError(ctx, &errToSend, false)
+			return
+		}
 	}
 	c.writeAdminConfigResponse(ctx)
 }

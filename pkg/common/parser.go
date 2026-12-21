@@ -17,6 +17,7 @@ limitations under the License.
 package common
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -294,6 +295,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.DPSize, "data-parallel-size", config.DPSize, "Number of ranks to run")
 	f.IntVar(&config.Rank, "data-parallel-rank", config.Rank, "The rank when running each rank in a process. If set, data-parallel-size is ignored")
+	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, picking each request's rank from its x-data-parallel-rank header")
 
 	f.StringVar(&config.Dataset.DatasetPath, "dataset-path", config.Dataset.DatasetPath, "Local path to the sqlite db file for response generation from a dataset")
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")
@@ -431,6 +433,11 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	eng.ApplyEnv(config, f.Changed)
 
+	// Checked here rather than in validate: each rank of a single-port
+	// configuration runs with its own rank set.
+	if config.DPSinglePort && config.Rank >= 0 {
+		return nil, errors.New("data-parallel-single-port cannot be used with data-parallel-rank")
+	}
 	if err := config.validate(); err != nil {
 		return nil, err
 	}

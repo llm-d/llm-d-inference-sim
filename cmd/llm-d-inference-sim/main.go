@@ -78,9 +78,16 @@ func main() {
 		exitAfterError(stopped)
 	}
 
-	starts := make([]func(context.Context) error, 0, len(simulators))
-	for _, sim := range simulators {
-		comm := communication.New(logger, sim, &sim.Context)
+	comms := make([]*communication.Communication, len(simulators))
+	for rank, sim := range simulators {
+		comms[rank] = communication.New(logger, sim, &sim.Context)
+	}
+	if config.DPSinglePort && len(comms) > 1 {
+		comms[0].ServeRanks(comms)
+		comms = comms[:1]
+	}
+	starts := make([]func(context.Context) error, 0, len(comms))
+	for _, comm := range comms {
 		starts = append(starts, func(rankCtx context.Context) error { return comm.Start(rankCtx, eng) })
 	}
 	if stopped, err := runRanks(ctx, starts); err != nil {

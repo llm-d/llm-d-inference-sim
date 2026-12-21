@@ -134,8 +134,9 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 		// Offset the serving port per rank only in --data-parallel-size mode
 		// (all ranks share one pod IP, so they must differ by port). In
 		// --data-parallel-rank mode each rank is a separate pod (distinct IP),
+		// and in --data-parallel-single-port mode the ranks share one listener,
 		// so the serving port stays at --port as started.
-		if dpRank > 0 {
+		if dpRank > 0 && !config.DPSinglePort {
 			rankConfig.Port = config.Port + dpRank
 		}
 		// Offset ZMQ endpoints by the rank: dpRank when this process

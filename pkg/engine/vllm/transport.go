@@ -124,6 +124,29 @@ func (Engine) DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice {
 // "reasoning_content" alongside it.
 func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 
+// DataParallelRankLabel reports "engine", the label vLLM puts the engine
+// index of each series under.
+func (Engine) DataParallelRankLabel() string { return "engine" }
+
+// DataParallelRankRoutes lists the routes on which vLLM's Rust frontend reads
+// the rank header: generation, decisions and render.
+func (Engine) DataParallelRankRoutes() []string {
+	return []string{
+		"/v1/chat/completions",
+		"/v1/completions",
+		"/v1/responses",
+		"/v1/messages",
+		"/v1/messages/count_tokens",
+		"/v1/decisions",
+		"/v1/systemone",
+		"/inference/v1/generate",
+		"/v1/chat/completions/render",
+		"/v1/completions/render",
+		"/v1/responses/render",
+		"/v1/messages/render",
+	}
+}
+
 // ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
 // chat-completion usage only under --enable-reasoning-parser.
 func (Engine) ChatReasoningUsage() bool { return false }

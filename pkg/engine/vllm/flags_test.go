@@ -754,6 +754,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "data parallel rank must be between 0 and 7",
 		},
 		{
+			name: "data-parallel-single-port with data-parallel-rank",
+			args: []string{"cmd", "--data-parallel-single-port", "--data-parallel-rank", "1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "data-parallel-single-port cannot be used with data-parallel-rank",
+		},
+		{
 			name: "invalid zmq-endpoint and kv-events-replay-endpoint on the same port",
 			args: []string{"cmd", "--enable-kvcache", "--zmq-endpoint", "tcp://127.0.0.1:5557",
 				"--kv-events-replay-endpoint", "tcp://127.0.0.1:5557",
