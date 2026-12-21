@@ -18,7 +18,9 @@ package communication
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"time"
 
 	"github.com/buaazp/fasthttprouter"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,6 +30,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
+	"k8s.io/klog/v2"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -141,5 +144,64 @@ var _ = Describe("bindGRPC", func() {
 		Entry("the engine service", "vllm.grpc.engine.VllmEngine", healthpb.HealthCheckResponse_SERVING, codes.OK),
 		Entry("the health service itself", "grpc.health.v1.Health", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
 		Entry("an unknown service", "unknown.Service", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
+	)
+})
+
+// drainingProcessor reports a request in flight until release is closed, which
+// holds Start in its drain.
+type drainingProcessor struct {
+	Processor
+	release chan struct{}
+}
+
+func (p drainingProcessor) OpenRequests() int64 {
+	select {
+	case <-p.release:
+		return 0
+	default:
+		return 1
+	}
+}
+
+var _ = Describe("Start", func() {
+	DescribeTable("reports the standard gRPC health service as NOT_SERVING while draining",
+		func(service string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			DeferCleanup(cancel)
+			sim := newRunningSim(ctx)
+			port, err := common.FreeTCPPort()
+			Expect(err).NotTo(HaveOccurred())
+			sim.Context.Config().Port = port
+			processor := drainingProcessor{Processor: sim, release: make(chan struct{})}
+			DeferCleanup(func() {
+				select {
+				case <-processor.release:
+				default:
+					close(processor.release)
+				}
+			})
+			serverCtx, stop := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() {
+				done <- New(klog.Background(), processor, &sim.Context).Start(serverCtx, fakeTransport{grpcSupported: true})
+			}()
+
+			conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(conn.Close)
+			check := func() (healthpb.HealthCheckResponse_ServingStatus, error) {
+				resp, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{Service: service}, grpc.WaitForReady(true))
+				return resp.GetStatus(), err
+			}
+			Expect(check()).To(Equal(healthpb.HealthCheckResponse_SERVING))
+
+			stop()
+			Eventually(check).Should(Equal(healthpb.HealthCheckResponse_NOT_SERVING))
+
+			close(processor.release)
+			Eventually(done).Should(Receive(BeNil()))
+		},
+		Entry("the server as a whole", ""),
+		Entry("the engine service", "vllm.grpc.engine.VllmEngine"),
 	)
 })

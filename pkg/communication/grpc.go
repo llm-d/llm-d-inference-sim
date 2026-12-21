@@ -136,6 +136,7 @@ func (c *Communication) bindGRPC(transport Transport) (*grpc.Server, bool) {
 		return nil, false
 	}
 	healthServer := health.NewServer()
+	c.healthServer = healthServer
 	for service := range server.GetServiceInfo() {
 		healthServer.SetServingStatus(service, healthpb.HealthCheckResponse_SERVING)
 	}
