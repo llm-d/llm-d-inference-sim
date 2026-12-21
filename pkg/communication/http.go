@@ -83,6 +83,22 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	// Held for the lifetime of the server: error bodies are framed by the engine.
 	c.transport = transport
 
+	var handler fasthttp.RequestHandler
+	if c.ranks != nil {
+		handler = c.rankDispatcher(transport)
+	} else {
+		handler = c.routes(transport)
+	}
+	if c.runtime.Config().LogHTTP {
+		handler = c.logHTTPMiddleware(handler)
+	}
+	return c.serveHTTP(ctx, listener, handler)
+}
+
+// routes returns the handler of c's own routes, with transport's added.
+func (c *Communication) routes(transport Transport) fasthttp.RequestHandler {
+	c.transport = transport
+
 	r := fasthttprouter.New()
 
 	// support completion APIs
@@ -111,12 +127,11 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	r.POST("/admin/config", c.HandlePostAdminConfig)
 
 	transport.BindHTTP(r, c)
+	return r.Handler
+}
 
-	handler := r.Handler
-	if c.runtime.Config().LogHTTP {
-		handler = c.logHTTPMiddleware(handler)
-	}
-
+func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
+	handler fasthttp.RequestHandler) (*fasthttp.Server, <-chan error, error) {
 	server := &fasthttp.Server{
 		ErrorHandler:       c.HandleError,
 		Handler:            handler,
@@ -352,6 +367,9 @@ func (c *Communication) addResponseHeaders(ctx *fasthttp.RequestCtx, requestID s
 	}
 	if cfg.EnableRequestIDHeaders {
 		ctx.Response.Header.Add(RequestIDHeader, requestID)
+	}
+	if cfg.DPSinglePort {
+		ctx.Response.Header.Add(ServedDataParallelRankHeader, strconv.Itoa(cfg.Rank))
 	}
 }
 

@@ -502,6 +502,54 @@ func startDataParallelServers(ctx context.Context, args []string, envs ...map[st
 	return clients, nil
 }
 
+// startSinglePortDataParallelServer starts every rank of a
+// --data-parallel-single-port configuration behind one in-memory listener and
+// returns a client for it.
+func startSinglePortDataParallelServer(ctx context.Context, args []string) (*http.Client, error) {
+	oldArgs := os.Args
+	defer func() { os.Args = oldArgs }()
+	os.Args = args
+
+	eng, err := resolveEngine()
+	if err != nil {
+		return nil, err
+	}
+	config, err := common.ParseCommandParamsAndLoadConfig(eng)
+	if err != nil {
+		return nil, err
+	}
+
+	logger := klog.Background()
+
+	sims, err := simulator.Start(ctx, config, logger, eng)
+	if err != nil {
+		return nil, err
+	}
+
+	comms := make([]*communication.Communication, len(sims))
+	for rank, sim := range sims {
+		comms[rank] = communication.New(logger, sim, &sim.Context)
+		ginkgo.DeferCleanup(sim.Stop)
+	}
+	comms[0].ServeRanks(comms)
+
+	listener := fasthttputil.NewInmemoryListener()
+	ginkgo.DeferCleanup(func() { listener.Close() }) //nolint:errcheck
+	go func() {
+		if err := comms[0].StartHTTPServer(ctx, listener, eng); err != nil {
+			logger.Error(err, "error starting server")
+		}
+	}()
+
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return listener.Dial()
+			},
+		},
+	}, nil
+}
+
 // startServerForLatencyTest - starts server configured according the given latency parameters in echo modes
 func startServerForLatencyTest(modelName string, ttft int, prefillTimePerToken int, interTokenLatency int, kvcacheTransferLatency int, kvCacheTransferTimePerToken int) *http.Client {
 	ctx := context.TODO()

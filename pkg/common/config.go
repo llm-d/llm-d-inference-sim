@@ -220,6 +220,9 @@ type Configuration struct {
 	// Rank specifies the rank of this instance. Only used when running Data Parallel
 	// ranks as separate processes. If set, data-parallel-size is ignored
 	Rank int `yaml:"data-parallel-rank" json:"data-parallel-rank"`
+	// DPSinglePort serves all data-parallel-size ranks on port and picks the
+	// rank of each request from its x-data-parallel-rank header.
+	DPSinglePort bool `yaml:"data-parallel-single-port" json:"data-parallel-single-port"`
 
 	// SSL groups the HTTPS certificate settings.
 	SSL SSLConfig `yaml:"ssl" json:"ssl"`
@@ -882,9 +885,13 @@ func (c *Configuration) validate() error {
 		return errors.New("data parallel rank must be between 0 and 7")
 	}
 
+	if c.DPSinglePort && c.Rank >= 0 {
+		return errors.New("data-parallel-single-port cannot be used with data-parallel-rank")
+	}
+
 	// In data-parallel-size mode each rank after the first listens on port + rank,
 	// so the highest port in use must stay within the valid TCP range.
-	if c.Rank < 0 && c.Port+c.DPSize-1 > 65535 {
+	if c.Rank < 0 && !c.DPSinglePort && c.Port+c.DPSize-1 > 65535 {
 		return fmt.Errorf("port '%d' is too high for data parallel size %d: the last rank would listen on port %d",
 			c.Port, c.DPSize, c.Port+c.DPSize-1)
 	}

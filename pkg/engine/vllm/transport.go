@@ -124,6 +124,10 @@ func (Engine) DecorateChatChoice(choice api.ChatRespChoice) api.ChatRespChoice {
 // "reasoning_content" alongside it.
 func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 
+// DataParallelRankLabel reports "engine", the label vLLM puts the engine
+// index of each series under.
+func (Engine) DataParallelRankLabel() string { return "engine" }
+
 // ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
 // chat-completion usage only under --enable-reasoning-parser.
 func (Engine) ChatReasoningUsage() bool { return false }

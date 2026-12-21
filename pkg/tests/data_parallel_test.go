@@ -19,12 +19,15 @@ package tests
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	zmq4 "github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -60,6 +63,89 @@ var _ = Describe("Data Parallel", func() {
 				})
 				Expect(err).NotTo(HaveOccurred(), "rank %d request failed", rank)
 				Expect(resp.Choices).ShouldNot(BeEmpty(), "rank %d got empty choices", rank)
+			}
+		})
+	}))
+
+	Context("single port", forEachEngine(func() {
+		singlePortArgs := func() []string {
+			return []string{
+				"cmd",
+				"--engine", currentEngine,
+				"--model", common.TestModelName,
+				"--mode", common.ModeRandom,
+				"--data-parallel-size", "3",
+				"--data-parallel-single-port",
+			}
+		}
+
+		completion := func(client *http.Client, rank string) *http.Response {
+			req, err := http.NewRequest(http.MethodPost, "http://localhost/v1/completions",
+				strings.NewReader(`{"model":"`+common.TestModelName+`","prompt":"hello","max_tokens":2}`))
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set("Content-Type", "application/json")
+			if rank != "" {
+				req.Header.Set(communication.DataParallelRankHeader, rank)
+			}
+			resp, err := client.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+			return resp
+		}
+
+		It("serves the rank in the rank header", func() {
+			client, err := startSinglePortDataParallelServer(context.TODO(), singlePortArgs())
+			Expect(err).NotTo(HaveOccurred())
+
+			for _, rank := range []string{"2", "0", "1", "2"} {
+				resp := completion(client, rank)
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), "rank %s", rank)
+				Expect(resp.Header.Get(communication.ServedDataParallelRankHeader)).To(Equal(rank))
+			}
+		})
+
+		It("serves a request without the rank header on the ranks in turn", func() {
+			client, err := startSinglePortDataParallelServer(context.TODO(), singlePortArgs())
+			Expect(err).NotTo(HaveOccurred())
+
+			served := make([]string, 0, 3)
+			for range 3 {
+				resp := completion(client, "")
+				Expect(resp.StatusCode).To(Equal(http.StatusOK))
+				served = append(served, resp.Header.Get(communication.ServedDataParallelRankHeader))
+			}
+			Expect(served).To(ConsistOf("0", "1", "2"))
+		})
+
+		It("rejects a rank header that names no rank", func() {
+			client, err := startSinglePortDataParallelServer(context.TODO(), singlePortArgs())
+			Expect(err).NotTo(HaveOccurred())
+
+			for _, rank := range []string{"3", "-1", "one"} {
+				resp := completion(client, rank)
+				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), "rank %q", rank)
+			}
+		})
+
+		It("labels the metrics of every rank with its rank", func() {
+			args, label := singlePortArgs(), "engine"
+			if currentEngine == "sglang" {
+				args, label = append(args, "--enable-metrics"), "dp_rank"
+			}
+			client, err := startSinglePortDataParallelServer(context.TODO(), args)
+			Expect(err).NotTo(HaveOccurred())
+
+			resp, err := client.Get("http://localhost/metrics")
+			Expect(err).NotTo(HaveOccurred())
+			body, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			for rank := range 3 {
+				Expect(string(body)).To(ContainSubstring(fmt.Sprintf(`%s="%d"`, label, rank)))
 			}
 		})
 	}))

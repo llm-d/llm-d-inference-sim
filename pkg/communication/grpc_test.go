@@ -88,7 +88,8 @@ func (fakeTransport) DecorateMessagesDeltaUsage(usage api.MessagesStreamUsage, _
 	return usage
 }
 
-func (fakeTransport) ReasoningFieldName() string { return api.ReasoningField }
+func (fakeTransport) ReasoningFieldName() string    { return api.ReasoningField }
+func (fakeTransport) DataParallelRankLabel() string { return "engine" }
 
 func (fakeTransport) ChatReasoningUsage() bool { return false }
 

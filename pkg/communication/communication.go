@@ -55,6 +55,24 @@ type Communication struct {
 	// startTime records when the server started, used for startup-duration readiness check
 	startTime       time.Time
 	strictValidator RequestValidator
+
+	// ranks holds, in rank order, the communication layers of every rank
+	// that this one serves on its own port; nil when it serves only itself.
+	ranks []*Communication
+}
+
+// ServeRanks makes c serve every rank in ranks, in rank order, on c's own
+// port. Each request goes to the rank its DataParallelRankHeader names.
+func (c *Communication) ServeRanks(ranks []*Communication) {
+	c.ranks = ranks
+}
+
+// served returns the communication layers c serves requests for.
+func (c *Communication) served() []*Communication {
+	if c.ranks != nil {
+		return c.ranks
+	}
+	return []*Communication{c}
 }
 
 func New(logger logr.Logger, processor Processor, runtime endpoint.Runtime) *Communication {
@@ -129,6 +147,9 @@ type Transport interface {
 	// "reasoning_content". The engine picks the name, so that a request that
 	// mixes the two up fails against the real backend rather than passing here.
 	ReasoningFieldName() string
+	// DataParallelRankLabel names the label that tells apart the ranks' series
+	// when several data-parallel ranks share one /metrics endpoint.
+	DataParallelRankLabel() string
 	// ChatReasoningUsage reports whether the engine puts the reasoning-token
 	// count in a chat-completion usage on its own: SGLang does, while vLLM
 	// reports it only with --enable-reasoning-parser, which the caller adds.
@@ -149,12 +170,14 @@ type Transport interface {
 // service added via transport.BindGRPC).
 func (c *Communication) Start(ctx context.Context, transport Transport) error {
 	c.logger.V(logging.INFO).Info("Starting communication layer")
-	if c.runtime.Config().StrictRequestValidation {
-		validator, err := transport.NewRequestValidator()
-		if err != nil {
-			return fmt.Errorf("strict request validation: %w", err)
+	for _, rank := range c.served() {
+		if rank.runtime.Config().StrictRequestValidation {
+			validator, err := transport.NewRequestValidator()
+			if err != nil {
+				return fmt.Errorf("strict request validation: %w", err)
+			}
+			rank.strictValidator = validator
 		}
-		c.strictValidator = validator
 	}
 
 	listener, err := c.newListener()
@@ -216,21 +239,26 @@ func (c *Communication) Start(ctx context.Context, transport Transport) error {
 	case <-ctx.Done():
 		c.logger.V(logging.INFO).Info("Shutdown signal received, shutting down servers gracefully")
 
-		c.stopping.Store(true)
+		served := c.served()
+		for _, rank := range served {
+			rank.stopping.Store(true)
+		}
 
 		// Wait for all in-flight requests to finish before tearing down the servers.
 		const drainTimeout = 30 * time.Second
 		drainDeadline := time.Now().Add(drainTimeout)
 		c.logger.V(logging.INFO).Info("Waiting for all in-flight requests to finish")
-		for c.processor.OpenRequests() > 0 {
+		for openRequests(served) > 0 {
 			if time.Now().After(drainDeadline) {
 				c.logger.V(logging.INFO).Info("Drain timed out, proceeding with shutdown",
-					"open_requests", c.processor.OpenRequests())
+					"open_requests", openRequests(served))
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		c.processor.Stop()
+		for _, rank := range served {
+			rank.processor.Stop()
+		}
 
 		// Shut down HTTP first: grpcServer.Stop() closes grpcL which causes cmux to stop
 		// routing to httpL, making the HTTP server's Serve() return and set s.ln = nil.
@@ -284,4 +312,12 @@ func (c *Communication) Start(ctx context.Context, transport Transport) error {
 // Print prints to a log, implementation of fasthttp.Logger
 func (c *Communication) Printf(format string, args ...interface{}) {
 	c.logger.V(logging.WARN).Info("Server error", "msg", fmt.Sprintf(format, args...))
+}
+
+func openRequests(ranks []*Communication) int64 {
+	var total int64
+	for _, rank := range ranks {
+		total += rank.processor.OpenRequests()
+	}
+	return total
 }
