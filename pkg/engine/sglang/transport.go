@@ -245,6 +245,12 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 // data-parallel rank of each series under.
 func (Engine) DataParallelRankLabel() string { return "dp_rank" }
 
+// DataParallelRankRoutes lists the routes on which sglang reads the rank
+// header.
+func (Engine) DataParallelRankRoutes() []string {
+	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses"}
+}
+
 // ChatReasoningUsage is true: sglang puts the reasoning-token count in every
 // chat-completion usage.
 func (Engine) ChatReasoningUsage() bool { return true }

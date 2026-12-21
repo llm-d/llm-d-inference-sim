@@ -504,26 +504,26 @@ func startDataParallelServers(ctx context.Context, args []string, envs ...map[st
 
 // startSinglePortDataParallelServer starts every rank of a
 // --data-parallel-single-port configuration behind one in-memory listener and
-// returns a client for it.
-func startSinglePortDataParallelServer(ctx context.Context, args []string) (*http.Client, error) {
+// returns a client for it and the simulator of each rank.
+func startSinglePortDataParallelServer(ctx context.Context, args []string) (*http.Client, []*simulator.Simulator, error) {
 	oldArgs := os.Args
 	defer func() { os.Args = oldArgs }()
 	os.Args = args
 
 	eng, err := resolveEngine()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	config, err := common.ParseCommandParamsAndLoadConfig(eng)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	logger := klog.Background()
 
 	sims, err := simulator.Start(ctx, config, logger, eng)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	comms := make([]*communication.Communication, len(sims))
@@ -547,7 +547,7 @@ func startSinglePortDataParallelServer(ctx context.Context, args []string) (*htt
 				return listener.Dial()
 			},
 		},
-	}, nil
+	}, sims, nil
 }
 
 // startServerForLatencyTest - starts server configured according the given latency parameters in echo modes

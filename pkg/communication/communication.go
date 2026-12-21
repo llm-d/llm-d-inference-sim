@@ -150,6 +150,9 @@ type Transport interface {
 	// DataParallelRankLabel names the label that tells apart the ranks' series
 	// when several data-parallel ranks share one /metrics endpoint.
 	DataParallelRankLabel() string
+	// DataParallelRankRoutes lists the POST routes on which the engine reads
+	// the data-parallel rank header.
+	DataParallelRankRoutes() []string
 	// ChatReasoningUsage reports whether the engine puts the reasoning-token
 	// count in a chat-completion usage on its own: SGLang does, while vLLM
 	// reports it only with --enable-reasoning-parser, which the caller adds.

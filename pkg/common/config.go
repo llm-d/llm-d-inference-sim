@@ -885,10 +885,6 @@ func (c *Configuration) validate() error {
 		return errors.New("data parallel rank must be between 0 and 7")
 	}
 
-	if c.DPSinglePort && c.Rank >= 0 {
-		return errors.New("data-parallel-single-port cannot be used with data-parallel-rank")
-	}
-
 	// In data-parallel-size mode each rank after the first listens on port + rank,
 	// so the highest port in use must stay within the valid TCP range.
 	if c.Rank < 0 && !c.DPSinglePort && c.Port+c.DPSize-1 > 65535 {

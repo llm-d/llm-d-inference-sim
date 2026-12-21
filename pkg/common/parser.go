@@ -17,6 +17,7 @@ limitations under the License.
 package common
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -432,6 +433,11 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	eng.ApplyEnv(config, f.Changed)
 
+	// Checked here rather than in validate: each rank of a single-port
+	// configuration runs with its own rank set.
+	if config.DPSinglePort && config.Rank >= 0 {
+		return nil, errors.New("data-parallel-single-port cannot be used with data-parallel-rank")
+	}
 	if err := config.validate(); err != nil {
 		return nil, err
 	}

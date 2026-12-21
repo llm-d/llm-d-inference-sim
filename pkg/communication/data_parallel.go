@@ -35,15 +35,21 @@ const (
 	// DataParallelRankHeader names the rank that serves a request when
 	// several ranks share one port, as vLLM and sglang read it.
 	DataParallelRankHeader = "x-data-parallel-rank"
-	// ServedDataParallelRankHeader carries the rank that served a response
+	// ServedDataParallelRankHeader carries the rank that served an inference response
 	// when several ranks share one port.
 	ServedDataParallelRankHeader = "x-inference-dp-rank"
 )
 
-// rankDispatcher sends each request to the rank its DataParallelRankHeader
-// names, and a request without the header to the ranks in turn. /metrics
-// returns the series of every rank, each labelled with its rank.
+// rankDispatcher sends a request on one of the engine's rank routes to the
+// rank its DataParallelRankHeader names, or to the ranks in turn without the
+// header. Every other request goes to rank 0, whose handlers apply state
+// changes to every rank. /metrics returns the series of every rank, each
+// labelled with its rank.
 func (c *Communication) rankDispatcher(transport Transport) fasthttp.RequestHandler {
+	rankRoutes := make(map[string]bool)
+	for _, route := range transport.DataParallelRankRoutes() {
+		rankRoutes[route] = true
+	}
 	handlers := make([]fasthttp.RequestHandler, len(c.ranks))
 	var gatherers prometheus.Gatherers
 	for i, rank := range c.ranks {
@@ -61,6 +67,10 @@ func (c *Communication) rankDispatcher(transport Transport) fasthttp.RequestHand
 	return func(ctx *fasthttp.RequestCtx) {
 		if metrics != nil && ctx.IsGet() && string(ctx.Path()) == "/metrics" {
 			metrics(ctx)
+			return
+		}
+		if !ctx.IsPost() || !rankRoutes[string(ctx.Path())] {
+			handlers[0](ctx)
 			return
 		}
 		value := ctx.Request.Header.Peek(DataParallelRankHeader)
