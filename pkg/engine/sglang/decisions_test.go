@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package endpoint
+package sglang
 
 import (
 	"encoding/json"
@@ -24,17 +24,22 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
+	"github.com/llm-d/llm-d-inference-sim/pkg/engine/vllm"
 )
 
 func TestSGLangSystemOneAnswersPreserveOrder(t *testing.T) {
-	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+	p := &systemOneProtocol{}
+	req := endpoint.DecisionRequest{Protocol: p, DefaultModel: "m"}
 	if err := req.Unmarshal([]byte(`{"model":"m","state":"test","questions":{
 		"z-last-alphabetically":{"type":"noul","instructions":"z"},
 		"q\"quoted":{"type":"noul","instructions":"quote"},
 		"a-first-alphabetically":{"type":"noul","instructions":"a"}}}`)); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(req.SGLangSystemOneAnswers())
+	raw, err := json.Marshal(p.SGLangSystemOneAnswers())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +66,12 @@ func TestSGLangSystemOneAnswersOmitXLabelMass(t *testing.T) {
 		"choice":{"type":"choice","criteria":{"first":null,"second":"other"}},
 		"score":{"type":"score","criteria":[{"label":"low"},"high"]},
 		"noul":{"type":"noul","instructions":"Is this a test?"}}}`)
-	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+	p := &systemOneProtocol{}
+	req := endpoint.DecisionRequest{Protocol: p, DefaultModel: "m"}
 	if err := req.Unmarshal(body); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(req.SGLangSystemOneAnswers())
+	raw, err := json.Marshal(p.SGLangSystemOneAnswers())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +93,20 @@ func TestSGLangSystemOneAnswersOmitXLabelMass(t *testing.T) {
 }
 
 func TestSGLangSystemOneConfidenceMatchesVLLM(t *testing.T) {
-	req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
-	if err := req.Unmarshal([]byte(`{"model":"m","state":"test","questions":{
+	p := &systemOneProtocol{}
+	req := endpoint.DecisionRequest{Protocol: p, DefaultModel: "m"}
+	body := []byte(`{"model":"m","state":"test","questions":{
 		"choice":{"type":"choice","criteria":{"first":null,"second":null}},
-		"score":{"type":"score","criteria":["low","mid","high"]}}}`)); err != nil {
+		"score":{"type":"score","criteria":["low","mid","high"]}}}`)
+	if err := req.Unmarshal(body); err != nil {
 		t.Fatal(err)
 	}
-	actual := req.SGLangSystemOneAnswers()
-	want, _ := req.SystemOneAnswers()
+	actual := p.SGLangSystemOneAnswers()
+	other := &endpoint.DecisionRequest{Protocol: vllm.NewSystemOneProtocol(), DefaultModel: "m"}
+	if err := other.Unmarshal(body); err != nil {
+		t.Fatal(err)
+	}
+	want := other.Protocol.BuildResponse(other, "m", api.OpenAIDecisionUsage{}).(api.SystemOneResponse).Answers
 	for i, answer := range actual {
 		if answer.Confidence == nil || *answer.Confidence != *want[i].Confidence {
 			t.Errorf("%s confidence: got %v, want %v", answer.ID, answer.Confidence, *want[i].Confidence)
@@ -110,7 +122,8 @@ func TestSGLangSystemOneChoiceLimits(t *testing.T) {
 				options[i] = fmt.Sprintf(`"option-%03d":null`, count-i)
 			}
 			body := fmt.Appendf(nil, `{"model":"m","state":"x","questions":{"q":{"type":"choice","criteria":{%s}}}}`, strings.Join(options, ","))
-			req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+			p := &systemOneProtocol{}
+			req := endpoint.DecisionRequest{Protocol: p, DefaultModel: "m"}
 			err := req.Unmarshal(body)
 			if count == 256 {
 				var schemaErr *SGLangSystemOneSchemaError
@@ -122,7 +135,7 @@ func TestSGLangSystemOneChoiceLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answers := req.SGLangSystemOneAnswers()
+			answers := p.SGLangSystemOneAnswers()
 			if len(answers) != 1 || answers[0].ID != "q" {
 				t.Fatalf("expected one answer for q: %+v", answers)
 			}
@@ -156,7 +169,8 @@ func TestSGLangSystemOneScoreLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := fmt.Appendf(nil, `{"model":"m","state":[],"questions":{"q":{"type":"score","criteria":%s}}}`, criteria)
-			req := DecisionRequest{Protocol: SGLangSystemOneProtocol, DefaultModel: "m"}
+			p := &systemOneProtocol{}
+			req := endpoint.DecisionRequest{Protocol: p, DefaultModel: "m"}
 			if err := req.Unmarshal(body); count == 11 {
 				var schemaErr *SGLangSystemOneSchemaError
 				if !errors.As(err, &schemaErr) || schemaErr.Type != "too_long" {
@@ -166,7 +180,7 @@ func TestSGLangSystemOneScoreLimits(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			answers := req.SGLangSystemOneAnswers()
+			answers := p.SGLangSystemOneAnswers()
 			if len(answers) != 1 || answers[0].ID != "q" {
 				t.Fatalf("expected one answer for q: %+v", answers)
 			}

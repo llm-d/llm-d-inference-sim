@@ -474,7 +474,7 @@ var _ = Describe("processRequest", func() {
 			return req
 		}),
 		Entry("decision prompt over the context window", "10", func() endpoint.Request {
-			req := &endpoint.DecisionRequest{Protocol: endpoint.DecisionsProtocol}
+			req := &endpoint.DecisionRequest{Protocol: vllm.NewDecisionsProtocol()}
 			Expect(req.Unmarshal([]byte(`{"model":"` + common.TestModelName +
 				`","input":"one two three four five six seven eight nine ten eleven twelve",` +
 				`"questions":[{"type":"predicate","instructions":"q"}]}`))).To(Succeed())
