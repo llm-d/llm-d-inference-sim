@@ -139,8 +139,9 @@ func (s *KVEventSender) Run(ctx context.Context) error {
 		return s.batchAndPublish(ctx)
 	}
 	// Delayed batches are sent from a second goroutine, so the delays of
-	// consecutive batches overlap.
-	s.delayed = make(chan delayedBatch, cap(s.eventChan.Channel))
+	// consecutive batches overlap. The queue holds as many full batches as the
+	// event channel holds events; when it is full, batching waits for room.
+	s.delayed = make(chan delayedBatch, max(1, cap(s.eventChan.Channel)/s.maxBatchSize))
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		defer close(s.delayed)

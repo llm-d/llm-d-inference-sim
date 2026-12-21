@@ -1549,6 +1549,64 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(time.Since(start)).To(And(BeNumerically(">=", publishDelay), BeNumerically("<", 5*publishDelay)))
 	})
 
+	It("events / flushes partial batches every kv-event-flush-interval while kv-event-delay is set", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		flushInterval := 50 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: flushInterval,
+				KVEventDelay:         300 * time.Millisecond,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		for i := range 3 {
+			req := testRequest{
+				id:          fmt.Sprintf("req-%d", i),
+				blockHashes: []uint64{uint64(i + 1)},
+				tokens:      [][]uint32{{uint32(i + 1)}},
+			}
+			_, err := blockCache.startRequest(&req, req.blockHashes, req.tokens)
+			Expect(err).NotTo(HaveOccurred())
+			time.Sleep(3 * flushInterval)
+		}
+
+		// Events come in three flush intervals apart, so each is flushed alone
+		// unless the delay holds up the flush timer.
+		for seq := range 2 {
+			msg, err := sub.Recv()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decodeStubStoredEvents(msg.Frames, topic, uint64(seq))).To(HaveLen(1))
+		}
+	})
+
 	It("events / drops live frames deterministically by seed while advancing sequence numbers and populating replay", func() {
 		collectSeqs := func(seed int64, dropRate float64, totalEvents int) ([]uint64, int) {
 			ctx, cancel := context.WithCancel(context.Background())
