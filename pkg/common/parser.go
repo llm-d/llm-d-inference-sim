@@ -333,6 +333,19 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.Lookup("failure-types").NoOptDefVal = dummy
 	f.Lookup("failure-types").DefValue = ""
 
+	f.IntVar(&config.StreamFailureInjectionRate, "stream-failure-injection-rate", config.StreamFailureInjectionRate,
+		"Probability (0-100) that a streamed chat or text completion fails mid-stream")
+	streamFailureTypes := GetParamValueFromArgs("stream-failure-types")
+	var dummyStreamFailureTypes multiString
+	f.Var(&dummyStreamFailureTypes, "stream-failure-types",
+		"List of mid-stream failure types to inject ("+strings.Join(StreamFailureTypes, ", ")+")")
+	f.Lookup("stream-failure-types").NoOptDefVal = dummy
+	f.Lookup("stream-failure-types").DefValue = ""
+	f.IntVar(&config.StreamFailureAfterTokens, "stream-failure-after-tokens", config.StreamFailureAfterTokens,
+		"Number of tokens a choice streams before it fails mid-stream")
+	f.IntVar(&config.StreamFailureAfterTokensMax, "stream-failure-after-tokens-max", config.StreamFailureAfterTokensMax,
+		"If not 0, the number of tokens before a mid-stream failure is drawn from stream-failure-after-tokens to this value")
+
 	f.StringVar(&config.SSL.SSLCertFile, "ssl-certfile", config.SSL.SSLCertFile, "Path to SSL certificate file for HTTPS (optional)")
 	f.StringVar(&config.SSL.SSLKeyFile, "ssl-keyfile", config.SSL.SSLKeyFile, "Path to SSL private key file for HTTPS (optional)")
 	AddToggle(f, &config.SSL.SelfSignedCerts,
@@ -431,6 +444,9 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	}
 	if failureTypes != nil {
 		config.FailureTypes = failureTypes
+	}
+	if streamFailureTypes != nil {
+		config.StreamFailureTypes = streamFailureTypes
 	}
 
 	eng.ApplyEnv(config, f.Changed)

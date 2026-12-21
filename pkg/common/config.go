@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,11 +50,18 @@ const (
 	KVLeaseExpiredPolicyFail    = "fail"
 	KVLeaseExpiredPolicyCorrupt = "corrupt"
 
+	// Mid-stream failure type constants
+	StreamFailureTypeAbort      = "abort"
+	StreamFailureTypeDisconnect = "disconnect"
+	StreamFailureTypeErrorEvent = "error_event"
+	StreamFailureTypeStall      = "stall"
+
 	StopFinishReason           = "stop"
 	LengthFinishReason         = "length"
 	ToolsFinishReason          = "tool_calls"
 	RemoteDecodeFinishReason   = "remote_decode"
 	CacheThresholdFinishReason = "cache_threshold"
+	AbortFinishReason          = "abort"
 
 	ChatCmplToolIDPrefix = "chatcmpl-tool-"
 	MessagesToolIDPrefix = "toolu_"
@@ -74,6 +82,12 @@ const (
 )
 
 var (
+	// StreamFailureTypes lists the mid-stream failure types, sorted so that a
+	// seeded run draws the same sequence of types.
+	StreamFailureTypes = []string{
+		StreamFailureTypeAbort, StreamFailureTypeDisconnect, StreamFailureTypeErrorEvent, StreamFailureTypeStall,
+	}
+
 	RequiredFinishReasons = []string{
 		StopFinishReason,
 		LengthFinishReason,
@@ -225,6 +239,16 @@ type Configuration struct {
 	FailureInjectionRate int `yaml:"failure-injection-rate" json:"failure-injection-rate" admin:"configurable"`
 	// FailureTypes is a list of specific failure types to inject (empty means all types)
 	FailureTypes []string `yaml:"failure-types" json:"failure-types" admin:"configurable"`
+	// StreamFailureInjectionRate is the probability (0-100) that a streamed chat
+	// or text completion fails mid-stream
+	StreamFailureInjectionRate int `yaml:"stream-failure-injection-rate" json:"stream-failure-injection-rate" admin:"configurable"`
+	// StreamFailureTypes is a list of mid-stream failure types to inject (empty means all types)
+	StreamFailureTypes []string `yaml:"stream-failure-types" json:"stream-failure-types" admin:"configurable"`
+	// StreamFailureAfterTokens is the number of tokens a choice streams before it fails
+	StreamFailureAfterTokens int `yaml:"stream-failure-after-tokens" json:"stream-failure-after-tokens" admin:"configurable"`
+	// StreamFailureAfterTokensMax, when not 0, makes the number of tokens a choice
+	// streams before it fails a random value from StreamFailureAfterTokens to it
+	StreamFailureAfterTokensMax int `yaml:"stream-failure-after-tokens-max" json:"stream-failure-after-tokens-max" admin:"configurable"`
 
 	// DPSize is data parallel size - a number of ranks to run, minimum is 1, maximum is 8, default is 1
 	DPSize int `yaml:"data-parallel-size" json:"data-parallel-size"`
@@ -575,6 +599,7 @@ func NewConfig() *Configuration {
 		MaxCompletionPrompts:       128,
 		MaxEmbeddingDimensions:     65536,
 		MaxLogprobs:                20,
+		StreamFailureAfterTokens:   1,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
 		RenderURL:                  "",
@@ -896,6 +921,22 @@ func (c *Configuration) validate() error {
 				FailureTypeRateLimit, FailureTypeInvalidAPIKey, FailureTypeContextLength,
 				FailureTypeServerError, FailureTypeInvalidRequest, FailureTypeModelNotFound)
 		}
+	}
+
+	if c.StreamFailureInjectionRate < 0 || c.StreamFailureInjectionRate > 100 {
+		return errors.New("stream failure injection rate should be between 0 and 100")
+	}
+	for _, ft := range c.StreamFailureTypes {
+		if !slices.Contains(StreamFailureTypes, ft) {
+			return fmt.Errorf("invalid stream failure type '%s', valid types are: %s", ft,
+				strings.Join(StreamFailureTypes, ", "))
+		}
+	}
+	if c.StreamFailureAfterTokens < 1 {
+		return errors.New("stream failure after tokens should be at least 1")
+	}
+	if c.StreamFailureAfterTokensMax != 0 && c.StreamFailureAfterTokensMax < c.StreamFailureAfterTokens {
+		return errors.New("stream failure after tokens max should be 0 or at least stream failure after tokens")
 	}
 
 	if c.DPSize < 1 || c.DPSize > 8 {
