@@ -75,60 +75,58 @@ func loraRequestError(message string) *api.Error {
 	return &err
 }
 
-func (s *SimContext) LoadLoraAdaptor(body []byte) *api.Error {
+func (s *SimContext) LoadLoraAdaptor(body []byte) (string, *api.Error) {
 	var req loadLoraRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		s.logger.Error(err, "failed to read and parse load lora request body")
 		apiErr := api.NewError("failed to read and parse load lora request body, "+err.Error(),
 			fasthttp.StatusBadRequest, nil)
-		return &apiErr
+		return "", &apiErr
 	}
 
 	if req.LoraName == "" || req.LoraPath == "" {
-		return loraRequestError("Both 'lora_name' and 'lora_path' must be provided.")
+		return "", loraRequestError("Both 'lora_name' and 'lora_path' must be provided.")
 	}
 	if slices.Contains(s.Config().ServedModelNames, req.LoraName) {
-		return loraRequestError(fmt.Sprintf("The lora adapter '%s' conflicts with a served base model.", req.LoraName))
+		return "", loraRequestError(fmt.Sprintf("The lora adapter '%s' conflicts with a served base model.", req.LoraName))
 	}
 
 	if req.LoadInplace {
 		s.loraAdaptors.Store(req.LoraName, req.LoraPath)
-		return nil
-	}
-	if _, loaded := s.loraAdaptors.LoadOrStore(req.LoraName, req.LoraPath); loaded {
-		return loraRequestError(fmt.Sprintf("The lora adapter '%s' has already been loaded. "+
+	} else if _, loaded := s.loraAdaptors.LoadOrStore(req.LoraName, req.LoraPath); loaded {
+		return "", loraRequestError(fmt.Sprintf("The lora adapter '%s' has already been loaded. "+
 			"If you want to load the adapter in place, set 'load_inplace' to True.", req.LoraName))
 	}
-	return nil
+	return fmt.Sprintf("Success: LoRA adapter '%s' added successfully.", req.LoraName), nil
 }
 
-func (s *SimContext) UnloadLoraAdaptor(body []byte) *api.Error {
+func (s *SimContext) UnloadLoraAdaptor(body []byte) (string, *api.Error) {
 	var req unloadLoraRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		s.logger.Error(err, "failed to read and parse unload lora request body")
 		apiErr := api.NewError("failed to read and parse unload lora request body, "+err.Error(),
 			fasthttp.StatusBadRequest, nil)
-		return &apiErr
+		return "", &apiErr
 	}
 
 	if req.LoraName == "" {
-		return loraRequestError("'lora_name' needs to be provided to unload a LoRA adapter.")
+		return "", loraRequestError("'lora_name' needs to be provided to unload a LoRA adapter.")
 	}
 	if _, loaded := s.loraAdaptors.LoadAndDelete(req.LoraName); !loaded {
 		apiErr := api.NewError(fmt.Sprintf("The lora adapter '%s' cannot be found.", req.LoraName),
 			fasthttp.StatusNotFound, nil)
-		return &apiErr
+		return "", &apiErr
 	}
-	return nil
+	return fmt.Sprintf("Success: LoRA adapter '%s' removed successfully.", req.LoraName), nil
 }
 
-// LoadLoraAdaptor loads a LoRA adapter described by body.
-func (s *Simulator) LoadLoraAdaptor(body []byte) *api.Error {
+// LoadLoraAdaptor loads a LoRA adapter described by body and returns the success message.
+func (s *Simulator) LoadLoraAdaptor(body []byte) (string, *api.Error) {
 	return s.Context.LoadLoraAdaptor(body)
 }
 
-// UnloadLoraAdaptor unloads a LoRA adapter described by body.
-func (s *Simulator) UnloadLoraAdaptor(body []byte) *api.Error {
+// UnloadLoraAdaptor unloads a LoRA adapter described by body and returns the success message.
+func (s *Simulator) UnloadLoraAdaptor(body []byte) (string, *api.Error) {
 	return s.Context.UnloadLoraAdaptor(body)
 }
 
