@@ -140,7 +140,24 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			Eventually(metrics.GaugeValue(adapter.runningRequests)).Should(Equal(float64(2)))
 		})
 
-		It("decrements running and records tokens on success", func() {
+		It("counts tokens while the request runs", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PromptTokens: 10, GenerationTokens: 1})
+			adapter.OnTokenGenerated(metrics.TokenGenerated{InterTokenLatency: 0.01})
+			adapter.OnTokenGenerated(metrics.TokenGenerated{InterTokenLatency: 0.01})
+
+			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(10)))
+			Eventually(metrics.CounterValue(adapter.generationTokensTotal, common.TestModelName)).Should(Equal(float64(3)))
+
+			adapter.OnRequestSucceeded(metrics.RequestSucceeded{PromptTokens: 10, GenerationTokens: 5, UnreportedTokens: 2,
+				GenTokensPerChoice: []int{5}, FinishReason: common.ToolsFinishReason})
+			Eventually(metrics.CounterValue(adapter.generationTokensTotal, common.TestModelName)).Should(Equal(float64(5)))
+			Consistently(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName), 50*time.Millisecond).
+				Should(Equal(float64(10)))
+		})
+
+		It("decrements running and counts the request on success", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
 			adapter.OnRequestRunning(metrics.RequestRunning{})
@@ -155,8 +172,6 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 				InferenceTime:      0.4,
 			})
 			Eventually(metrics.GaugeValue(adapter.runningRequests)).Should(BeZero())
-			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(10)))
-			Eventually(metrics.CounterValue(adapter.generationTokensTotal, common.TestModelName)).Should(Equal(float64(20)))
 			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")).Should(Equal(float64(1)))
 		})
 
@@ -273,10 +288,9 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 		It("splits prompt tokens by source", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
-			adapter.OnRequestSucceeded(metrics.RequestSucceeded{PromptTokens: 100, CachedPromptTokens: 40,
-				GenTokensPerChoice: []int{1}, FinishReason: "stop"})
-			adapter.OnRequestSucceeded(metrics.RequestSucceeded{PromptTokens: 50, CachedPromptTokens: 10,
-				DoRemotePrefill: true, GenTokensPerChoice: []int{1}, FinishReason: "stop"})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PromptTokens: 100, CachedPromptTokens: 40, GenerationTokens: 1})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PromptTokens: 50, CachedPromptTokens: 10,
+				DoRemotePrefill: true, GenerationTokens: 1})
 
 			expected := fmt.Sprintf(`
 # HELP vllm:prompt_tokens_by_source_total Number of prompt tokens by source.
@@ -315,6 +329,8 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
 			adapter.OnRequestRunning(metrics.RequestRunning{})
 			adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.9})
 			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 5, CachedPromptTokens: 3})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PromptTokens: 5, GenerationTokens: 1})
+			adapter.OnTokenGenerated(metrics.TokenGenerated{InterTokenLatency: 0.01})
 
 			// Nothing should change; Consistently gives the updater goroutines a
 			// chance to run and still find zeros.
@@ -322,6 +338,8 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
 			Expect(metrics.GaugeValue(adapter.runningRequests)()).To(BeZero())
 			Expect(metrics.GaugeValue(adapter.kvCacheUsagePercentage)()).To(BeZero())
 			Expect(metrics.CounterValue(adapter.prefixCacheQueriesTotal, common.TestModelName)()).To(BeZero())
+			Expect(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)()).To(BeZero())
+			Expect(metrics.CounterValue(adapter.generationTokensTotal, common.TestModelName)()).To(BeZero())
 		})
 
 		It("applies fixed scalar values via ApplyUpdate", func() {

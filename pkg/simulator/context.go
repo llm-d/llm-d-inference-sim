@@ -524,11 +524,19 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
+	generationTokens := 1
+	if endpoint.RespIsEmpty(respCtx) {
+		generationTokens = 0
+	}
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
-			PrefillDuration:  ttft.Seconds(),
-			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
-			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
+			PromptTokens:       params.PromptTokens,
+			CachedPromptTokens: params.CachedPromptTokens,
+			DoRemotePrefill:    params.DoRemotePrefill,
+			GenerationTokens:   generationTokens,
+			PrefillDuration:    ttft.Seconds(),
+			TimeToFirstToken:   time.Since(reqCtx.StartProcessingTime()).Seconds(),
+			IsStreaming:        respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
 }
