@@ -175,6 +175,28 @@ func requestedPromptTokenIDs(respCtx endpoint.ResponseContext) []uint32 {
 	return req.TokenizedPrompt().Tokens
 }
 
+// requestedMMMetadata returns the prompt's multimodal placeholder ranges and hashes when
+// return_token_ids is set and the prompt carries multimodal features.
+func requestedMMMetadata(respCtx endpoint.ResponseContext) (map[string][]api.RenderPlaceholder, map[string][]string) {
+	req := respCtx.RequestContext().Request()
+	if !req.GetReturnTokenIDs() {
+		return nil, nil
+	}
+	features := req.MMFeatures()
+	if features == nil {
+		return nil, nil
+	}
+	var placeholders map[string][]api.RenderPlaceholder
+	if len(features.MMPlaceholders) > 0 {
+		placeholders = features.MMPlaceholders
+	}
+	var hashes map[string][]string
+	if len(features.MMHashes) > 0 {
+		hashes = features.MMHashes
+	}
+	return placeholders, hashes
+}
+
 // requestedOutputTokenIDs returns tokens' ids to send, or nil unless the request set
 // return_token_ids. Chat completions go through chatComplHTTPRespBuilder.outputTokenIDs instead.
 func requestedOutputTokenIDs(respCtx endpoint.ResponseContext, tokens *api.Tokenized) []uint32 {
@@ -1123,7 +1145,10 @@ func (*decisionHTTPRespBuilder) createLastChunk(endpoint.ResponseContext, string
 
 var _ responseBuilder = (*decisionHTTPRespBuilder)(nil)
 
-type generateHTTPRespBuilder struct{ baseRespBuilder }
+type generateHTTPRespBuilder struct {
+	baseRespBuilder
+	promptIDsSent bool
+}
 
 func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
@@ -1132,6 +1157,7 @@ func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []en
 	if len(tokens) > 0 {
 		tokenIDs = tokens[0].Tokens
 	}
+	mmPlaceholders, mmHashes := requestedMMMetadata(respCtx)
 	choice := api.GenerateRespChoice{TokenIDs: tokenIDs}
 	choice.Index = 0
 	choice.FinishReason = respCtx.FinishReason()
@@ -1140,6 +1166,9 @@ func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []en
 		Usage:            aggregateUsage(respCtxPerChoice),
 		Choices:          []api.GenerateRespChoice{choice},
 		GenRequestID:     respCtx.RequestID(),
+		PromptTokenIDs:   requestedPromptTokenIDs(respCtx),
+		MMPlaceholders:   mmPlaceholders,
+		MMHashes:         mmHashes,
 		ECTransferParams: respCtx.ECTransferParams(),
 	}
 	resp.Model = respCtx.DisplayModel()
@@ -1169,10 +1198,18 @@ func (respBuilder *generateHTTPRespBuilder) createChunk(respCtx endpoint.Respons
 	if tokens != nil {
 		choice.TokenIDs = tokens.Tokens
 	}
-	return &jsonDataChunk{data: &api.GenerateStreamResponse{
+	chunk := &api.GenerateStreamResponse{
 		RequestID: respCtx.RequestID(),
 		Choices:   []api.GenerateRespChoice{choice},
-	}}
+	}
+	if !respBuilder.promptIDsSent {
+		if ids := requestedPromptTokenIDs(respCtx); ids != nil {
+			chunk.PromptTokenIDs = ids
+			chunk.MMPlaceholders, chunk.MMHashes = requestedMMMetadata(respCtx)
+			respBuilder.promptIDsSent = true
+		}
+	}
+	return &jsonDataChunk{data: chunk}
 }
 
 func (respBuilder *generateHTTPRespBuilder) createLastChunk(respCtx endpoint.ResponseContext, finishReason string, choiceIdx int) sseChunk {

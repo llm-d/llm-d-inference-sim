@@ -1347,6 +1347,7 @@ type GenerateRequest struct {
 	Features       *EncodeMMFeatures     `json:"features"`
 	ContentParts   []GenerateContentPart `json:"content_parts"`
 	StreamOptions  *StreamOptions        `json:"stream_options,omitempty"`
+	ReturnTokenIDs bool                  `json:"return_token_ids,omitempty"`
 }
 
 type GenerateContentPart struct {
@@ -1404,6 +1405,10 @@ func (g *GenerateRequest) GetMinTokens() *int64 {
 
 func (g *GenerateRequest) GetLogprobs() *int {
 	return nil
+}
+
+func (g *GenerateRequest) GetReturnTokenIDs() bool {
+	return g.ReturnTokenIDs
 }
 
 // Anthropic Messages API
