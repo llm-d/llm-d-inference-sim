@@ -31,7 +31,6 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
-	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine/sglang"
 )
 
@@ -312,7 +311,7 @@ var _ = Describe("sglang engine", func() {
 		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 		var result struct {
-			Answers map[string]endpoint.SGLangSystemOneAnswer `json:"answers"`
+			Answers map[string]api.SystemOneAnswer `json:"answers"`
 		}
 		Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
 		Expect(result.Answers).To(HaveLen(65))

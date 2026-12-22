@@ -32,42 +32,9 @@ import (
 
 // SGLangSystemOneResponse is the System One wire format served by SGLang.
 type SGLangSystemOneResponse struct {
-	Model   string                 `json:"model"`
-	Answers SGLangSystemOneAnswers `json:"answers"`
-	Usage   api.DecisionUsage      `json:"usage"`
-}
-
-type SGLangSystemOneAnswer = api.SGLangSystemOneAnswer
-
-type SGLangSystemOneAnswerEntry struct {
-	ID string `json:"-"`
-	SGLangSystemOneAnswer
-}
-
-// SGLangSystemOneAnswers encodes an object in request order.
-type SGLangSystemOneAnswers []SGLangSystemOneAnswerEntry
-
-func (a SGLangSystemOneAnswers) MarshalJSON() ([]byte, error) {
-	var result bytes.Buffer
-	result.WriteByte('{')
-	for i, entry := range a {
-		if i > 0 {
-			result.WriteByte(',')
-		}
-		key, err := json.Marshal(entry.ID)
-		if err != nil {
-			return nil, err
-		}
-		value, err := json.Marshal(entry.SGLangSystemOneAnswer)
-		if err != nil {
-			return nil, err
-		}
-		result.Write(key)
-		result.WriteByte(':')
-		result.Write(value)
-	}
-	result.WriteByte('}')
-	return result.Bytes(), nil
+	Model   string               `json:"model"`
+	Answers api.SystemOneAnswers `json:"answers"`
+	Usage   api.DecisionUsage    `json:"usage"`
 }
 
 // sglangSystemOneRequest holds raw wire fields for schema-specific diagnostics.
@@ -399,14 +366,14 @@ func validateSGLangOptionName(name string, previous []string) error {
 
 // SGLangSystemOneAnswers keeps the engine-specific wire shape separate while
 // using the same deterministic synthetic probabilities as the vLLM endpoint.
-func (d *systemOneProtocol) SGLangSystemOneAnswers() SGLangSystemOneAnswers {
-	answers := make(SGLangSystemOneAnswers, 0, len(d.questions))
+func (d *systemOneProtocol) SGLangSystemOneAnswers() api.SystemOneAnswers {
+	answers := make(api.SystemOneAnswers, 0, len(d.questions))
 	for _, q := range d.questions {
 		p := decision.Probabilities(len(q.values))
-		answer := SGLangSystemOneAnswer{Type: q.kind}
+		answer := api.SystemOneAnswer{Type: q.kind}
 		if q.kind == "noul" {
 			answer.Noul = &p[0]
-			answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
+			answers = append(answers, api.SystemOneAnswerEntry{ID: q.id, SystemOneAnswer: answer})
 			continue
 		}
 		answer.Probabilities = make(map[string]float64, len(p))
@@ -427,7 +394,7 @@ func (d *systemOneProtocol) SGLangSystemOneAnswers() SGLangSystemOneAnswers {
 			answer.Score = &score
 		}
 		answer.Confidence = &confidence
-		answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
+		answers = append(answers, api.SystemOneAnswerEntry{ID: q.id, SystemOneAnswer: answer})
 	}
 	return answers
 }

@@ -26,9 +26,6 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-// SGLangSystemOneAnswer preserves the response type used by existing clients.
-type SGLangSystemOneAnswer = api.SGLangSystemOneAnswer
-
 // DecisionProtocol belongs to one HTTP request. Split workers read the parsed
 // state concurrently, indexed in the original question order.
 type DecisionProtocol interface {

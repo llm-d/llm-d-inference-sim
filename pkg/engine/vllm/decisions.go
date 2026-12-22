@@ -626,9 +626,9 @@ func systemOneAnswer(q decisionQuestion, probabilities []float64, labelMass floa
 	case "score":
 		answer.Score = &score
 		if len(q.legend) > 0 {
-			answer.Legend = make(map[string]string, len(q.legend))
+			answer.Legend = make(map[string]json.RawMessage, len(q.legend))
 			for i, level := range q.legend {
-				answer.Legend[strconv.Itoa(i)] = decision.Text(level)
+				answer.Legend[strconv.Itoa(i)] = level
 			}
 		}
 	case "noul":

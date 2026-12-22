@@ -36,27 +36,20 @@ const (
 	decisions
 )
 
-type testDecisionRequest struct {
-	*endpoint.DecisionRequest
-	*decisionState
-}
-
-func newTestDecisionRequest(protocol testDecisionProtocol) *testDecisionRequest {
-	req := &endpoint.DecisionRequest{}
+func newTestDecisionProtocol(protocol testDecisionProtocol) (endpoint.DecisionProtocol, *decisionState) {
 	if protocol == systemOne {
 		p := &systemOneProtocol{}
-		req.Protocol = p
-		return &testDecisionRequest{req, &p.decisionState}
+		return p, &p.decisionState
 	}
 	p := &decisionsProtocol{}
-	req.Protocol = p
-	return &testDecisionRequest{req, &p.decisionState}
+	return p, &p.decisionState
 }
 
 var _ = Describe("Decision API", func() {
 	DescribeTable("rejects malformed JSON and field types during decoding",
 		func(protocol testDecisionProtocol, body string, expectedMessage ...string) {
-			req := newTestDecisionRequest(protocol)
+			p, _ := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p}
 			err := req.Unmarshal([]byte(body))
 			Expect(err).NotTo(Succeed())
 			if len(expectedMessage) > 0 {
@@ -85,8 +78,8 @@ var _ = Describe("Decision API", func() {
 
 	DescribeTable("separates semantic validation from decoding",
 		func(protocol testDecisionProtocol, body, message string) {
-			req := newTestDecisionRequest(protocol)
-			req.DefaultModel = common.TestModelName
+			p, _ := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p, DefaultModel: common.TestModelName}
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
 			err := req.Validate(nil)
 			Expect(err).NotTo(BeNil())
@@ -123,10 +116,11 @@ var _ = Describe("Decision API", func() {
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		req := newTestDecisionRequest(decisions)
+		p := &decisionsProtocol{}
+		req := &endpoint.DecisionRequest{Protocol: p}
 		Expect(req.Unmarshal(raw)).To(Succeed())
 		Expect(req.Validate(nil)).To(BeNil())
-		Expect(req.questions[0].instructions).To(Equal(&text))
+		Expect(p.questions[0].instructions).To(Equal(&text))
 	})
 
 	DescribeTable("uses shared cache salt semantics",
@@ -143,7 +137,8 @@ var _ = Describe("Decision API", func() {
 				}
 				raw, err := json.Marshal(body)
 				Expect(err).NotTo(HaveOccurred())
-				req := newTestDecisionRequest(protocol)
+				p, _ := newTestDecisionProtocol(protocol)
+				req := &endpoint.DecisionRequest{Protocol: p}
 				Expect(req.Unmarshal(raw)).To(Succeed())
 				Expect(req.Validate(nil)).To(BeNil())
 				if salt == "" {
@@ -165,13 +160,14 @@ var _ = Describe("Decision API", func() {
 				body = `{"state":"x","questions":{"q":{"type":"noul"}}}`
 			}
 			for _, size := range []int{0, 1, maximum, maximum + 1} {
-				req := newTestDecisionRequest(protocol)
+				p, state := newTestDecisionProtocol(protocol)
+				req := &endpoint.DecisionRequest{Protocol: p}
 				Expect(req.Unmarshal([]byte(body))).To(Succeed())
-				q := req.questions[0]
-				req.questions = make([]decisionQuestion, size)
+				q := state.questions[0]
+				state.questions = make([]decisionQuestion, size)
 				for i := range size {
 					q.id = strconv.Itoa(i)
-					req.questions[i] = q
+					state.questions[i] = q
 				}
 				apiErr := req.Validate(nil)
 				if size > 0 && size <= maximum {
@@ -194,7 +190,8 @@ var _ = Describe("Decision API", func() {
 				body = `{"state":"x","questions":{}}`
 			}
 			instructions := "q"
-			req := newTestDecisionRequest(protocol)
+			p, state := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p}
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
 			q := decisionQuestion{id: "q", kind: kind, instructions: &instructions, values: make([]any, size)}
 			for i := range size {
@@ -206,13 +203,13 @@ var _ = Describe("Decision API", func() {
 					}
 				}
 			}
-			req.questions = []decisionQuestion{q}
+			state.questions = []decisionQuestion{q}
 			Expect(req.Validate(nil)).To(BeNil())
 			if protocol == systemOne {
-				answers, _ := req.Protocol.(*systemOneProtocol).SystemOneAnswers()
+				answers, _ := p.(*systemOneProtocol).SystemOneAnswers()
 				Expect(answers[0].Probabilities).To(HaveLen(size))
 			} else {
-				Expect(req.Protocol.(*decisionsProtocol).DecisionAnswers()[0].Probabilities).To(HaveLen(size))
+				Expect(p.(*decisionsProtocol).DecisionAnswers()[0].Probabilities).To(HaveLen(size))
 			}
 		},
 		Entry("System One choices", systemOne, "choice"),
@@ -227,10 +224,12 @@ var _ = Describe("Decision API", func() {
 			text := strings.Repeat("x", 64*1024)
 			level := strings.Repeat(prefix, depth) + strconv.Quote(text) + strings.Repeat(suffix, depth)
 			body := []byte(`{"state":"x","questions":{"q":{"type":"score","criteria":[` + level + `,"high"]}}}`)
-			var req *testDecisionRequest
+			var p *systemOneProtocol
+			var req *endpoint.DecisionRequest
 			result := testing.Benchmark(func(b *testing.B) {
 				for range b.N {
-					req = newTestDecisionRequest(systemOne)
+					p = &systemOneProtocol{}
+					req = &endpoint.DecisionRequest{Protocol: p}
 					if err := req.Unmarshal(body); err != nil {
 						b.Fatal(err)
 					}
@@ -240,7 +239,7 @@ var _ = Describe("Decision API", func() {
 			Expect(result.AllocedBytesPerOp()).To(BeNumerically("<", 128*len(body)))
 			Expect(req.Validate(nil)).To(BeNil())
 			var label string
-			Expect(json.Unmarshal(req.questions[0].legend[0], &label)).To(Succeed())
+			Expect(json.Unmarshal(p.questions[0].legend[0], &label)).To(Succeed())
 			Expect(label).To(Equal(strings.Repeat(expectedPrefix, depth) + "'" + text + "'" + strings.Repeat(suffix, depth)))
 		},
 		Entry("arrays", "[", "]", "["),
@@ -249,10 +248,11 @@ var _ = Describe("Decision API", func() {
 
 	DescribeTable("shares input without expanding prompts or client request IDs",
 		func(protocol testDecisionProtocol, body string) {
-			req := newTestDecisionRequest(protocol)
+			p, state := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p}
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
-			req.input = strings.Repeat("x", 3*1024*1024)
-			req.SetRequestID(req.input)
+			state.input = strings.Repeat("x", 3*1024*1024)
+			req.SetRequestID(state.input)
 			Expect(req.Validate(nil)).To(BeNil())
 			parts := req.Split()
 			Expect(parts).To(HaveLen(2))
@@ -264,7 +264,7 @@ var _ = Describe("Decision API", func() {
 				Expect(sub.GetRequestID()).To(HaveLen(38))
 			}
 			Expect(parts[0].GetRequestID()).NotTo(Equal(parts[1].GetRequestID()))
-			Expect(req.GetRequestID()).To(Equal(req.input))
+			Expect(req.GetRequestID()).To(Equal(state.input))
 		},
 		Entry("System One", systemOne, `{"state":"x","questions":{"q":{"type":"noul"},"r":{"type":"noul"}}}`),
 		Entry("Decisions", decisions, `{"model":"test","input":"x","questions":[{"type":"predicate","instructions":"q"},{"type":"predicate","instructions":"r"}]}`),
@@ -279,15 +279,16 @@ var _ = Describe("Decision API", func() {
 			if protocol == systemOne {
 				body = `{"state":"x","questions":{"q":` + question + `}}`
 			}
-			req := newTestDecisionRequest(protocol)
+			p, state := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p}
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
 			Expect(req.Validate(nil)).To(BeNil())
-			Expect(req.questions).To(HaveLen(1))
+			Expect(state.questions).To(HaveLen(1))
 			var answer any
 			if protocol == systemOne {
-				answer = systemOneAnswer(req.questions[0], probabilities, labelMass)
+				answer = systemOneAnswer(state.questions[0], probabilities, labelMass)
 			} else {
-				answer = decisionAnswer(req.questions[0], probabilities, labelMass)
+				answer = decisionAnswer(state.questions[0], probabilities, labelMass)
 			}
 			raw, err := json.Marshal(answer)
 			Expect(err).NotTo(HaveOccurred())
@@ -378,14 +379,31 @@ var _ = Describe("Decision API", func() {
 			`{"type":"score","criteria":[null,true,1.0,{"z":"discarded","a":[true,false,"low"],"z":null}]}`, []float64{0.5, 0.25, 0.125, 0.125}, 1.0,
 			`{"type":"score","score":0.875,"legend":{"0":"None","1":"True","2":"1.0","3":"{'z': None, 'a': [True, False, 'low']}"},"probabilities":{"0":0.5,"1":0.25,"2":0.125,"3":0.125},"confidence":0.5}`),
 	)
+	It("marshals System One score legend bytes verbatim for quotes and angle brackets", func() {
+		p := &systemOneProtocol{}
+		req := &endpoint.DecisionRequest{Protocol: p}
+		body := []byte(`{"state":"x","questions":{"q":{"type":"score","criteria":["say \"hi\" <all>",{"k":"a\"b<c"}]}}}`)
+		Expect(req.Unmarshal(body)).To(Succeed())
+		Expect(req.Validate(nil)).To(BeNil())
+		answer := systemOneAnswer(p.questions[0], []float64{0.6, 0.4}, 1.0)
+		raw, err := json.Marshal(answer)
+		Expect(err).NotTo(HaveOccurred())
+		var wire struct {
+			Legend json.RawMessage `json:"legend"`
+		}
+		Expect(json.Unmarshal(raw, &wire)).To(Succeed())
+		Expect(string(wire.Legend)).To(Equal(`{"0":"say \"hi\" \u003call\u003e","1":"{'k': 'a\"b\u003cc'}"}`))
+	})
+
 	DescribeTable("renders each parsed question with the shared input",
 		func(protocol testDecisionProtocol, body string) {
-			req := newTestDecisionRequest(protocol)
+			p, state := newTestDecisionProtocol(protocol)
+			req := &endpoint.DecisionRequest{Protocol: p}
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
 			Expect(req.Validate(nil)).To(BeNil())
-			Expect(req.Split()).To(HaveLen(len(req.questions)))
-			for i, q := range req.questions {
-				Expect(req.Protocol.PromptText(i)).To(Equal(req.input + "\n" + q.prompt))
+			Expect(req.Split()).To(HaveLen(len(state.questions)))
+			for i, q := range state.questions {
+				Expect(req.Protocol.PromptText(i)).To(Equal(state.input + "\n" + q.prompt))
 			}
 		},
 		Entry("vLLM System One", systemOne, `{"state":"x","State":0,"Priority":null,"questions":{"z":{"type":"noul"},"a":{"type":"noul"}}}`),
