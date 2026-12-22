@@ -145,6 +145,11 @@ type Request interface {
 	// ReasoningPercentageOverride returns the reasoning share this request
 	// carries, or nil when it carries none.
 	ReasoningPercentageOverride() *int
+	// SetUsesForwardedPromptTokenIDs records whether the request uses
+	// kv_transfer_params.prompt_token_ids as the prompt instead of rendering
+	// it. Call it before Unmarshal, which reads the field only when it is used.
+	// Requests that do not read the field ignore it.
+	SetUsesForwardedPromptTokenIDs(bool)
 }
 
 // baseRequest contains base completions request related information
@@ -427,6 +432,7 @@ func (b *baseRequest) SetSendImage(bool)                   {}
 func (b *baseRequest) SendImage() bool                     { return false }
 func (b *baseRequest) SetReasoningPercentageOverride(*int) {}
 func (b *baseRequest) ReasoningPercentageOverride() *int   { return nil }
+func (b *baseRequest) SetUsesForwardedPromptTokenIDs(bool) {}
 
 func (b *baseCompletionsRequest) IncludeUsage() bool {
 	return !b.Stream || (b.StreamOptions != nil && b.StreamOptions.IncludeUsage)
@@ -1123,33 +1129,44 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 
 // vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
 func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+	if value, ok := PydanticBool(data); ok {
+		return value, nil
+	}
+	return nil, errors.New("parallel_tool_calls must be a boolean")
+}
+
+// PydanticBool reads data as a nullable Pydantic bool, the type vLLM and
+// SGLang give their boolean request fields: true and false, the strings
+// Pydantic reads as them in any case, and the numbers 1 and 0. The value is nil
+// when data is absent or null; ok is false when data is none of these.
+func PydanticBool(data json.RawMessage) (value *bool, ok bool) {
 	if len(data) == 0 || string(data) == nullString {
-		return nil, nil
+		return nil, true
 	}
 
-	var value bool
-	if err := json.Unmarshal(data, &value); err == nil {
-		return &value, nil
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		return &b, true
 	}
 
 	var text string
 	if err := json.Unmarshal(data, &text); err == nil {
 		switch strings.ToLower(text) {
 		case "0", "f", "false", "n", "no", "off":
-			return &value, nil
+			return &b, true
 		case "1", "t", "true", "y", "yes", "on":
-			value = true
-			return &value, nil
+			b = true
+			return &b, true
 		}
 	} else {
 		var number float64
 		if err := json.Unmarshal(data, &number); err == nil && (number == 0 || number == 1) {
-			value = number == 1
-			return &value, nil
+			b = number == 1
+			return &b, true
 		}
 	}
 
-	return nil, errors.New("parallel_tool_calls must be a boolean")
+	return nil, false
 }
 
 // unmarshalInputItem dispatches a single Responses input array element by its type field.

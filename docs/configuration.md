@@ -209,6 +209,10 @@ the hooks behind this.
 
 - `enable-reasoning-parser`, `no-enable-reasoning-parser`: Include or omit `usage.completion_tokens_details.reasoning_tokens` in chat completions. Off by default; when enabled, the details are present even when the reasoning count is zero. This startup setting controls the usage breakdown independently of `reasoning-percentage`, which controls the emitted reasoning/content split and can change per request. With the parser disabled, a nonzero reasoning percentage still emits reasoning text but omits the usage details. SGLang always includes the details and does not accept this flag.
 
+#### Forwarded prompt token ids
+
+- `enable-prompt-token-ids`, `no-enable-prompt-token-ids`: Use `kv_transfer_params.prompt_token_ids` as the prompt of a chat completion that carries it, instead of rendering `messages`, as vLLM does with `--enable-prompt-token-ids`. Off by default, so the request is rendered and the ids are not checked, as on a vLLM server with neither the flag nor a KV-transfer connector that reuses prompt ids; the simulator has no such connector. The cases where the ids are ignored even with the flag, and the errors for malformed ids, are listed under `/v1/chat/completions` in [HTTP endpoints](http-endpoints.md). SGLang does not accept this flag.
+
 #### Sleep mode and encoder-only mode
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.

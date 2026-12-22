@@ -262,12 +262,25 @@ func validatePromptLength(req api.Request, promptTokens int, maxModelLen int) (s
 	return "", fasthttp.StatusOK
 }
 
+// forwardedPromptLengthChecker is implemented by requests that answer a
+// forwarded prompt that does not fit max-model-len with errors of their own,
+// rather than with the check every request gets once it is tokenized.
+type forwardedPromptLengthChecker interface {
+	checkForwardedPromptLength(maxModelLen int) *api.Error
+}
+
 func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) {
 	req := reqCtx.Request()
 	dispModel := req.GetDisplayedModel()
 
 	if err := reqCtx.tokenize(); err != nil {
 		return nil, err
+	}
+
+	if forwarded, ok := req.(forwardedPromptLengthChecker); ok {
+		if err := forwarded.checkForwardedPromptLength(reqCtx.runtime.Config().MaxModelLen); err != nil {
+			return nil, err
+		}
 	}
 
 	if errMsg, errCode := reqCtx.validateTokenizedRequest(); errMsg != "" {

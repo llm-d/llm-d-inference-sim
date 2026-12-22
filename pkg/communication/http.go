@@ -393,6 +393,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		}
 	}
 
+	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs(c.runtime.Config()))
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
 		if decision, ok := respBuilder.(*decisionHTTPRespBuilder); ok &&
 			decision.parseError != nil && decision.parseError(ctx, err) {

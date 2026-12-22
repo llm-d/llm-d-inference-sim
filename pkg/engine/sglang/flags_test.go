@@ -95,6 +95,7 @@ var _ = Describe("Configuration", func() {
 		// dataset serves responses.
 		Entry("enable-sleep-mode", "enable-sleep-mode: true\n", "enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
+		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 	)
 
@@ -107,6 +108,7 @@ var _ = Describe("Configuration", func() {
 		},
 		Entry("enable-sleep-mode", "--enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
+		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 	)
 

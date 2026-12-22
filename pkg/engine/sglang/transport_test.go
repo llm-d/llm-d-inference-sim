@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
 // sglang frames an error by three separate helpers, one per API family, and no
@@ -148,6 +149,13 @@ var _ = Describe("choice decoration", func() {
 	It("should set matched_stop to null on a text choice", func() {
 		choice := api.CreateTextRespChoice(api.CreateBaseResponseChoice(0, nil), "hello")
 		Expect(New().DecorateTextChoice(choice).MatchedStop).To(MatchJSON("null"))
+	})
+})
+
+var _ = Describe("forwarded prompt token ids", func() {
+	It("should be ignored, since sglang has no kv_transfer_params", func() {
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{})).To(BeFalse())
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{EnablePromptTokenIDs: true})).To(BeFalse())
 	})
 })
 

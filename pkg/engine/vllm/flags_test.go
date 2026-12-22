@@ -1619,6 +1619,30 @@ var _ = Describe("reasoning parser setting", func() {
 	})
 })
 
+var _ = Describe("prompt token ids setting", func() {
+	It("defaults off and accepts the vLLM flag", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnablePromptTokenIDs).To(BeFalse())
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--enable-prompt-token-ids"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnablePromptTokenIDs).To(BeTrue())
+	})
+
+	It("allows the flag to override the YAML value", func() {
+		path := writeConfig("model: " + common.TestModelName + "\nenable-prompt-token-ids: true\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnablePromptTokenIDs).To(BeTrue())
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--no-enable-prompt-token-ids"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EnablePromptTokenIDs).To(BeFalse())
+	})
+})
+
 var _ = Describe("fake metrics YAML", func() {
 	It("reads the total token counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
