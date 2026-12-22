@@ -132,6 +132,9 @@ type Transport interface {
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.
 	EmptyModelNotFound(route api.ErrorRoute) bool
+	// ReadsRequestIDHeader reports whether a request to a route of the given
+	// family takes its ID from X-Request-Id without --enable-request-id-headers.
+	ReadsRequestIDHeader(route api.ErrorRoute) bool
 	// StreamErrorInBand reports whether a streaming request to a route of the
 	// given family that fails with err before producing any content gets a 200
 	// response carrying the error as a frame, rather than err's own status.

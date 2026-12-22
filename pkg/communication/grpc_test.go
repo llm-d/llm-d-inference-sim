@@ -79,6 +79,8 @@ func (f fakeTransport) KeepsCutNamedToolCall() bool { return f.keepsCutNamedTool
 
 func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
+func (fakeTransport) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
+
 func (fakeTransport) StreamErrorInBand(api.Error, api.ErrorRoute) bool { return false }
 
 func (fakeTransport) DecorateTextChoice(choice api.TextRespChoice) api.TextRespChoice { return choice }
