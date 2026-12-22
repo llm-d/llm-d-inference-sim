@@ -345,8 +345,8 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 			completionTokens += responseTokens.Length()
 		}
 	}
-	// The lease is checked against the arrival time: vLLM's decode renews the lease
-	// of a request from its arrival on, so time in its own queue does not count.
+	// The lease is checked against the arrival time, so time in the waiting queue
+	// does not count.
 	leaseExpired := req.IsKVLeaseExpired(reqCtx.StartProcessingTime())
 	policy := reqCtx.runtime.Config().KVLeaseExpiredPolicy
 	if leaseExpired {
@@ -395,7 +395,7 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		&usageData, sendUsageData, logprobs, toolCalls, reqCtx.runtime.Config().MMEncoderOnly, reqCtx.runtime)
 
 	if leaseExpired && policy == common.KVLeaseExpiredPolicyFail {
-		// The error vLLM gives a request that its engine finishes with an error
+		// A decode whose lease ran out fails with an internal server error.
 		oaiServerError := api.NewError("Internal server error", fasthttp.StatusInternalServerError, nil)
 		return respCtx, &oaiServerError
 	}

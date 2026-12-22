@@ -229,9 +229,7 @@ type KVTransferParams struct {
 	// TPSize is the tensor parallelism size for KV cache transfer
 	TPSize int `json:"tp_size" default:"1"`
 	// RemoteBlocksExpiryUnixMs is when the lease on the remote blocks runs out, in
-	// Unix milliseconds, 0 when they have no lease. It is a simulator field: vLLM's
-	// remote_blocks_expiry_time is on the prefill host's monotonic clock, which
-	// another process can read only after vLLM's NIXL handshake.
+	// Unix milliseconds, 0 when they have no lease.
 	RemoteBlocksExpiryUnixMs int64 `json:"remote_blocks_expiry_unix_ms,omitempty"`
 }
 

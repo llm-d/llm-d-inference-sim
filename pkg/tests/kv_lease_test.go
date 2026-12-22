@@ -221,7 +221,7 @@ var _ = Describe("KV lease", withEngine(vllmEngine, func() {
 			Expect(status).To(Equal(http.StatusInternalServerError))
 			return
 		}
-		// vLLM has sent the response headers by the time its engine declines the read.
+		// The response has started when the request fails, so the error is in the stream.
 		Expect(status).To(Equal(http.StatusOK))
 		Expect(route.generated(stream, body)).To(BeEmpty())
 	})
