@@ -280,6 +280,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.DurationVar(&config.Latencies.KVCacheTransferLatencyStdDev, "kv-cache-transfer-latency-std-dev", config.Latencies.KVCacheTransferLatencyStdDev, "Standard deviation for time for KV-cache transfer from a remote instance, e.g. 100ms")
 	f.DurationVar(&config.Latencies.KVCacheTransferTimePerToken, "kv-cache-transfer-time-per-token", config.Latencies.KVCacheTransferTimePerToken, "Time for KV-cache transfer per token from a remote instance, e.g. 100ms")
 	f.DurationVar(&config.Latencies.KVCacheTransferTimeStdDev, "kv-cache-transfer-time-std-dev", config.Latencies.KVCacheTransferTimeStdDev, "Standard deviation for time for KV-cache transfer per token from a remote instance, e.g. 100ms")
+	f.DurationVar(&config.KVLeaseDuration, "kv-lease-duration", config.KVLeaseDuration, "How long the KV blocks of a prefill stay readable by a decode request, e.g. 30s. Default is 0 (without limit)")
+	f.StringVar(&config.KVLeaseExpiredPolicy, "kv-lease-expired-policy", config.KVLeaseExpiredPolicy, "What a decode request gets when it arrives after the lease of its KV blocks has run out: fail - an internal server error; corrupt - a successful response with wrong tokens")
 	f.Int64Var(&config.Seed, "seed", config.Seed, "Random seed for operations (if not set, current Unix time in nanoseconds is used)")
 	f.Float64Var(&config.Latencies.TimeFactorUnderLoad, "time-factor-under-load", config.Latencies.TimeFactorUnderLoad, "Time factor under load (must be >= 1.0)")
 

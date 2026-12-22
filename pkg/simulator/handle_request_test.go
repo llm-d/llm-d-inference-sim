@@ -574,6 +574,62 @@ var _ = Describe("processRequest", func() {
 		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())
 	})
 
+	leasedRequest := func(expiry time.Time) *endpoint.TextCompletionsParsedRequest {
+		req := newTextCompletionsRequestWithChoices("leased", 1)
+		req.KVParams = &api.KVTransferParams{DoRemotePrefill: true, RemoteBlocksExpiryUnixMs: expiry.UnixMilli()}
+		return req
+	}
+
+	It("counts a decode whose KV lease ran out as running and failed", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		_, _, respChan, topErr, _ := sim.HandleRequest(context.Background(), leasedRequest(time.Now().Add(-time.Second)))
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		var response *endpoint.ResponseInfo
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.Err).To(BeNil())
+		Expect(response.Status).To(Equal(endpoint.ResponseStatusCreated))
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.Err).NotTo(BeNil())
+		Expect(response.Err.Code).To(Equal(fasthttp.StatusInternalServerError))
+		Expect(sim.Context.nRunningReqs.Load()).To(BeZero())
+		Expect(bus.RequestRunning.Channel).To(HaveLen(1))
+		Expect(bus.RequestFailed.Channel).To(HaveLen(1))
+		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())
+	})
+
+	It("serves a decode whose KV lease runs out after it arrived", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		expiry := time.Now().Add(200 * time.Millisecond)
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), leasedRequest(expiry))
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		Expect(reqCtx.StartProcessingTime()).To(BeTemporally("<", expiry))
+		Eventually(time.Now).Should(BeTemporally(">", expiry))
+		sim.processRequest(reqCtx)
+
+		Expect(bus.RequestFailed.Channel).To(BeEmpty())
+		Expect(bus.RequestSucceeded.Channel).To(HaveLen(1))
+	})
+
+	It("ignores the lease of a record without do_remote_prefill", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		req := leasedRequest(time.Now().Add(-time.Second))
+		req.KVParams.DoRemotePrefill = false
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		Expect(bus.RequestSucceeded.Channel).To(HaveLen(1))
+	})
+
 	It("reports the full prompt and no cached or generated tokens on the failure event of a request that fails before generation", func() {
 		GinkgoT().Setenv("POD_IP", "localhost")
 		sim := newHandleRequestTestSim(context.Background(), 1,

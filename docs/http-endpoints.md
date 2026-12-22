@@ -59,6 +59,7 @@ Structure of requests/responses
           - remote_port
           - tp_size
           - prompt_token_ids (vllm only, with `--enable-prompt-token-ids`; used as the prompt instead of the rendered `messages`; see [configuration](configuration.md#forwarded-prompt-token-ids). Ignored, without being checked, when `echo` or `return_prompt_text` is true or a message carries media. Otherwise anything other than a non-empty list of non-negative integers, or an id above 4294967295, is rejected with `400 Bad Request`; vLLM also rejects ids outside the model's vocabulary, which the simulator does not check. A forwarded prompt longer than `max-model-len` gets vLLM's `Input length (N) exceeds model's maximum context length (M).`, and one exactly as long gets vLLM's `max_tokens must be at least 1, got 0.`)
+          - remote_blocks_expiry_unix_ms
     - **response**
         - id
         - created
@@ -115,6 +116,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
         - ec_transfer_params (map keyed by mm hash)
             - peer_host
             - peer_port
@@ -142,6 +144,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
     - **response**
         - id
         - created
@@ -169,6 +172,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
 - `/v1/audio/speech`
     - **request**
         - input (required — text to synthesize)
@@ -260,6 +264,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
     - **response**
         - id
         - type
@@ -284,6 +289,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
         - ec_transfer_params (map keyed by mm hash; non-streaming response only)
             - peer_host
             - peer_port
@@ -392,6 +398,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
     - **response**
         - id
         - model
@@ -434,6 +441,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
         - ec_transfer_params (map keyed by mm hash; final response/event only)
             - peer_host
             - peer_port
@@ -468,6 +476,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
     - **response**
         - id
         - created
@@ -490,6 +499,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - remote_blocks_expiry_unix_ms
         - ec_transfer_params (map keyed by `features.mm_hashes` or `content_parts` uuid)
             - peer_host
             - peer_port

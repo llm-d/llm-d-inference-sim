@@ -41,7 +41,7 @@ func (r *cachedPromptRespCtx) FinishReason() *string                            
 func (r *cachedPromptRespCtx) ToolCalls() []api.ToolCall                         { return nil }
 func (r *cachedPromptRespCtx) DisplayModel() string                              { return common.TestModelName }
 func (r *cachedPromptRespCtx) RequestID() string                                 { return "cached" }
-func (r *cachedPromptRespCtx) DoRemoteDecode() bool                              { return false }
+func (r *cachedPromptRespCtx) PrefillKVParams() *api.KVTransferParams            { return nil }
 func (r *cachedPromptRespCtx) ECTransferParams() map[string]api.ECTransferParams { return nil }
 
 func (r *cachedPromptRespCtx) Instructions() *string { return nil }

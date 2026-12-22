@@ -234,6 +234,23 @@ var _ = Describe("Simulator configuration", func() {
 	}
 	tests = append(tests, test)
 
+	// Config with a KV lease
+	c = createDefaultConfig(common.QwenModelName, nil)
+	c.Port = 8001
+	c.Lora.MaxLoras = 1
+	c.Lora.MaxCPULoras = 1
+	c.KVLeaseDuration = 30 * time.Second
+	c.KVLeaseExpiredPolicy = common.KVLeaseExpiredPolicyCorrupt
+	test = testCase{
+		name: "basic config file with a KV lease",
+		args: []string{"cmd", "--config", "../../../manifests/basic-config.yaml",
+			"--kv-lease-duration", "30s",
+			"--kv-lease-expired-policy", "corrupt",
+		},
+		expectedConfig: c,
+	}
+	tests = append(tests, test)
+
 	// Config with image generation latencies
 	c = createDefaultConfig(common.QwenModelName, nil)
 	c.Port = 8001
@@ -592,6 +609,18 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--kv-cache-transfer-latency-std-dev", "-35ms",
 				"--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "kv-cache transfer time standard deviation cannot be negative",
+		},
+		{
+			name: "invalid (negative) kv-lease-duration",
+			args: []string{"cmd", "--kv-lease-duration", "-1s",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "kv-lease-duration cannot be negative",
+		},
+		{
+			name: "invalid kv-lease-expired-policy",
+			args: []string{"cmd", "--kv-lease-expired-policy", "recompute",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "invalid kv-lease-expired-policy 'recompute', valid values are 'fail' and 'corrupt'",
 		},
 		{
 			name: "invalid (negative) kv-cache-size",
