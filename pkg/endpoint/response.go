@@ -42,7 +42,9 @@ type ResponseContext interface {
 	UsageData() *api.Usage
 	DisplayModel() string
 	DoRemotePrefill() bool
-	DoRemoteDecode() bool
+	// PrefillKVParams returns the kv_transfer_params of a prefill response, whose
+	// lease starts at the call, and nil when the request is not a prefill.
+	PrefillKVParams() *api.KVTransferParams
 	NumberCachedPromptTokens() int
 	ResponseTokens() *api.Tokenized
 	ReasoningTokenCount() int
@@ -125,8 +127,11 @@ func (respCtx *baseResponseContext) RequestID() string {
 func (respCtx *baseResponseContext) DoRemotePrefill() bool {
 	return respCtx.remotePrefill
 }
-func (respCtx *baseResponseContext) DoRemoteDecode() bool {
-	return respCtx.remoteDecode
+func (respCtx *baseResponseContext) PrefillKVParams() *api.KVTransferParams {
+	if !respCtx.remoteDecode {
+		return nil
+	}
+	return api.BuildPrefillKVTransferParams(respCtx.reqCtx.kvLeaseDuration())
 }
 func (respCtx *baseResponseContext) NumberCachedPromptTokens() int {
 	return respCtx.nCachedPromptTokens

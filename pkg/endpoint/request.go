@@ -20,12 +20,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 	"github.com/valyala/fasthttp"
@@ -81,11 +83,14 @@ type RequestContext interface {
 	Request() Request
 	StartProcessingTime() time.Time
 	tokenize() *api.Error
+	kvLeaseDuration() time.Duration
 	kvCacheOnRequestStart(minHitRate float64) (stats metrics.PrefixCacheQueried, started bool, serverError *api.Error)
 	KVCacheOnTokenGenerated(outputTokens []uint32)
 	KVCacheOnRequestEnd()
 	createToolCalls() ([]api.ToolCall, int, string, error)
 	createStructuredOutput() (*api.Tokenized, string, error)
+	// HandleRequest runs the request. It returns both a response context and an
+	// error for a request that fails after its response has started.
 	HandleRequest() (ResponseContext, *api.Error)
 	// Started reports whether HandleRequest got past the checks that reject a
 	// request before it runs, and so recorded it as started.
@@ -151,6 +156,10 @@ func (b *baseRequestContext) SignalDone() {
 
 func (b *baseRequestContext) StartProcessingTime() time.Time {
 	return b.startProcessing
+}
+
+func (b *baseRequestContext) kvLeaseDuration() time.Duration {
+	return b.runtime.Config().KVLeaseDuration
 }
 
 func (b *baseRequestContext) Started() bool {
@@ -336,6 +345,21 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 			completionTokens += responseTokens.Length()
 		}
 	}
+	// The lease is checked against the arrival time, so time in the waiting queue
+	// does not count.
+	leaseExpired := req.IsKVLeaseExpired(reqCtx.StartProcessingTime())
+	policy := reqCtx.runtime.Config().KVLeaseExpiredPolicy
+	if leaseExpired {
+		reqCtx.logger.V(logging.DEBUG).Info("KV lease ran out before the decode request arrived",
+			"id", req.GetRequestID(), "policy", policy)
+	}
+	if err == nil && leaseExpired && policy == common.KVLeaseExpiredPolicyCorrupt {
+		toolCalls = nil
+		if finishReason == common.ToolsFinishReason {
+			finishReason = common.StopFinishReason
+		}
+		responseTokens, err = reqCtx.corruptedTokens(completionTokens)
+	}
 	if err != nil {
 		prefix := "failed to create response for " + req.AsString() + " "
 		reqCtx.logger.Error(err, prefix)
@@ -370,7 +394,22 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 	respCtx := req.createResponseContext(reqCtx, dispModel, responseTokens, &finishReason,
 		&usageData, sendUsageData, logprobs, toolCalls, reqCtx.runtime.Config().MMEncoderOnly, reqCtx.runtime)
 
+	if leaseExpired && policy == common.KVLeaseExpiredPolicyFail {
+		// A decode whose lease ran out fails with an internal server error.
+		oaiServerError := api.NewError("Internal server error", fasthttp.StatusInternalServerError, nil)
+		return respCtx, &oaiServerError
+	}
 	return respCtx, nil
+}
+
+// corruptedTokens returns n tokens of "!", which stand for the output of a model
+// that decodes from KV blocks of other requests.
+func (reqCtx *baseRequestContext) corruptedTokens(n int) (*api.Tokenized, error) {
+	tokens, strs, err := reqCtx.runtime.GetTokenizer().RenderOutputText("!")
+	if err != nil {
+		return nil, err
+	}
+	return &api.Tokenized{Tokens: slices.Repeat(tokens[:1], n), Strings: slices.Repeat(strs[:1], n)}, nil
 }
 
 // cacheHitThreshold returns the minimum fraction of req's prompt that must be in

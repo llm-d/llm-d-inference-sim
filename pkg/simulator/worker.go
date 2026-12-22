@@ -100,6 +100,12 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	defer s.onResponseProcessingFinished(reqCtx)
 	if err != nil {
+		if respCtx != nil {
+			// The response has started, so a stream gets the error in band.
+			common.WriteToChannel(reqCtx.ResponseChannel(),
+				&endpoint.ResponseInfo{RespCtx: respCtx, Status: endpoint.ResponseStatusCreated, ChoiceIdx: reqCtx.ChoiceIndex()},
+				s.Context.logger)
+		}
 		common.WriteToChannel(reqCtx.ResponseChannel(),
 			&endpoint.ResponseInfo{RespCtx: respCtx, Err: err, ChoiceIdx: reqCtx.ChoiceIndex()},
 			s.Context.logger)

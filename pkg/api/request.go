@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
@@ -98,6 +99,9 @@ type Request interface {
 	// when the field is true, the prefill phase should be done on remote pod,
 	// whereas decode phase is done on local pod, thus this is a decode request
 	IsDoRemotePrefill() bool
+	// IsKVLeaseExpired returns true if this is a decode request and the lease on
+	// its remote KV blocks has run out by the given time
+	IsKVLeaseExpired(at time.Time) bool
 	// ExtractMaxTokens extracts the max tokens from the request:
 	// for chat completions - max_completion_tokens field is used
 	// for text completions - max_tokens field is used
@@ -224,6 +228,9 @@ type KVTransferParams struct {
 	RemotePort int `json:"remote_port"`
 	// TPSize is the tensor parallelism size for KV cache transfer
 	TPSize int `json:"tp_size" default:"1"`
+	// RemoteBlocksExpiryUnixMs is when the lease on the remote blocks runs out, in
+	// Unix milliseconds, 0 when they have no lease.
+	RemoteBlocksExpiryUnixMs int64 `json:"remote_blocks_expiry_unix_ms,omitempty"`
 }
 
 // StreamOptions defines streaming options for streaming requests
@@ -344,6 +351,11 @@ func (b *baseRequest) IsDoRemoteDecode() bool {
 
 func (b *baseRequest) IsDoRemotePrefill() bool {
 	return b.KVParams != nil && b.KVParams.DoRemotePrefill
+}
+
+func (b *baseRequest) IsKVLeaseExpired(at time.Time) bool {
+	return b.IsDoRemotePrefill() && b.KVParams.RemoteBlocksExpiryUnixMs != 0 &&
+		at.UnixMilli() >= b.KVParams.RemoteBlocksExpiryUnixMs
 }
 
 // GetNumberOfCachedPromptTokens returns the number of tokens in the prompt that are

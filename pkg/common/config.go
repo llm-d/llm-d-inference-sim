@@ -45,6 +45,10 @@ const (
 	FailureTypeInvalidRequest = "invalid_request"
 	FailureTypeModelNotFound  = "model_not_found"
 
+	// Policies for a decode request whose KV lease has run out
+	KVLeaseExpiredPolicyFail    = "fail"
+	KVLeaseExpiredPolicyCorrupt = "corrupt"
+
 	StopFinishReason           = "stop"
 	LengthFinishReason         = "length"
 	ToolsFinishReason          = "tool_calls"
@@ -194,6 +198,13 @@ type Configuration struct {
 	// GlobalCacheHitThreshold is the default cache hit threshold (0-1] for all requests.
 	// If a request specifies cache_hit_threshold, it takes precedence over this global value.
 	GlobalCacheHitThreshold float64 `yaml:"global-cache-hit-threshold" json:"global-cache-hit-threshold"`
+
+	// KVLeaseDuration is how long the KV blocks of a prefill stay readable by a
+	// decode request, 0 means without limit
+	KVLeaseDuration time.Duration `yaml:"kv-lease-duration" json:"kv-lease-duration"`
+	// KVLeaseExpiredPolicy is what a decode request gets when it arrives after
+	// the lease in its kv_transfer_params has run out: "fail" or "corrupt"
+	KVLeaseExpiredPolicy string `yaml:"kv-lease-expired-policy" json:"kv-lease-expired-policy"`
 
 	// KVCache groups KV-cache sizing, hashing, and ZMQ event settings. KV-cache
 	// transfer latencies and the global cache-hit threshold are configured
@@ -554,6 +565,7 @@ func NewConfig() *Configuration {
 			ObjectToolCallNotRequiredParamProbability: 50,
 			ToolCallExtraCallProbability:              45,
 		},
+		KVLeaseExpiredPolicy:       KVLeaseExpiredPolicyFail,
 		DPSize:                     1,
 		Rank:                       -1,
 		Dataset:                    DatasetConfig{DatasetTableName: DefaultDSTableName},
@@ -787,6 +799,13 @@ func (c *Configuration) validate() error {
 	// (n × kv-cache-transfer-time-per-token), which depends on the prompt
 	// length n and is unknown at config time. Runtime clamping in
 	// RandomNormDuration handles oversized std-devs.
+
+	if c.KVLeaseDuration < 0 {
+		return errors.New("kv-lease-duration cannot be negative")
+	}
+	if c.KVLeaseExpiredPolicy != KVLeaseExpiredPolicyFail && c.KVLeaseExpiredPolicy != KVLeaseExpiredPolicyCorrupt {
+		return fmt.Errorf("invalid kv-lease-expired-policy '%s', valid values are 'fail' and 'corrupt'", c.KVLeaseExpiredPolicy)
+	}
 
 	if c.Latencies.TimeToGenerateImage < 0 {
 		return errors.New("time to generate image cannot be negative")

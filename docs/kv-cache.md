@@ -106,6 +106,20 @@ Relevant latency flags for disaggregated P/D:
 
 See [configuration.md](configuration.md) for all latency parameters.
 
+### KV lease
+
+vLLM's NIXL connector keeps the KV blocks of a prefill for a limited time (`kv_lease_duration`). When a router holds the decode request for longer, the blocks are gone before decode reads them. With `kv-lease-duration` set, the simulator models this:
+
+- The prefill response carries `remote_blocks_expiry_unix_ms` in its `kv_transfer_params`: the time the response was built plus `kv-lease-duration`, in Unix milliseconds. The router passes it on to the decode request with the rest of the record.
+- The decode instance compares it with the arrival time of a request that sets `do_remote_prefill`. Time the request spends in the decode instance's own waiting queue does not count, since vLLM's decode renews the lease of a request it has received. The decode instance does not need `kv-lease-duration`.
+
+| `kv-lease-expired-policy` | Response to a decode request that arrives after the lease ran out |
+|---|---|
+| `fail` | The error of vLLM v0.35.0 with `kv_load_failure_policy: fail`: status 500, message `Internal server error`. A streaming request gets status 200 and the error as an event of the stream. |
+| `corrupt` | Status 200 with every generated token replaced by `!`, and no tool calls. It stands for vLLM versions before v0.35.0, which can decode from blocks that hold the KV cache of other requests. |
+
+A record without `remote_blocks_expiry_unix_ms` has no lease. The two instances compare wall-clock times, so their clocks must be synchronized to well within the lease duration. The field is specific to the simulator. vLLM's `remote_blocks_expiry_time` is ignored, because it is a time on the prefill host's monotonic clock.
+
 ## ZMQ event emission
 
 When `enable-kvcache` is true and `zmq-endpoint` is set, the simulator publishes KV cache events over a ZMQ PUB socket.
