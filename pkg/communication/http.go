@@ -197,20 +197,13 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 }
 
 // DecisionHandler shares request execution while the engine owns the response format.
-func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
-	build func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any,
+func (c *Communication) DecisionHandler(newProtocol func() endpoint.DecisionProtocol,
 	parseError func(*fasthttp.RequestCtx, error) bool,
 ) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.Config().DisplayModelName}
-		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, build: build, parseError: parseError}, ctx)
+		req := &endpoint.DecisionRequest{Protocol: newProtocol(), DefaultModel: c.Config().DisplayModelName}
+		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, parseError: parseError}, ctx)
 	}
-}
-
-func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
-	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
-		return api.DecisionsResponse{Model: model, Answers: req.DecisionAnswers(), Usage: usage}
-	}, nil)(ctx)
 }
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render

@@ -28,7 +28,6 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
-	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
 // matchedStopNull is the literal JSON null sglang reports in matched_stop
@@ -45,11 +44,11 @@ const objectError = "error"
 // simulated. Readiness is therefore probed at the core's /health/ready,
 // not at sglang's /ready.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
-	handle := comm.DecisionHandler(endpoint.SGLangSystemOneProtocol, systemOneResponse, writeSystemOneParseError)
+	handle := comm.DecisionHandler(newSystemOneProtocol, writeSystemOneParseError)
 	r.POST("/v1/systemone", func(ctx *fasthttp.RequestCtx) {
 		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
 		if err != nil || mediaType != "application/json" {
-			writeSystemOneParseError(ctx, &endpoint.SGLangSystemOneSchemaError{
+			writeSystemOneParseError(ctx, &SGLangSystemOneSchemaError{
 				Type: "value_error", Loc: []any{"header", "content-type"},
 				Msg: "Unsupported Media Type: Only 'application/json' is allowed",
 			})
@@ -59,23 +58,14 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	})
 }
 
-func systemOneResponse(req *endpoint.DecisionRequest, _ string, usage api.OpenAIDecisionUsage) any {
-	// The simulated worker emits a token to drive timing.
-	return endpoint.SGLangSystemOneResponse{
-		Model:   req.DefaultModel,
-		Answers: req.SGLangSystemOneAnswers(),
-		Usage:   api.DecisionUsage{InputTokens: usage.InputTokens},
-	}
-}
-
 func writeSystemOneParseError(ctx *fasthttp.RequestCtx, err error) bool {
-	var schemaErr *endpoint.SGLangSystemOneSchemaError
+	var schemaErr *SGLangSystemOneSchemaError
 	if !errors.As(err, &schemaErr) {
 		return false
 	}
 	body, _ := json.Marshal(struct {
-		Detail []*endpoint.SGLangSystemOneSchemaError `json:"detail"`
-	}{Detail: []*endpoint.SGLangSystemOneSchemaError{schemaErr}})
+		Detail []*SGLangSystemOneSchemaError `json:"detail"`
+	}{Detail: []*SGLangSystemOneSchemaError{schemaErr}})
 	ctx.SetStatusCode(fasthttp.StatusUnprocessableEntity)
 	ctx.SetContentType("application/json")
 	ctx.SetBody(body)

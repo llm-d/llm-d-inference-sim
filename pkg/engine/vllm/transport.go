@@ -17,8 +17,6 @@ limitations under the License.
 package vllm
 
 import (
-	"time"
-
 	"github.com/buaazp/fasthttprouter"
 	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
@@ -27,14 +25,13 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
-	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
 // BindHTTP registers the vLLM-specific HTTP routes on r, on top of the
 // common routes comm's own HTTP server already registers.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
-	r.POST("/v1/systemone", comm.DecisionHandler(endpoint.SystemOneProtocol, systemOneResponse, nil))
-	r.POST("/v1/decisions", comm.HandleDecisions)
+	r.POST("/v1/systemone", comm.DecisionHandler(NewSystemOneProtocol, nil))
+	r.POST("/v1/decisions", comm.DecisionHandler(NewDecisionsProtocol, nil))
 	r.POST("/inference/v1/generate", comm.HandleGenerate)
 	r.POST("/v1/chat/completions/render", comm.HandleChatCompletionsRender)
 	r.POST("/v1/completions/render", comm.HandleTextCompletionsRender)
@@ -52,19 +49,6 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	r.POST("/sleep", comm.HandleSleep)
 	r.POST("/wake_up", comm.HandleWakeUp)
 	r.GET("/is_sleeping", comm.HandleIsSleeping)
-}
-
-func systemOneResponse(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
-	answers, diagnostics := req.SystemOneAnswers()
-	return api.SystemOneResponse{
-		ID:          "decision-" + req.GetRequestID(),
-		Object:      "structured_decision",
-		Created:     time.Now().Unix(),
-		Model:       model,
-		Answers:     answers,
-		Diagnostics: diagnostics,
-		Usage:       usage.DecisionUsage,
-	}
 }
 
 // BindGRPC registers comm as the vLLM gRPC engine service on server.

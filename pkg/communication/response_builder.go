@@ -1109,7 +1109,6 @@ var _ responseBuilder = (*responsesHTTPRespBuilder)(nil)
 type decisionHTTPRespBuilder struct {
 	baseRespBuilder
 	request    *endpoint.DecisionRequest
-	build      func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any
 	parseError func(*fasthttp.RequestCtx, error) bool
 }
 
@@ -1125,7 +1124,7 @@ func (b *decisionHTTPRespBuilder) createResponse(contexts []endpoint.ResponseCon
 		}
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	return b.build(b.request, contexts[0].DisplayModel(), api.OpenAIDecisionUsage{
+	return b.request.Protocol.BuildResponse(b.request, contexts[0].DisplayModel(), api.OpenAIDecisionUsage{
 		DecisionUsage:      api.DecisionUsage{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens},
 		InputTokensDetails: api.InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
 		TotalTokens:        usage.TotalTokens,

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package endpoint
+package sglang
 
 import (
 	"bytes"
@@ -26,54 +26,15 @@ import (
 	"unicode"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
+	"github.com/llm-d/llm-d-inference-sim/pkg/engine/internal/decision"
 )
 
 // SGLangSystemOneResponse is the System One wire format served by SGLang.
 type SGLangSystemOneResponse struct {
-	Model   string                 `json:"model"`
-	Answers SGLangSystemOneAnswers `json:"answers"`
-	Usage   api.DecisionUsage      `json:"usage"`
-}
-
-type SGLangSystemOneAnswer struct {
-	Type          string                     `json:"type"`
-	Noul          *float64                   `json:"noul,omitempty"`
-	Choice        *string                    `json:"choice,omitempty"`
-	Score         *float64                   `json:"score,omitempty"`
-	Confidence    *float64                   `json:"confidence,omitempty"`
-	Legend        map[string]json.RawMessage `json:"legend,omitempty"`
-	Probabilities map[string]float64         `json:"probabilities,omitempty"`
-}
-
-type SGLangSystemOneAnswerEntry struct {
-	ID string `json:"-"`
-	SGLangSystemOneAnswer
-}
-
-// SGLangSystemOneAnswers encodes an object in request order.
-type SGLangSystemOneAnswers []SGLangSystemOneAnswerEntry
-
-func (a SGLangSystemOneAnswers) MarshalJSON() ([]byte, error) {
-	var result bytes.Buffer
-	result.WriteByte('{')
-	for i, entry := range a {
-		if i > 0 {
-			result.WriteByte(',')
-		}
-		key, err := json.Marshal(entry.ID)
-		if err != nil {
-			return nil, err
-		}
-		value, err := json.Marshal(entry.SGLangSystemOneAnswer)
-		if err != nil {
-			return nil, err
-		}
-		result.Write(key)
-		result.WriteByte(':')
-		result.Write(value)
-	}
-	result.WriteByte('}')
-	return result.Bytes(), nil
+	Model   string               `json:"model"`
+	Answers api.SystemOneAnswers `json:"answers"`
+	Usage   api.DecisionUsage    `json:"usage"`
 }
 
 // sglangSystemOneRequest holds raw wire fields for schema-specific diagnostics.
@@ -117,7 +78,27 @@ func validSystemOneText(raw json.RawMessage, optional, nonblank bool) bool {
 	}
 }
 
-func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
+type decisionQuestion struct {
+	id, kind, prompt string
+	values           []any
+	legend           []json.RawMessage
+}
+
+type systemOneProtocol struct {
+	questions   []decisionQuestion
+	input       string
+	sglang      sglangDecisionControls
+	servedModel string
+}
+
+func newSystemOneProtocol() endpoint.DecisionProtocol { return &systemOneProtocol{} }
+func (d *systemOneProtocol) QuestionCount() int       { return len(d.questions) }
+func (d *systemOneProtocol) PromptText(i int) string  { return d.input + "\n" + d.questions[i].prompt }
+func (d *systemOneProtocol) Validate() error {
+	return d.sglang.validate("/v1/systemone", d.servedModel)
+}
+
+func (d *systemOneProtocol) Unmarshal(req *endpoint.DecisionRequest, data []byte) error {
 	d.questions = nil
 	d.sglang = sglangDecisionControls{}
 	var fields map[string]json.RawMessage
@@ -149,7 +130,8 @@ func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
 		return systemOneSchemaError("string_type", "Input should be a valid string", "model")
 	}
 	// SGLang answers with the served model regardless of the requested name.
-	d.Model = d.DefaultModel
+	req.Model = req.DefaultModel
+	d.servedModel = req.DefaultModel
 	d.sglang.requestModel = model
 
 	if wire.state == nil {
@@ -158,7 +140,7 @@ func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
 	if !validSystemOneText(wire.state, false, false) {
 		return systemOneSchemaError("value_error", "State must be a string, object or array", "state")
 	}
-	d.input = decisionText(wire.state)
+	d.input = decision.Text(wire.state)
 
 	if schemaErr := d.sglang.parse(wire); schemaErr != nil {
 		return schemaErr
@@ -167,7 +149,7 @@ func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
 	if wire.questions == nil {
 		return systemOneSchemaError("missing", "Field required", "questions")
 	}
-	questions, err := parseDecisionObject(wire.questions)
+	questions, err := decision.ParseObject(wire.questions)
 	if err != nil {
 		return systemOneSchemaError("dict_type", "Questions must be an object", "questions")
 	}
@@ -185,23 +167,23 @@ func (d *DecisionRequest) parseSGLangSystemOne(data []byte) error {
 	return nil
 }
 
-func parseSGLangSystemOneQuestion(field decisionField) (decisionQuestion, error) {
-	q := decisionQuestion{id: field.key, prompt: string(field.value)}
+func parseSGLangSystemOneQuestion(field decision.Field) (decisionQuestion, error) {
+	q := decisionQuestion{id: field.Key, prompt: string(field.Value)}
 	fail := func(kind, message string, loc ...any) (decisionQuestion, error) {
-		path := []any{"questions", field.key}
+		path := []any{"questions", field.Key}
 		if q.kind != "" {
 			path = append(path, q.kind)
 		}
 		return q, systemOneSchemaError(kind, message, append(path, loc...)...)
 	}
-	questionFields, err := parseDecisionObject(field.value)
+	questionFields, err := decision.ParseObject(field.Value)
 	if err != nil {
 		return fail("dict_type", "Question must be an object")
 	}
 	var tag json.RawMessage
 	for _, field := range questionFields {
-		if field.key == "type" {
-			tag = field.value
+		if field.Key == "type" {
+			tag = field.Value
 			break
 		}
 	}
@@ -216,14 +198,14 @@ func parseSGLangSystemOneQuestion(field decisionField) (decisionQuestion, error)
 
 	var instructions, criteria json.RawMessage
 	for _, f := range questionFields {
-		switch f.key {
+		switch f.Key {
 		case "type":
 		case "instructions":
-			instructions = f.value
+			instructions = f.Value
 		case "criteria":
-			criteria = f.value
+			criteria = f.Value
 		default:
-			return fail("extra_forbidden", "Extra inputs are not permitted", f.key)
+			return fail("extra_forbidden", "Extra inputs are not permitted", f.Key)
 		}
 	}
 	if !validSystemOneText(instructions, true, false) {
@@ -234,7 +216,7 @@ func parseSGLangSystemOneQuestion(field decisionField) (decisionQuestion, error)
 	}
 	switch q.kind {
 	case "choice":
-		options, err := parseDecisionObject(criteria)
+		options, err := decision.ParseObject(criteria)
 		if err != nil {
 			return fail("dict_type", "Choice criteria must be an object", "criteria")
 		}
@@ -247,14 +229,14 @@ func parseSGLangSystemOneQuestion(field decisionField) (decisionQuestion, error)
 		names := make([]string, 0, len(options))
 		q.values = make([]any, 0, len(options))
 		for _, opt := range options {
-			if err := validateSGLangOptionName(opt.key, names); err != nil {
+			if err := validateSGLangOptionName(opt.Key, names); err != nil {
 				return fail("value_error", err.Error(), "criteria")
 			}
-			names = append(names, opt.key)
-			if !validSystemOneText(opt.value, true, false) {
-				return fail("value_error", "Invalid option description", "criteria", opt.key)
+			names = append(names, opt.Key)
+			if !validSystemOneText(opt.Value, true, false) {
+				return fail("value_error", "Invalid option description", "criteria", opt.Key)
 			}
-			q.values = append(q.values, opt.key)
+			q.values = append(q.values, opt.Key)
 		}
 	case "score":
 		if isNullDecisionValue(criteria) || json.Unmarshal(criteria, &q.legend) != nil {
@@ -276,18 +258,18 @@ func parseSGLangSystemOneQuestion(field decisionField) (decisionQuestion, error)
 	case "noul":
 		asksSomething := validSystemOneText(instructions, false, true)
 		if !isNullDecisionValue(criteria) {
-			descriptions, err := parseDecisionObject(criteria)
+			descriptions, err := decision.ParseObject(criteria)
 			if err != nil {
 				return fail("dict_type", "Noul criteria must be an object", "criteria")
 			}
 			for _, f := range descriptions {
-				if f.key != "true" && f.key != "false" {
-					return fail("extra_forbidden", "Extra inputs are not permitted", "criteria", f.key)
+				if f.Key != "true" && f.Key != "false" {
+					return fail("extra_forbidden", "Extra inputs are not permitted", "criteria", f.Key)
 				}
-				if !validSystemOneText(f.value, true, false) {
-					return fail("value_error", "Invalid noul description", "criteria", f.key)
+				if !validSystemOneText(f.Value, true, false) {
+					return fail("value_error", "Invalid noul description", "criteria", f.Key)
 				}
-				asksSomething = asksSomething || validSystemOneText(f.value, false, true)
+				asksSomething = asksSomething || validSystemOneText(f.Value, false, true)
 			}
 		}
 		if !asksSomething {
@@ -384,21 +366,21 @@ func validateSGLangOptionName(name string, previous []string) error {
 
 // SGLangSystemOneAnswers keeps the engine-specific wire shape separate while
 // using the same deterministic synthetic probabilities as the vLLM endpoint.
-func (d *DecisionRequest) SGLangSystemOneAnswers() SGLangSystemOneAnswers {
-	answers := make(SGLangSystemOneAnswers, 0, len(d.questions))
+func (d *systemOneProtocol) SGLangSystemOneAnswers() api.SystemOneAnswers {
+	answers := make(api.SystemOneAnswers, 0, len(d.questions))
 	for _, q := range d.questions {
-		p := decisionProbabilities(len(q.values))
-		answer := SGLangSystemOneAnswer{Type: q.kind}
+		p := decision.Probabilities(len(q.values))
+		answer := api.SystemOneAnswer{Type: q.kind}
 		if q.kind == "noul" {
 			answer.Noul = &p[0]
-			answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
+			answers = append(answers, api.SystemOneAnswerEntry{ID: q.id, SystemOneAnswer: answer})
 			continue
 		}
 		answer.Probabilities = make(map[string]float64, len(p))
 		for i, value := range q.values {
 			answer.Probabilities[value.(string)] = p[i]
 		}
-		top, confidence := systemOneConfidence(p, 1)
+		top, confidence := decision.Confidence(p, 1)
 		if q.kind == "choice" {
 			choice := q.values[top].(string)
 			answer.Choice = &choice
@@ -412,7 +394,16 @@ func (d *DecisionRequest) SGLangSystemOneAnswers() SGLangSystemOneAnswers {
 			answer.Score = &score
 		}
 		answer.Confidence = &confidence
-		answers = append(answers, SGLangSystemOneAnswerEntry{ID: q.id, SGLangSystemOneAnswer: answer})
+		answers = append(answers, api.SystemOneAnswerEntry{ID: q.id, SystemOneAnswer: answer})
 	}
 	return answers
+}
+
+func (d *systemOneProtocol) BuildResponse(req *endpoint.DecisionRequest, _ string, usage api.OpenAIDecisionUsage) any {
+	// The simulated worker emits a token to drive timing.
+	return SGLangSystemOneResponse{
+		Model:   req.DefaultModel,
+		Answers: d.SGLangSystemOneAnswers(),
+		Usage:   api.DecisionUsage{InputTokens: usage.InputTokens},
+	}
 }
