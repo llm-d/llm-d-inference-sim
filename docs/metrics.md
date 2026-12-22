@@ -79,7 +79,7 @@ Currently supported are the following metrics:
 | sglang:max_total_num_tokens | Maximum total number of tokens in the KV cache pool |
 | sglang:page_size | KV cache page size in tokens |
 | sglang:num_pages | Number of KV cache pages |
-| sglang:cache_hit_rate | The prefix cache hit rate |
+| sglang:cache_hit_rate | The prefix cache hit rate of the last prompt looked up. SGLang reports the rate of its last prefill batch |
 | sglang:cached_tokens_total | Number of cached prompt tokens, labeled by `cache_source` |
 
 The bucket boundaries of the three request-latency histograms are the defaults of SGLang's
