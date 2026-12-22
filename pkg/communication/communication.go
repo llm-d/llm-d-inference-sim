@@ -33,6 +33,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/soheilhy/cmux"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
 )
 
 type Communication struct {
@@ -47,6 +48,9 @@ type Communication struct {
 	stopping atomic.Bool
 
 	pb.UnimplementedVllmEngineServer
+
+	// nil when no gRPC server is bound
+	healthServer *health.Server
 
 	// transport is the active engine, set when the HTTP server is built. Error
 	// bodies are built through it, since their wire format is engine-specific.
@@ -249,6 +253,9 @@ func (c *Communication) Start(ctx context.Context, transport Transport) error {
 		served := c.served()
 		for _, rank := range served {
 			rank.stopping.Store(true)
+		}
+		if c.healthServer != nil {
+			c.healthServer.Shutdown()
 		}
 
 		// Wait for all in-flight requests to finish before tearing down the servers.

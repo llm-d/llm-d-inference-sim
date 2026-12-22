@@ -116,5 +116,5 @@ The `Generate` submits a generation request. Supports streaming responses and st
 The `GetModelInfo` retrieves metadata about the currently loaded model.<br>
 The `HealthCheck` reports the server as healthy while it is running.
 
-The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `SERVING` for the empty service name and for `vllm.grpc.engine.VllmEngine` until the server stops, and fails with `NOT_FOUND` for any other name.
+The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `SERVING` for the empty service name and for `vllm.grpc.engine.VllmEngine`, and `NOT_SERVING` for both once shutdown starts; any other name fails with `NOT_FOUND`.
 
