@@ -23,6 +23,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/vmihailenco/msgpack/v5"
+	"golang.org/x/sync/errgroup"
 )
 
 type EventAction int
@@ -103,6 +104,14 @@ type KVEventSender struct {
 	logger        logr.Logger
 	dpRank        int
 	replayer      *kvEventsReplayer // nil when replay is disabled
+	delayed       chan delayedBatch // nil when publishDelay is 0
+}
+
+// delayedBatch is a prepared event batch that is sent once due.
+type delayedBatch struct {
+	due     time.Time
+	seq     uint64
+	payload []byte
 }
 
 func NewKVEventSender(publisher *common.Publisher, topic string, ch common.Channel[Event], maxBatchSize int,
@@ -126,6 +135,23 @@ func NewKVEventSender(publisher *common.Publisher, topic string, ch common.Chann
 }
 
 func (s *KVEventSender) Run(ctx context.Context) error {
+	if s.publishDelay <= 0 {
+		return s.batchAndPublish(ctx)
+	}
+	// Delayed batches are sent from a second goroutine, so the delays of
+	// consecutive batches overlap. The queue holds as many full batches as the
+	// event channel holds events; when it is full, batching waits for room.
+	s.delayed = make(chan delayedBatch, max(1, cap(s.eventChan.Channel)/s.maxBatchSize))
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		defer close(s.delayed)
+		return s.batchAndPublish(ctx)
+	})
+	g.Go(func() error { return s.sendDelayed(ctx) })
+	return g.Wait()
+}
+
+func (s *KVEventSender) batchAndPublish(ctx context.Context) error {
 	var timer *time.Timer
 	var timerCh <-chan time.Time
 	if s.flushInterval > 0 {
@@ -233,14 +259,30 @@ func (s *KVEventSender) publishHelper(ctx context.Context) error {
 	}
 
 	if s.publishDelay > 0 {
-		timer := time.NewTimer(s.publishDelay)
+		select {
+		case s.delayed <- delayedBatch{due: time.Now().Add(s.publishDelay), seq: seq, payload: payload}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	return s.publisher.SendEvent(ctx, s.topic, seq, payload)
+}
+
+// sendDelayed sends the delayed batches in order, each once it is due.
+func (s *KVEventSender) sendDelayed(ctx context.Context) error {
+	for batch := range s.delayed {
+		timer := time.NewTimer(time.Until(batch.due))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
+		if err := s.publisher.SendEvent(ctx, s.topic, batch.seq, batch.payload); err != nil {
+			return err
+		}
 	}
-
-	return s.publisher.SendEvent(ctx, s.topic, seq, payload)
+	return nil
 }
