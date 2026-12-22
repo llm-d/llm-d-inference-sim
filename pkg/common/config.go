@@ -82,9 +82,9 @@ const (
 )
 
 var (
-	// StreamFailureTypes lists the mid-stream failure types, sorted so that a
-	// seeded run draws the same sequence of types.
-	StreamFailureTypes = []string{
+	// ValidStreamFailureTypes lists the mid-stream failure types, sorted so that
+	// a seeded run draws the same sequence of types.
+	ValidStreamFailureTypes = []string{
 		StreamFailureTypeAbort, StreamFailureTypeDisconnect, StreamFailureTypeErrorEvent, StreamFailureTypeStall,
 	}
 
@@ -94,6 +94,7 @@ var (
 		ToolsFinishReason,
 		RemoteDecodeFinishReason,
 		CacheThresholdFinishReason,
+		AbortFinishReason,
 	}
 
 	ValidFinishReasons = map[string]struct{}{
@@ -102,6 +103,7 @@ var (
 		ToolsFinishReason:          {},
 		RemoteDecodeFinishReason:   {},
 		CacheThresholdFinishReason: {},
+		AbortFinishReason:          {},
 	}
 )
 
@@ -927,9 +929,9 @@ func (c *Configuration) validate() error {
 		return errors.New("stream failure injection rate should be between 0 and 100")
 	}
 	for _, ft := range c.StreamFailureTypes {
-		if !slices.Contains(StreamFailureTypes, ft) {
+		if !slices.Contains(ValidStreamFailureTypes, ft) {
 			return fmt.Errorf("invalid stream failure type '%s', valid types are: %s", ft,
-				strings.Join(StreamFailureTypes, ", "))
+				strings.Join(ValidStreamFailureTypes, ", "))
 		}
 	}
 	if c.StreamFailureAfterTokens < 1 {

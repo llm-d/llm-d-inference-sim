@@ -56,8 +56,26 @@ var _ = Describe("X-Stream-Failure", func() {
 		first, second := &api.ChatCompletionsRequest{}, &api.ChatCompletionsRequest{}
 		Expect(applyStreamFailureHeader(first, "abort;after=3;id=unit-once")).To(BeNil())
 		Expect(applyStreamFailureHeader(second, "abort;after=3;id=unit-once")).To(BeNil())
-		Expect(first.StreamFailure()).To(Equal(&api.StreamFailure{Type: common.StreamFailureTypeAbort, AfterTokens: 3}))
+		Expect(first.StreamFailure()).To(Equal(&api.StreamFailure{Type: common.StreamFailureTypeAbort, AfterTokens: 3,
+			HeaderValue: "abort;after=3;id=unit-once"}))
 		Expect(second.StreamFailure()).To(BeNil())
+	})
+
+	It("should give a released value to the next request that carries it", func() {
+		first, second := &api.ChatCompletionsRequest{}, &api.ChatCompletionsRequest{}
+		Expect(applyStreamFailureHeader(first, "abort;after=3;id=unit-release")).To(BeNil())
+		releaseStreamFailure(first.StreamFailure())
+		Expect(applyStreamFailureHeader(second, "abort;after=3;id=unit-release")).To(BeNil())
+		Expect(second.StreamFailure()).NotTo(BeNil())
+	})
+
+	It("should not release anything for a failure drawn from the configuration", func() {
+		Expect(applyStreamFailureHeader(&api.ChatCompletionsRequest{}, "abort;after=3;id=unit-drawn")).To(BeNil())
+		releaseStreamFailure(&api.StreamFailure{Type: common.StreamFailureTypeAbort, AfterTokens: 3})
+		releaseStreamFailure(nil)
+		req := &api.ChatCompletionsRequest{}
+		Expect(applyStreamFailureHeader(req, "abort;after=3;id=unit-drawn")).To(BeNil())
+		Expect(req.StreamFailure()).To(BeNil())
 	})
 
 	It("should answer an invalid value with a 400", func() {
@@ -65,5 +83,40 @@ var _ = Describe("X-Stream-Failure", func() {
 		Expect(err).NotTo(BeNil())
 		Expect(err.Code).To(Equal(400))
 		Expect(err.Message).To(Equal(`Invalid X-Stream-Failure header value "abort": missing after=<N>`))
+	})
+})
+
+var _ = Describe("streamFailureValues", func() {
+	It("should take a value once until it is released", func() {
+		values := newStreamFailureValues(4)
+		Expect(values.take("a")).To(BeTrue())
+		Expect(values.take("a")).To(BeFalse())
+		values.release("a")
+		Expect(values.take("a")).To(BeTrue())
+		// Releasing a value no request holds changes nothing.
+		values.release("b")
+		Expect(values.take("a")).To(BeFalse())
+	})
+
+	It("should forget the oldest value once the limit is reached", func() {
+		values := newStreamFailureValues(2)
+		Expect(values.take("a")).To(BeTrue())
+		Expect(values.take("b")).To(BeTrue())
+		Expect(values.take("c")).To(BeTrue())
+		Expect(values.values).To(Equal([]string{"b", "c"}))
+		Expect(values.take("a")).To(BeTrue())
+		Expect(values.take("c")).To(BeFalse())
+		Expect(values.taken).To(HaveLen(2))
+	})
+
+	It("should keep the order of the other values when one is released", func() {
+		values := newStreamFailureValues(3)
+		for _, value := range []string{"a", "b", "c"} {
+			Expect(values.take(value)).To(BeTrue())
+		}
+		values.release("b")
+		Expect(values.take("d")).To(BeTrue())
+		Expect(values.take("e")).To(BeTrue())
+		Expect(values.values).To(Equal([]string{"c", "d", "e"}))
 	})
 })

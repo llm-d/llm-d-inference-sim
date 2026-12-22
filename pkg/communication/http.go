@@ -425,14 +425,6 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		req.SetCacheThresholdFinishReason(parsedValue)
 	}
 
-	if value := string(ctx.Request.Header.Peek(XStreamFailureHeader)); value != "" && req.IsStream() &&
-		endpoint.AcceptsStreamFailure(req) {
-		if errToSend := applyStreamFailureHeader(req, value); errToSend != nil {
-			c.sendError(ctx, errToSend, false)
-			return
-		}
-	}
-
 	headerOverride, _ := strconv.ParseBool(string(ctx.Request.Header.Peek(XSendImageHeader)))
 	req.SetSendImage(c.runtime.ShouldSendImage(headerOverride))
 
@@ -461,8 +453,16 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	defer func() {
 		if !handedOff {
 			abort()
+			releaseStreamFailure(req.StreamFailure())
 		}
 	}()
+	if value := string(ctx.Request.Header.Peek(XStreamFailureHeader)); value != "" && req.IsStream() &&
+		req.AcceptsStreamFailure() {
+		if errToSend := applyStreamFailureHeader(req, value); errToSend != nil {
+			c.sendError(ctx, errToSend, false)
+			return
+		}
+	}
 	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(path)) && setsEmptyModel(ctx.Request.Body()) {
 		errToSend := api.NewError("The model `` does not exist.", fasthttp.StatusNotFound, nil)
 		c.sendError(ctx, &errToSend, false)
@@ -500,6 +500,7 @@ func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Ch
 	respBuilder responseBuilder, numChoices int, failure *api.StreamFailure, abort context.CancelFunc) bool {
 	first := <-channel.Channel
 	if first != nil && first.Err != nil {
+		releaseStreamFailure(failure)
 		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(string(ctx.Path()))) {
 			c.sendError(ctx, first.Err, false)
 			return false

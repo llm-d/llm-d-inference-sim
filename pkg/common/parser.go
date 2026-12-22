@@ -338,7 +338,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	streamFailureTypes := GetParamValueFromArgs("stream-failure-types")
 	var dummyStreamFailureTypes multiString
 	f.Var(&dummyStreamFailureTypes, "stream-failure-types",
-		"List of mid-stream failure types to inject ("+strings.Join(StreamFailureTypes, ", ")+")")
+		"List of mid-stream failure types to inject ("+strings.Join(ValidStreamFailureTypes, ", ")+")")
 	f.Lookup("stream-failure-types").NoOptDefVal = dummy
 	f.Lookup("stream-failure-types").DefValue = ""
 	f.IntVar(&config.StreamFailureAfterTokens, "stream-failure-after-tokens", config.StreamFailureAfterTokens,

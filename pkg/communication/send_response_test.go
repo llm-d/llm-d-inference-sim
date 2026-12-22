@@ -358,6 +358,27 @@ var _ = Describe("handleStream first-response error", func() {
 		Expect(frames[0]).To(ContainSubstring("waiting requests queue is full"))
 		Expect(frames[1]).To(Equal("data: [DONE]"))
 	})
+
+	DescribeTable("gives back the X-Stream-Failure value of the failed request",
+		func(inBand bool, value string) {
+			transport := &streamErrorRecorder{inBand: inBand}
+			c := &Communication{logger: klog.Background(), transport: transport}
+			req := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(req, value)).To(BeNil())
+			httpCtx := newCompletionsRequestCtx("")
+			if c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+				req.StreamFailure(), func() {}) {
+				_, err := io.ReadAll(httpCtx.Response.BodyStream())
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			retry := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(retry, value)).To(BeNil())
+			Expect(retry.StreamFailure()).NotTo(BeNil())
+		},
+		Entry("with an error status", false, "abort;after=2;id=unit-first-error-status"),
+		Entry("with an error frame", true, "abort;after=2;id=unit-first-error-frame"),
+	)
 })
 
 // The choices of one request can end with different finish reasons: under a

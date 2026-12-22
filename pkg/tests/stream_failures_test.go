@@ -186,6 +186,15 @@ var _ = Describe("Mid-stream failures", func() {
 			Expect(result.readErr).To(MatchError(context.DeadlineExceeded))
 		})
 
+		It("should not use a value up on a request rejected before its stream starts", func() {
+			client := startServer()
+			value := "abort;after=2;id=rejected-" + currentEngine
+			body := fmt.Sprintf(`{"model": "no-such-model", "stream": true, "messages": [{"role": "user", "content": "%s"}]}`,
+				prompt)
+			Expect(post(client, "/v1/chat/completions", body, value, 5*time.Second).status).To(Equal(http.StatusNotFound))
+			Expect(chat(client, value).finishReasons()).To(Equal([]string{common.AbortFinishReason}))
+		})
+
 		It("should fail a text completion too", func() {
 			result := post(startServer(), "/v1/completions", textBody, "error_event;after=2;id=text-"+currentEngine, 5*time.Second)
 			Expect(result.tokens()).To(Equal([]string{"one ", "two "}))
@@ -236,6 +245,31 @@ var _ = Describe("Mid-stream failures", func() {
 			Expect(string(result.body)).To(ContainSubstring(`"finish_reason":"stop"`))
 			// The value was not used up by the request it did not apply to.
 			Expect(chat(client, "abort;after=2;id=unary").finishReasons()).To(Equal([]string{common.AbortFinishReason}))
+		})
+
+		It("should not use a value up on a request failed by --failure-injection-rate", func() {
+			client := startServer("--failure-injection-rate", "100", "--failure-types", common.FailureTypeRateLimit)
+			Expect(chat(client, "abort;after=2;id=injected").status).To(Equal(http.StatusTooManyRequests))
+			resp := postAdminConfig(client, `{"failure-injection-rate": 0}`)
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			Expect(chat(client, "abort;after=2;id=injected").finishReasons()).To(Equal([]string{common.AbortFinishReason}))
+		})
+
+		It("should report the abort finish reason at 0 in fake metrics that leave it out", func() {
+			client := startServer("--fake-metrics", `{"request-success-total":{"stop":2}}`)
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(
+					`vllm:request_success_total{finished_reason="abort",model_name="%s"} 0`, common.TestModelName)))
+			})
+		})
+
+		It("should accept the abort finish reason in fake metrics", func() {
+			client := startServer("--fake-metrics", `{"request-success-total":{"stop":2,"abort":1}}`)
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(
+					`vllm:request_success_total{finished_reason="abort",model_name="%s"} 1`, common.TestModelName)))
+			})
 		})
 
 		It("should count an aborted request as finished with the abort reason", func() {

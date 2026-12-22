@@ -379,7 +379,7 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	}
 	// A request the check above fails is never also failed mid-stream. One
 	// that carries a mid-stream failure already got it from a request header.
-	if req.IsStream() && req.StreamFailure() == nil && endpoint.AcceptsStreamFailure(req) {
+	if req.IsStream() && req.StreamFailure() == nil && req.AcceptsStreamFailure() {
 		req.SetStreamFailure(getStreamFailure(s.Context.Config(), s.Context.Random))
 	}
 

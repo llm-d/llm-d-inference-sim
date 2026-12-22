@@ -23,16 +23,6 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
-// AcceptsStreamFailure reports whether req is a chat or text completion, the
-// requests a mid-stream failure applies to when they are streamed.
-func AcceptsStreamFailure(req Request) bool {
-	switch req.(type) {
-	case *ChatCompletionsRequest, *TextCompletionsParsedRequest, *TextCompletionsRequest:
-		return true
-	}
-	return false
-}
-
 // applyStreamAbort makes a response that req's abort failure applies to end
 // after its first AfterTokens tokens, with the abort finish reason.
 func applyStreamAbort(req api.Request, respCtx ResponseContext) {

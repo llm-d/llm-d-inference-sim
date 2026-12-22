@@ -88,7 +88,7 @@ func getStreamFailure(config *common.Configuration, random *common.Random) *api.
 	}
 	types := config.StreamFailureTypes
 	if len(types) == 0 {
-		types = common.StreamFailureTypes
+		types = common.ValidStreamFailureTypes
 	}
 	failure := api.StreamFailure{
 		Type:        types[random.RandomInt(0, len(types)-1)],

@@ -414,6 +414,10 @@ func startServerHelper(ctx context.Context, mode string, args []string, envs map
 		listener.Close() //nolint:errcheck
 		s.Stop()
 	})
+	// Registered after the cleanup above, so that it runs first: cancelling
+	// ctx shuts the server down, which also ends a stalled stream.
+	ctx, cancel := context.WithCancel(ctx)
+	ginkgo.DeferCleanup(cancel)
 
 	// start the http server
 	go func() {

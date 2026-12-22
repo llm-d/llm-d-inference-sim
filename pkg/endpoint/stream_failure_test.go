@@ -115,9 +115,11 @@ var _ = Describe("stream abort", func() {
 	})
 
 	It("should accept only chat and text completions", func() {
-		Expect(AcceptsStreamFailure(&ChatCompletionsRequest{})).To(BeTrue())
-		Expect(AcceptsStreamFailure(&TextCompletionsParsedRequest{})).To(BeTrue())
-		Expect(AcceptsStreamFailure(&MessagesRequest{})).To(BeFalse())
-		Expect(AcceptsStreamFailure(&ResponsesRequest{})).To(BeFalse())
+		Expect((&ChatCompletionsRequest{}).AcceptsStreamFailure()).To(BeTrue())
+		Expect((&TextCompletionsParsedRequest{}).AcceptsStreamFailure()).To(BeTrue())
+		Expect((&TextCompletionsRequest{}).AcceptsStreamFailure()).To(BeTrue())
+		Expect((&MessagesRequest{}).AcceptsStreamFailure()).To(BeFalse())
+		Expect((&ResponsesRequest{}).AcceptsStreamFailure()).To(BeFalse())
+		Expect((&GenerateRequest{}).AcceptsStreamFailure()).To(BeFalse())
 	})
 })

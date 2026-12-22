@@ -146,7 +146,7 @@ var _ = Describe("Failures", func() {
 				Expect(failure.AfterTokens).To(Equal(3))
 				seen[failure.Type] = true
 			}
-			Expect(seen).To(HaveLen(len(common.StreamFailureTypes)))
+			Expect(seen).To(HaveLen(len(common.ValidStreamFailureTypes)))
 		})
 
 		It("should draw only the configured types and a token count in the configured range", func() {

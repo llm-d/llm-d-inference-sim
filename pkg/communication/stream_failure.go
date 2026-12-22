@@ -34,13 +34,58 @@ import (
 
 // XStreamFailureHeader makes a streamed chat or text completion fail
 // mid-stream: "<type>;after=<N>", with an optional ";id=<text>" that only tells
-// one value from another. Each value fails only the first request that carries it.
+// one value from another. Each value fails only the first accepted request
+// that carries it.
 const XStreamFailureHeader = "X-Stream-Failure"
 
-// seenStreamFailures holds the X-Stream-Failure values that have been applied
-// to a request. It is shared by every server in the process, so a retry with
+// maxStreamFailureValues is the number of X-Stream-Failure values remembered.
+// Once it is reached, a new value pushes out the oldest one, which fails a
+// request again if it comes back.
+const maxStreamFailureValues = 1024
+
+// streamFailureValues holds the X-Stream-Failure values that requests have
+// taken, oldest first, up to a limit.
+type streamFailureValues struct {
+	mu     sync.Mutex
+	limit  int
+	values []string
+	taken  map[string]struct{}
+}
+
+func newStreamFailureValues(limit int) *streamFailureValues {
+	return &streamFailureValues{limit: limit, taken: make(map[string]struct{})}
+}
+
+// take records value and reports whether no request holds it already.
+func (v *streamFailureValues) take(value string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.taken[value]; ok {
+		return false
+	}
+	if len(v.values) == v.limit {
+		delete(v.taken, v.values[0])
+		v.values = v.values[1:]
+	}
+	v.values = append(v.values, value)
+	v.taken[value] = struct{}{}
+	return true
+}
+
+// release forgets value, so that the next request carrying it takes it.
+func (v *streamFailureValues) release(value string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.taken[value]; !ok {
+		return
+	}
+	delete(v.taken, value)
+	v.values = slices.DeleteFunc(v.values, func(s string) bool { return s == value })
+}
+
+// seenStreamFailures is shared by every server in the process, so a retry with
 // the same value goes through whichever rank or port receives it.
-var seenStreamFailures sync.Map
+var seenStreamFailures = newStreamFailureValues(maxStreamFailureValues)
 
 // errStreamFailureDisconnect closes the pipe of a stream that an injected
 // failure cuts off, which makes fasthttp drop the connection instead of ending
@@ -51,9 +96,9 @@ var errStreamFailureDisconnect = errors.New("injected mid-stream disconnect")
 func parseStreamFailureHeader(value string) (*api.StreamFailure, error) {
 	parts := strings.Split(value, ";")
 	failure := api.StreamFailure{Type: strings.TrimSpace(parts[0])}
-	if !slices.Contains(common.StreamFailureTypes, failure.Type) {
+	if !slices.Contains(common.ValidStreamFailureTypes, failure.Type) {
 		return nil, fmt.Errorf("unknown failure type %q, valid types are: %s", failure.Type,
-			strings.Join(common.StreamFailureTypes, ", "))
+			strings.Join(common.ValidStreamFailureTypes, ", "))
 	}
 	for _, part := range parts[1:] {
 		key, val, _ := strings.Cut(strings.TrimSpace(part), "=")
@@ -76,7 +121,7 @@ func parseStreamFailureHeader(value string) (*api.StreamFailure, error) {
 }
 
 // applyStreamFailureHeader sets the mid-stream failure that an X-Stream-Failure
-// value asks for on req, unless an earlier request carried the same value.
+// value asks for on req, unless another request holds the same value.
 func applyStreamFailureHeader(req api.Request, value string) *api.Error {
 	failure, err := parseStreamFailureHeader(value)
 	if err != nil {
@@ -84,10 +129,20 @@ func applyStreamFailureHeader(req api.Request, value string) *api.Error {
 			fasthttp.StatusBadRequest, nil)
 		return &errToSend
 	}
-	if _, seen := seenStreamFailures.LoadOrStore(value, struct{}{}); !seen {
+	if seenStreamFailures.take(value) {
+		failure.HeaderValue = value
 		req.SetStreamFailure(failure)
 	}
 	return nil
+}
+
+// releaseStreamFailure gives back the X-Stream-Failure value that failure came
+// from, if any, for a request rejected before its stream started, so that a
+// retry carrying the value is still cut.
+func releaseStreamFailure(failure *api.StreamFailure) {
+	if failure != nil && failure.HeaderValue != "" {
+		seenStreamFailures.release(failure.HeaderValue)
+	}
 }
 
 // failStream ends a stream with an injected failure of the given type. It
