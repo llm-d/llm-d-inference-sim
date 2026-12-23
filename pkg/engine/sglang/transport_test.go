@@ -194,3 +194,15 @@ var _ = Describe("chat return_token_ids", func() {
 		Expect(New().ChatReturnTokenIDs()).To(BeFalse())
 	})
 })
+
+// sglang does not read X-Request-Id.
+var _ = Describe("request ID header", func() {
+	DescribeTable("should be read without --enable-request-id-headers",
+		func(route api.ErrorRoute, expected bool) {
+			Expect(New().ReadsRequestIDHeader(route)).To(Equal(expected))
+		},
+		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, false),
+		Entry("the Messages API", api.ErrorRouteMessages, false),
+		Entry("the Responses API", api.ErrorRouteResponses, false),
+	)
+})

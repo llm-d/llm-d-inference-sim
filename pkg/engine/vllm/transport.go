@@ -155,6 +155,12 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 // EmptyModelNotFound is false: vLLM serves an empty model as the served model.
 func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
+// ReadsRequestIDHeader is false only for the Responses API, whose ID vLLM takes
+// from the request_id body field.
+func (Engine) ReadsRequestIDHeader(route api.ErrorRoute) bool {
+	return route != api.ErrorRouteResponses
+}
+
 // QueueFullStatus is 429. vLLM has no waiting-queue limit, so the status is the
 // simulator's own.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }

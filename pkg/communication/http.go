@@ -157,9 +157,10 @@ func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
 	return server, errCh, nil
 }
 
-// getRequestID retrieves the request ID from the X-Request-Id header or generates a new one if not present
+// getRequestID retrieves the request ID from the X-Request-Id header, if the engine or
+// --enable-request-id-headers has it read, or generates a new one
 func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
-	if c.runtime.Config().EnableRequestIDHeaders {
+	if c.runtime.Config().EnableRequestIDHeaders || c.transport.ReadsRequestIDHeader(errorRoute(string(ctx.Path()))) {
 		requestID := string(ctx.Request.Header.Peek(RequestIDHeader))
 		if requestID != "" {
 			return requestID

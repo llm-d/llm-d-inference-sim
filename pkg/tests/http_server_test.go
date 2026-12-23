@@ -520,6 +520,35 @@ var _ = Describe("Server", forEachEngine(func() {
 					Expect(resp["id"]).To(Equal("cmpl-body-test-998"))
 				},
 			),
+			Entry("uses request ID in response body ID field without the response header on vLLM only",
+				false,
+				"/v1/chat/completions",
+				`{"messages": [{"role": "user", "content": "Hello"}], "model": "`+common.TestModelName+`", "max_tokens": 20}`,
+				"body-test-997",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					if currentEngine == vllmEngine {
+						Expect(resp["id"]).To(Equal("chatcmpl-body-test-997"))
+					} else {
+						Expect(resp["id"]).NotTo(Equal("chatcmpl-body-test-997"))
+					}
+				},
+			),
+			Entry("generates the responses API ID when the header is disabled",
+				false,
+				"/v1/responses",
+				`{"input": "Hello", "model": "`+common.TestModelName+`"}`,
+				"body-test-996",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					Expect(resp["id"]).To(HavePrefix("resp_"))
+					Expect(resp["id"]).NotTo(Equal("resp_body-test-996"))
+				},
+			),
 		)
 	})
 
@@ -1351,8 +1380,7 @@ func TestDecisionAPI(t *testing.T) {
 		resp, _, result := postDecisionRequest(t, client, "/v1/systemone", body,
 			map[string]string{communication.RequestIDHeader: "header-id"})
 		g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		g.Expect(result["id"]).To(HavePrefix("decision-"))
-		g.Expect(result["id"]).NotTo(BeElementOf("decision-", "decision-body-id", "decision-header-id"))
+		g.Expect(result["id"]).To(Equal("decision-header-id"))
 		g.Expect(resp.Header).NotTo(HaveKey(communication.RequestIDHeader))
 	})
 
