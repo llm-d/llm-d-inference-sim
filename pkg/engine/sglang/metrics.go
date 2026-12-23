@@ -241,8 +241,8 @@ type sglangMetricsAdapter struct {
 	nQueuedReqs  int64
 	nRunningReqs int64
 
-	// Cumulative prefix-cache tallies behind cache_hit_rate, mutated only by
-	// the prefix-cache updater goroutine.
+	// The prefix-cache tallies of a fake-metrics configuration, behind
+	// cache_hit_rate, mutated only by the prefix-cache updater goroutine.
 	nCachedTokens  int64
 	nQueriedTokens int64
 
@@ -442,7 +442,7 @@ func (m *sglangMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChan
 }
 
 // prefix cache lookup
-// - update the cached-token counter and the cumulative hit rate
+// - update the cached-token counter and the hit rate
 //
 // Not reached while the KV cache is off.
 func (m *sglangMetricsAdapter) OnPrefixCacheQueried(ev metrics.PrefixCacheQueried) {
@@ -579,20 +579,20 @@ func (m *sglangMetricsAdapter) updateKVCacheUsage(upd metrics.GaugeUpdate) {
 	}
 }
 
-// updatePrefixCache accumulates a lookup's token counts, or on a reset replaces
-// the tallies with absolute ones and restamps the cached-token counter. Either
-// way the cumulative hit rate is republished, which sglang reports over the
-// whole run rather than per query.
+// updatePrefixCache adds a lookup's cached tokens to the cached-token counter and
+// publishes its hit rate, as sglang reports the rate of the last prefill batch.
+// On a reset it replaces the tallies with absolute ones, restamps the counter
+// and publishes the rate of the two tallies.
 func (m *sglangMetricsAdapter) updatePrefixCache(upd prefixCacheUpdate) {
 	model := m.config.DisplayModelName
+	var cached, queried int64
 
 	switch {
 	case upd.query != nil && m.fake.Load() == nil:
 		if upd.query.cached > 0 {
 			m.cachedTokensTotal.WithLabelValues(model, cacheSourceTotal).Add(float64(upd.query.cached))
 		}
-		m.nCachedTokens += int64(upd.query.cached)
-		m.nQueriedTokens += int64(upd.query.queried)
+		cached, queried = int64(upd.query.cached), int64(upd.query.queried)
 	case upd.reset != nil && m.fake.Load() != nil:
 		// The tallies are the adapter's record of both, so an update naming one
 		// of the pair leaves the other where it was.
@@ -604,13 +604,14 @@ func (m *sglangMetricsAdapter) updatePrefixCache(upd prefixCacheUpdate) {
 		}
 		m.cachedTokensTotal.Reset()
 		m.cachedTokensTotal.WithLabelValues(model, cacheSourceTotal).Add(float64(m.nCachedTokens))
+		cached, queried = m.nCachedTokens, m.nQueriedTokens
 	default:
 		return
 	}
 
 	rate := float64(0)
-	if m.nQueriedTokens > 0 {
-		rate = float64(m.nCachedTokens) / float64(m.nQueriedTokens)
+	if queried > 0 {
+		rate = float64(cached) / float64(queried)
 	}
 	m.cacheHitRate.WithLabelValues(model).Set(rate)
 }
