@@ -49,6 +49,18 @@ func ptrInt(v int) *int { return &v }
 // full control of the channel's occupancy and lets it drive worker-side
 // processing (sim.processRequest) explicitly, one call at a time.
 func newHandleRequestTestSim(ctx context.Context, newRequestsCapacity int, extraArgs ...string) *Simulator {
+	sim := newTestSim(extraArgs...)
+	Expect(sim.Context.initialize(ctx)).To(Succeed())
+
+	sim.newRequests = common.Channel[endpoint.RequestContext]{
+		Channel: make(chan endpoint.RequestContext, newRequestsCapacity),
+		Name:    "newRequests",
+	}
+	return sim
+}
+
+// newTestSim builds an echo-mode Simulator and leaves initializing it to the caller.
+func newTestSim(extraArgs ...string) *Simulator {
 	oldArgs := os.Args
 	defer func() { os.Args = oldArgs }()
 	os.Args = append([]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}, extraArgs...)
@@ -62,13 +74,6 @@ func newHandleRequestTestSim(ctx context.Context, newRequestsCapacity int, extra
 	sim.Context.SetConfig(config)
 	sim.Context.Tokenizer = tokenizer.NewSimpleTokenizer()
 	sim.Context.Engine = engine
-
-	Expect(sim.Context.initialize(ctx)).To(Succeed())
-
-	sim.newRequests = common.Channel[endpoint.RequestContext]{
-		Channel: make(chan endpoint.RequestContext, newRequestsCapacity),
-		Name:    "newRequests",
-	}
 	return sim
 }
 

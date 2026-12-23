@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-logr/logr"
@@ -125,7 +126,7 @@ type loraReset struct {
 // vllmMetricsAdapter implements metrics.EngineMetricsAdapter and produces the
 // vLLM Prometheus surface. The bus dispatches drained events to the On<Event>
 // handlers, which fan out to per-metric channels, written to Prometheus by one
-// updater goroutine per metric.
+// updater goroutine per metric, with the exception described at lifecycleMu.
 type vllmMetricsAdapter struct {
 	logger logr.Logger
 	config common.Configuration
@@ -203,6 +204,14 @@ type vllmMetricsAdapter struct {
 	requestSuccessTotalChan       common.Channel[requestSuccessCounterUpdate]
 	promptTokensBySourceTotalChan common.Channel[promptTokensBySourceUpdate]
 
+	// lifecycleMu serializes the updaters that metrics.QueueOrApply also runs on
+	// goroutines handling an event, which may contend for it, and the switch to
+	// fake metrics, so that a real update is applied either before the switch or not
+	// at all. A fake reset reaches these updaters only through their queue, in
+	// order. It is a leaf lock: no other adapter lock is taken and no channel
+	// written while it is held.
+	lifecycleMu sync.Mutex
+
 	// nWaitingReqs / nRunningReqs are the adapter-local counters mirrored
 	// onto the num_requests_{waiting,running} gauges.
 	nWaitingReqs int64
@@ -277,7 +286,7 @@ func (m *vllmMetricsAdapter) OnRequestQueued(ev metrics.RequestQueued) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.waitingReqChan, metrics.GaugeAdd(1), m.logger)
+	metrics.QueueOrApply(m.waitingReqChan, metrics.GaugeAdd(1), m.updateWaitingRequests)
 }
 
 // request dequeued
@@ -286,7 +295,7 @@ func (m *vllmMetricsAdapter) OnRequestDequeued(ev metrics.RequestDequeued) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.waitingReqChan, metrics.GaugeAdd(-1), m.logger)
+	metrics.QueueOrApply(m.waitingReqChan, metrics.GaugeAdd(-1), m.updateWaitingRequests)
 }
 
 // request running
@@ -295,7 +304,7 @@ func (m *vllmMetricsAdapter) OnRequestRunning(ev metrics.RequestRunning) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.runReqChan, metrics.GaugeAdd(1), m.logger)
+	metrics.QueueOrApply(m.runReqChan, metrics.GaugeAdd(1), m.updateRunningRequests)
 }
 
 // prefill started
@@ -357,7 +366,8 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	if finishedReason == common.ToolsFinishReason {
 		finishedReason = common.StopFinishReason
 	}
-	common.WriteToChannel(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason}, m.logger)
+	metrics.QueueOrApply(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason},
+		m.updateRequestSuccessTotal)
 
 	// request finished successfully, update number of prompt and generated tokens
 	// both total and histogram metrics
@@ -395,9 +405,9 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	}
 
 	// As in vLLM, queue time is observed with the e2e latency of every finished request.
-	common.WriteToChannel(m.e2eReqLatencyChan, metrics.Observation(ev.E2ELatency), m.logger)
-	common.WriteToChannel(m.reqInferenceTimeChan, metrics.Observation(ev.InferenceTime), m.logger)
-	common.WriteToChannel(m.reqQueueTimeChan, metrics.Observation(ev.QueueTime), m.logger)
+	metrics.QueueOrApply(m.e2eReqLatencyChan, metrics.Observation(ev.E2ELatency), m.updateE2EReqLatency)
+	metrics.QueueOrApply(m.reqInferenceTimeChan, metrics.Observation(ev.InferenceTime), m.updateReqInferenceTime)
+	metrics.QueueOrApply(m.reqQueueTimeChan, metrics.Observation(ev.QueueTime), m.updateReqQueueTime)
 
 	m.finishRunning()
 }
@@ -408,9 +418,9 @@ func (m *vllmMetricsAdapter) OnRequestFailed(ev metrics.RequestFailed) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.e2eReqLatencyChan, metrics.Observation(ev.E2ELatency), m.logger)
-	common.WriteToChannel(m.reqInferenceTimeChan, metrics.Observation(ev.InferenceTime), m.logger)
-	common.WriteToChannel(m.reqQueueTimeChan, metrics.Observation(ev.QueueTime), m.logger)
+	metrics.QueueOrApply(m.e2eReqLatencyChan, metrics.Observation(ev.E2ELatency), m.updateE2EReqLatency)
+	metrics.QueueOrApply(m.reqInferenceTimeChan, metrics.Observation(ev.InferenceTime), m.updateReqInferenceTime)
+	metrics.QueueOrApply(m.reqQueueTimeChan, metrics.Observation(ev.QueueTime), m.updateReqQueueTime)
 
 	m.finishRunning()
 }
@@ -449,7 +459,7 @@ func (m *vllmMetricsAdapter) OnLoRASetsChanged(ev metrics.LoRASetsChanged) {
 // finishRunning decrements the running-request counter for a terminal
 // request. LoRA state transitions are handled separately via LoRAChanged.
 func (m *vllmMetricsAdapter) finishRunning() {
-	common.WriteToChannel(m.runReqChan, metrics.GaugeAdd(-1), m.logger)
+	metrics.QueueOrApply(m.runReqChan, metrics.GaugeAdd(-1), m.updateRunningRequests)
 }
 
 func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
@@ -551,6 +561,8 @@ func (m *vllmMetricsAdapter) updateGenerationTokensTotal(upd metrics.CounterUpda
 }
 
 func (m *vllmMetricsAdapter) updateRequestSuccessTotal(upd requestSuccessCounterUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	switch {
 	case upd.Increment != nil:
 		if m.fake.Load() != nil {
@@ -637,6 +649,8 @@ func (m *vllmMetricsAdapter) updateHistogram(hist *prometheus.HistogramVec, upd 
 }
 
 func (m *vllmMetricsAdapter) updateWaitingRequests(upd metrics.GaugeUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	switch {
 	case upd.Add != nil && m.fake.Load() == nil:
 		m.nWaitingReqs += int64(*upd.Add)
@@ -649,6 +663,8 @@ func (m *vllmMetricsAdapter) updateWaitingRequests(upd metrics.GaugeUpdate) {
 }
 
 func (m *vllmMetricsAdapter) updateRunningRequests(upd metrics.GaugeUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	switch {
 	case upd.Add != nil && m.fake.Load() == nil:
 		m.nRunningReqs += int64(*upd.Add)
@@ -679,14 +695,20 @@ func (m *vllmMetricsAdapter) updatePerTokenLatency(upd metrics.HistogramUpdate) 
 }
 
 func (m *vllmMetricsAdapter) updateE2EReqLatency(upd metrics.HistogramUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.updateHistogram(m.e2eReqLatency, upd)
 }
 
 func (m *vllmMetricsAdapter) updateReqQueueTime(upd metrics.HistogramUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.updateHistogram(m.reqQueueTime, upd)
 }
 
 func (m *vllmMetricsAdapter) updateReqInferenceTime(upd metrics.HistogramUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.updateHistogram(m.reqInferenceTime, upd)
 }
 
@@ -1179,7 +1201,9 @@ func (m *vllmMetricsAdapter) ApplyFakeMetricsUpdate(update common.FakeMetrics) {
 			"ignoring fake-metrics update")
 		return
 	}
+	m.lifecycleMu.Lock()
 	m.fake.CompareAndSwap(nil, &VLLMFakeMetrics{})
+	m.lifecycleMu.Unlock()
 	m.applyFakeMetrics(vllmUpdate)
 }
 

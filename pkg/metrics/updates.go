@@ -24,6 +24,27 @@ limitations under the License.
 
 package metrics
 
+import "github.com/llm-d/llm-d-inference-sim/pkg/common"
+
+// QueueOrApply queues upd on channel, whose single updater goroutine applies the
+// queued updates in order. When the queue is full, the caller runs apply, that
+// same updater, itself instead of dropping upd. It does not wait for room in the
+// queue, but may wait for a lock that apply takes.
+//
+// An update applied by the caller runs concurrently with the updater goroutine
+// and overtakes the queued ones. This suits the increments and observations of
+// real events, which add up to the same total in any order. It does not suit a
+// Reset or any other absolute value, which an older queued one would then
+// overwrite.
+//
+// Updates still queued when the updater goroutine shuts down, or written after
+// that, are lost.
+func QueueOrApply[T any](channel common.Channel[T], upd T, apply func(T)) {
+	if err := common.WriteToChannelWithError(channel, upd); err != nil {
+		apply(upd)
+	}
+}
+
 // GaugeUpdate is a gauge-channel payload. Exactly one variant must be non-nil.
 //
 // Add is the event-sourced variant: a delta for a gauge the adapter mirrors

@@ -563,6 +563,29 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(metrics.GaugeValue(adapter.tokenUsage)).Should(Equal(0.8))
 		})
 
+		It("lets no update overtake the fake updates in a full queue", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			cfg := newTestConfig()
+			cfg.MaxNumSeqs = 1
+			adapter, err := newMetricsAdapter(ctx, prometheus.NewRegistry(), logr.Discard(), cfg)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Nothing drains the queue before Start. It holds two updates, so the
+			// third is dropped.
+			for _, running := range []float64{1, 2, 3} {
+				adapter.ApplyFakeMetricsUpdate(&SGLangFakeMetrics{
+					RunningRequests: &common.FakeMetricWithFunction{FixedValue: running},
+				})
+			}
+			// The write of a handler that checked for fake metrics before the switch.
+			metrics.QueueOrApply(adapter.runReqChan, metrics.GaugeAdd(1), adapter.updateRunningRequests)
+			Expect(metrics.GaugeValue(adapter.runningRequests)()).To(BeZero())
+
+			Expect(adapter.Start(ctx)).To(Succeed())
+			Eventually(metrics.GaugeValue(adapter.runningRequests)).Should(Equal(float64(2)))
+		})
+
 		// A histogram the configuration names nothing for reports nothing, rather
 		// than the observations of real requests.
 		It("leaves an unnamed histogram unpopulated", func() {

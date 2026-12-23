@@ -5,6 +5,13 @@ These metrics are exposed via the `/metrics` HTTP REST endpoint.
 
 Metric names are engine-specific (see [Engines](engine-backends.md)). The [vLLM engine](#vllm) and the [SGLang engine](#sglang) each expose their own set.
 
+Metric queues can fill under load. For real requests, a full queue does not drop updates to
+waiting and running request gauges, end-to-end latency, `vllm:request_success_total`,
+`sglang:num_requests_total`, or vLLM's inference and queue times. These totals and sample counts
+settle once the queues drain. During a burst, gauge updates can arrive out of order and a scrape
+can briefly show a negative count. Other metrics, including `sglang:queue_time_seconds`, can
+lose updates. Stopping the simulator or switching to fake metrics can discard pending updates.
+
 ## vLLM
 
 Currently supported are the following metrics:
