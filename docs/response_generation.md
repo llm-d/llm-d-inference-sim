@@ -96,7 +96,10 @@ If a valid SQLite dataset is provided, the simulator attempts to find a matching
 - Selection:
   - If matches are found: A random match longer than the target length is selected and trimmed.
   - If `ignore_eos=true` and no match is long enough: The response is padded with random predefined text.
-- Fallback: if the hash is not found, a random response from the dataset is selected (constrained by length).
+- Fallback: if the hash is not found, a random record of the dataset is selected:
+  - Every record with at most the maximum allowed tokens is equally likely, or with `ignore_eos=true` every record with exactly that number. If there are none, every record of the dataset is equally likely, and its response is trimmed to the maximum, or padded to it if `ignore_eos=true`.
+  - The first fallback scans the whole dataset to index the response lengths in memory, so it takes longer. The dataset must not change while the simulator runs.
+  - With the same `--seed`, dataset and order of requests, requests sent one at a time get the same records. Concurrent requests have no such guarantee.
 - Responses shorter than `min_tokens` are padded with predefined text.
 
 ### Stop Logic

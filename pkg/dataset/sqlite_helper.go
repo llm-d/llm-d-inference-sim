@@ -17,6 +17,7 @@ limitations under the License.
 package dataset
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -26,13 +27,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 )
@@ -60,6 +64,19 @@ type sqliteHelper struct {
 	memDBName string
 	// validateContent makes verifyDB parse the gen_tokens of every record
 	validateContent bool
+	// hasRowid is the result of rowidSelectsRecord for the connected database
+	hasRowid bool
+	// byLengthMu guards byLength, which is nil until getLengthIndex builds it
+	byLengthMu sync.Mutex
+	byLength   []indexedRecord
+}
+
+// indexedRecord is a record of the length index, which takes about 16 bytes per record
+type indexedRecord struct {
+	// length is n_gen_tokens, which can be a fraction, or infinity if n_gen_tokens is not a number.
+	// It is exact up to 2^53, far above any context window, and thus above any requested length.
+	length float64
+	rowid  int64
 }
 
 func newSqliteHelper(tableName string, validateContent bool, logger logr.Logger) *sqliteHelper {
@@ -106,6 +123,7 @@ func (s *sqliteHelper) connectToDB(path string, useInMemory bool) error {
 		s.closeDB()
 		return fmt.Errorf("failed to verify database: %w", err)
 	}
+	s.hasRowid = s.rowidSelectsRecord()
 
 	if useInMemory {
 		if err := s.ensurePromptHashIndex(); err != nil {
@@ -263,7 +281,18 @@ func (s *sqliteHelper) promptLookupUsesIndex() (bool, error) {
 	return usesIndex, nil
 }
 
-// closeDB closes the database and releases its in-memory copy, if any
+// rowidSelectsRecord reports whether rowid selects a single record without a scan. It does not in a view,
+// in a WITHOUT ROWID table, or if a column has that name. An id may be neither unique nor indexed.
+func (s *sqliteHelper) rowidSelectsRecord() bool {
+	var id, parent, notUsed int
+	var detail string
+	// only a table is searched under the alias, the plan of a view names the tables it reads
+	err := s.db.QueryRow("EXPLAIN QUERY PLAN SELECT 1 FROM "+s.tableName+" AS records WHERE rowid=0").
+		Scan(&id, &parent, &notUsed, &detail)
+	return err == nil && strings.HasPrefix(detail, "SEARCH records USING INTEGER PRIMARY KEY")
+}
+
+// closeDB closes the database and releases its in-memory copy and length index, if any
 func (s *sqliteHelper) closeDB() {
 	if s.db != nil {
 		if err := s.db.Close(); err != nil {
@@ -275,6 +304,9 @@ func (s *sqliteHelper) closeDB() {
 		memdb.Delete(s.memDBName)
 		s.memDBName = ""
 	}
+	s.byLengthMu.Lock()
+	s.byLength = nil
+	s.byLengthMu.Unlock()
 }
 
 func (s *sqliteHelper) verifyDB() error {
@@ -435,23 +467,8 @@ func parseGenTokens(responseJSON string) (api.Tokenized, error) {
 	return tokens, nil
 }
 
-func (s *sqliteHelper) buildQuery(where string, isRand bool, isLimitOne bool) string {
-	query := "SELECT " + genTokensCol + " FROM " + s.tableName
-
-	if where != "" {
-		query += " WHERE " + where
-	}
-
-	if isRand {
-		query += " ORDER BY RANDOM()"
-	}
-
-	if isLimitOne {
-		query += " LIMIT 1"
-	}
-	query += ";"
-
-	return query
+func (s *sqliteHelper) buildQuery(where string) string {
+	return "SELECT " + genTokensCol + " FROM " + s.tableName + " WHERE " + where
 }
 
 func (s *sqliteHelper) getResponsesForPrompt(promptHashHex string) ([]api.Tokenized, error) {
@@ -459,21 +476,94 @@ func (s *sqliteHelper) getResponsesForPrompt(promptHashHex string) ([]api.Tokeni
 }
 
 func (s *sqliteHelper) getPromptQuery(promptHashHex string) string {
-	return s.buildQuery(promptHashCol+"=X'"+promptHashHex+"'", false, false)
+	return s.buildQuery(promptHashCol + "=X'" + promptHashHex + "'")
 }
 
-func (s *sqliteHelper) getResponsesForLen(maxLen int, isExact bool) ([]api.Tokenized, error) {
-	sign := "<="
-	if isExact {
-		sign = "="
+// getResponsesForLen returns the response of a random record of length maxLen, or of at most maxLen
+// if isExact is false, and no response if there is no such record
+func (s *sqliteHelper) getResponsesForLen(maxLen int, isExact bool, random *common.Random) ([]api.Tokenized, error) {
+	index, err := s.getLengthIndex()
+	if err != nil {
+		return nil, err
 	}
-	query := s.buildQuery(nGenTokensCol+sign+strconv.Itoa(maxLen), true, true)
-	return s.query(query)
+	limit := float64(maxLen)
+	to := sort.Search(len(index), func(i int) bool { return index[i].length > limit })
+	if isExact {
+		from := sort.Search(to, func(i int) bool { return index[i].length == limit })
+		return s.readRandomResponse(index[from:to], random, nGenTokensCol+"=?", maxLen)
+	}
+	return s.readRandomResponse(index[:to], random, nGenTokensCol+"<=?", maxLen)
 }
 
-func (s *sqliteHelper) getRandomResponse() ([]api.Tokenized, error) {
-	query := s.buildQuery("", true, true)
-	return s.query(query)
+func (s *sqliteHelper) getRandomResponse(random *common.Random) ([]api.Tokenized, error) {
+	index, err := s.getLengthIndex()
+	if err != nil {
+		return nil, err
+	}
+	// not TRUE, which SQLite reads as a column if the table has one of that name
+	return s.readRandomResponse(index, random, "1")
+}
+
+// readRandomResponse returns the response of a random one of the records, which are those that match the
+// condition, and no response if there are none
+func (s *sqliteHelper) readRandomResponse(records []indexedRecord, random *common.Random, condition string,
+	args ...any) ([]api.Tokenized, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	selected := random.RandomInt(0, len(records)-1)
+	if s.hasRowid {
+		condition, args = "rowid=?", []any{records[selected].rowid}
+	} else {
+		// scans the table up to the selected record
+		condition, args = condition+" LIMIT 1 OFFSET ?", append(args, selected)
+	}
+	var responseJSON string
+	if err := s.db.QueryRow(s.buildQuery(condition), args...).Scan(&responseJSON); err != nil {
+		return nil, fmt.Errorf("failed to read the selected record, ensure the dataset did not change: %w", err)
+	}
+	tokens, err := parseGenTokens(responseJSON)
+	return []api.Tokenized{tokens}, err
+}
+
+// getLengthIndex returns all records in order of length, then rowid. The first prompt that is not in the
+// dataset builds the index, since that scans the whole table. Concurrent prompts wait for the same scan,
+// and the next prompt retries a failed one.
+func (s *sqliteHelper) getLengthIndex() ([]indexedRecord, error) {
+	s.byLengthMu.Lock()
+	defer s.byLengthMu.Unlock()
+	if s.byLength != nil {
+		return s.byLength, nil
+	}
+
+	rowid := "0"
+	if s.hasRowid {
+		rowid = "rowid"
+	}
+	// 9e999 is infinity
+	rows, err := s.db.Query("SELECT iif(typeof(n_gen_tokens) IN ('integer', 'real'), n_gen_tokens, 9e999), " +
+		rowid + " FROM " + s.tableName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the response lengths: %w", err)
+	}
+	index := []indexedRecord{}
+	for rows.Next() {
+		var record indexedRecord
+		if err := rows.Scan(&record.length, &record.rowid); err != nil {
+			return nil, errors.Join(fmt.Errorf("failed to read a response length: %w", err), rows.Close())
+		}
+		index = append(index, record)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("failed to read the response lengths: %w", err)
+	}
+	// ORDER BY needs a temporary file for a large table, which fails on a read-only file system
+	slices.SortFunc(index, func(a, b indexedRecord) int {
+		return cmp.Or(cmp.Compare(a.length, b.length), cmp.Compare(a.rowid, b.rowid))
+	})
+	s.logger.V(logging.INFO).Info("Dataset indexed by response length", "records count", len(index))
+	s.byLength = index
+	return index, nil
 }
 
 func (s *sqliteHelper) getCreateTableQuery() string {
