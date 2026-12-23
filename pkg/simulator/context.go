@@ -34,6 +34,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/dataset"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
@@ -68,6 +69,8 @@ type SimContext struct {
 	// them and updates prometheusRegistry.
 	metricsBus         *metrics.MetricsBus
 	prometheusRegistry *prometheus.Registry
+	// requestTracer is nil when tracing is off
+	requestTracer tracing.RequestTracer
 	// config holds the simulator's configuration as an atomic pointer so that
 	// admin updates can swap it under concurrent readers. Access via Config()/SetConfig().
 	config atomic.Pointer[common.Configuration]
@@ -113,8 +116,8 @@ type SimContext struct {
 }
 
 // Engine is the part of the active engine the simulator core calls: its
-// configuration checks, its metrics and KV-event formats, its queue-full
-// status, and its embeddings input limit. Structurally satisfied by
+// configuration checks, its metrics, KV-event and trace-span formats, its
+// queue-full status, and its embeddings input limit. Structurally satisfied by
 // engine.Engine; declared here because pkg/simulator cannot import pkg/engine
 // without closing an import cycle through pkg/communication's tests.
 type Engine interface {
@@ -122,6 +125,8 @@ type Engine interface {
 	NewMetricsAdapter(ctx context.Context, registry *prometheus.Registry,
 		logger logr.Logger, config common.Configuration) (metrics.MetricsAdapter, error)
 	NewKVEventEncoder(config common.Configuration) (kvcache.EventEncoder, error)
+	// NewRequestTracer is documented on engine.Engine.
+	NewRequestTracer(config common.Configuration) (tracing.RequestTracer, error)
 	// NewFakeMetrics returns a zero-valued FakeMetrics for this engine so
 	// POST /admin/config can enable fake metrics at runtime when the process
 	// was started without --fake-metrics. Engines that do not support fake
@@ -259,6 +264,11 @@ func (s *SimContext) initialize(ctx context.Context) error {
 		}
 	} else {
 		s.metricsBus = metrics.NewDisabledMetricsBus()
+	}
+
+	s.requestTracer, err = s.Engine.NewRequestTracer(*s.Config())
+	if err != nil {
+		return err
 	}
 
 	// KVCache doesn't support images at the moment, so in mm-encoder only mode
@@ -524,10 +534,11 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
+	reqCtx.SetTimeToFirstToken(time.Since(reqCtx.StartProcessingTime()).Seconds())
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
 			PrefillDuration:  ttft.Seconds(),
-			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
+			TimeToFirstToken: reqCtx.TimeToFirstToken(),
 			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true

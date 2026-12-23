@@ -39,6 +39,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
@@ -401,6 +402,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 
 	requestID := c.getRequestID(ctx)
 	req.SetRequestID(requestID)
+	req.SetTraceContext(tracing.ExtractContext(&ctx.Request.Header))
 
 	// Check for X-Return-Error header - deterministic error trigger
 	if errCodeStr := string(ctx.Request.Header.Peek(XReturnErrorHeader)); errCodeStr != "" {

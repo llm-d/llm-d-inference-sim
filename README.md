@@ -90,6 +90,8 @@ The simulator supports a subset of standard vLLM Prometheus metrics.<br>
 
 For details see the [Metrics Guide](docs/metrics.md)
 
+It can also export an OpenTelemetry trace span for every finished request, as vLLM does. For details see the [Request Tracing Guide](docs/tracing.md)
+
 ## Working with docker image
 
 ### Use an existing image

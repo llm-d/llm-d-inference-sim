@@ -27,6 +27,7 @@ import (
 
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -51,6 +52,10 @@ type Request interface {
 	GetRequestID() string
 	// SetRequestID sets the request id
 	SetRequestID(id string)
+	// TraceContext returns the caller's trace context, invalid when it sent none
+	TraceContext() trace.SpanContext
+	// SetTraceContext sets the caller's trace context
+	SetTraceContext(traceContext trace.SpanContext)
 	// IsStream returns boolean that defines is response should be streamed
 	IsStream() bool
 	// GetModel returns model name as defined in the request
@@ -160,6 +165,8 @@ type Request interface {
 type baseRequest struct {
 	// RequestID is the unique id of this request
 	RequestID string
+	// traceContext is the caller's trace context
+	traceContext trace.SpanContext
 	// Model defines Model name to use for "inference",
 	// could be base Model name or one of available LoRA adapters
 	Model string `json:"model"`
@@ -288,6 +295,14 @@ func (b *baseRequest) GetRequestID() string {
 
 func (b *baseRequest) SetRequestID(id string) {
 	b.RequestID = id
+}
+
+func (b *baseRequest) TraceContext() trace.SpanContext {
+	return b.traceContext
+}
+
+func (b *baseRequest) SetTraceContext(traceContext trace.SpanContext) {
+	b.traceContext = traceContext
 }
 
 func (b *baseRequest) IsStream() bool {

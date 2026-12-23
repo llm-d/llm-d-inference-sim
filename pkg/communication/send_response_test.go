@@ -33,6 +33,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -50,6 +51,10 @@ type stubEngine struct {
 // NewKVEventEncoder is never called: these tests leave the KV cache disabled,
 // and the simulator only builds an encoder when it is enabled.
 func (stubEngine) NewKVEventEncoder(_ common.Configuration) (kvcache.EventEncoder, error) {
+	return nil, nil
+}
+
+func (stubEngine) NewRequestTracer(common.Configuration) (tracing.RequestTracer, error) {
 	return nil, nil
 }
 

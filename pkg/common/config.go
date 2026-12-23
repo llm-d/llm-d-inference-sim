@@ -290,6 +290,10 @@ type Configuration struct {
 	// EnablePromptTokenIDs is vLLM's --enable-prompt-token-ids.
 	EnablePromptTokenIDs bool `yaml:"-" json:"enable-prompt-token-ids"`
 
+	// OTLPTracesEndpoint is where request trace spans are exported, empty for no
+	// tracing. Engine-owned (yaml:"-"), like EnableSleepMode.
+	OTLPTracesEndpoint string `yaml:"-" json:"otlp-traces-endpoint"`
+
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
 	DefaultEmbeddingDimensions int `yaml:"default-embedding-dimensions" json:"default-embedding-dimensions"`

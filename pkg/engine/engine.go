@@ -27,6 +27,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -72,6 +73,9 @@ type Engine interface {
 	// NewKVEventEncoder builds the encoder that turns the block cache's
 	// engine-independent events into this engine's KV-event wire format.
 	NewKVEventEncoder(config common.Configuration) (kvcache.EventEncoder, error)
+	// NewRequestTracer builds the tracer that exports this engine's span for
+	// each finished request, or returns nil when config does not enable it.
+	NewRequestTracer(config common.Configuration) (tracing.RequestTracer, error)
 	// NewFakeMetrics returns a zero-valued FakeMetrics for this engine so
 	// POST /admin/config can enable fake metrics at runtime when the process
 	// was started without --fake-metrics. Engines that do not support fake

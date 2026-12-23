@@ -1672,6 +1672,30 @@ var _ = Describe("prompt token ids setting", func() {
 	})
 })
 
+var _ = Describe("OTLP traces endpoint setting", func() {
+	It("defaults to empty and accepts the vLLM flags", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(BeEmpty())
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--otlp-traces-endpoint", "http://otel-collector:4317", "--collect-detailed-traces", "all"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://otel-collector:4317"))
+	})
+
+	It("allows the flag to override the YAML value", func() {
+		path := writeConfig("model: " + common.TestModelName + "\notlp-traces-endpoint: http://from-yaml:4317\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://from-yaml:4317"))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--otlp-traces-endpoint", "http://from-flag:4317"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://from-flag:4317"))
+	})
+})
+
 var _ = Describe("fake metrics YAML", func() {
 	It("reads the total token counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`

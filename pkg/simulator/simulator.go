@@ -236,7 +236,8 @@ func (s *Simulator) InitializeSim(ctx context.Context) error {
 }
 
 // Stop cancels the internal drain context, causing all internal goroutines
-// (workers, metrics, kvcache) to stop cleanly, then closes the metrics bus.
+// (workers, metrics, kvcache) to stop cleanly, then closes the metrics bus and
+// exports the pending trace spans.
 // It must be called by the communication layer after all open requests have
 // been drained.
 func (s *Simulator) Stop() {
@@ -244,6 +245,14 @@ func (s *Simulator) Stop() {
 	if s.Context.metricsBus != nil {
 		if err := s.Context.metricsBus.Close(); err != nil {
 			s.Context.logger.Error(err, "failed to close the metrics bus")
+		}
+	}
+	if s.Context.requestTracer != nil {
+		const exportTimeout = 2 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+		defer cancel()
+		if err := s.Context.requestTracer.Shutdown(ctx); err != nil {
+			s.Context.logger.Error(err, "failed to export the pending trace spans")
 		}
 	}
 }
