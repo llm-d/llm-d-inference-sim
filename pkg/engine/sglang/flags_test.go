@@ -424,11 +424,36 @@ var _ = Describe("Setting names", func() {
 		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5571"))
 	})
 
-	It("should reject vLLM's enable_kv_cache_events in --kv-events-config", func() {
-		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
-			"--kv-events-config", `{"enable_kv_cache_events": true}`})
-		Expect(err).To(MatchError(ContainSubstring("not a field of SGLang's")))
-	})
+	DescribeTable("should map sglang's KV-events config onto the publisher settings",
+		func(value string, expected common.KVCacheConfig) {
+			// Set to values no default matches, so each entry shows what it changed.
+			kv := common.KVCacheConfig{ZMQEndpoint: "tcp://127.0.0.1:5557", ZMQTopic: "old",
+				KVEventsReplayEndpoint: "tcp://*:6000", KVEventsReplayQueueSize: 1024}
+			Expect(common.ApplyKVEventsConfig(&kv, []string{value}, nil, newKVEventsConfig())).To(Succeed())
+			Expect(kv).To(Equal(expected))
+		},
+		Entry("the default null publisher", `{"endpoint": "tcp://*:5557"}`,
+			common.KVCacheConfig{ZMQTopic: "old", KVEventsReplayQueueSize: 1024}),
+		Entry("the zmq publisher and sglang's own fields", `{"publisher": "zmq", "endpoint": "tcp://10.0.0.2:5557", `+
+			`"bind": false, "format": "default", "topic": "t", "replay_endpoint": null}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://10.0.0.2:5557", ZMQTopic: "t", KVEventsReplayQueueSize: 10000}),
+	)
+
+	DescribeTable("should reject an invalid --kv-events-config",
+		func(value string, expected string) {
+			_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--kv-events-config", value})
+			Expect(err).To(MatchError(ContainSubstring(expected)))
+		},
+		Entry("vLLM's enable_kv_cache_events", `{"enable_kv_cache_events": true}`, `unknown field "enable_kv_cache_events"`),
+		Entry("an unknown publisher", `{"publisher": "kafka"}`, "publisher must be"),
+		Entry("the Dynamo format", `{"publisher": "zmq", "format": "dynamo"}`, `format "dynamo" is not supported`),
+		Entry("bind on a dialed endpoint", `{"publisher": "zmq", "endpoint": "tcp://127.0.0.1:5557", "bind": true}`,
+			"bind is true, but the publisher dials tcp://127.0.0.1:5557"),
+		Entry("no bind on a wildcard endpoint", `{"publisher": "zmq", "bind": false}`,
+			"bind is false, but the publisher binds tcp://*:5557"),
+		Entry("a zero buffer_steps", `{"publisher": "zmq", "buffer_steps": 0}`, "buffer_steps must be at least 1"),
+		Entry("an empty endpoint", `{"publisher": "zmq", "endpoint": ""}`, "endpoint must not be empty"),
+	)
 
 	It("should apply the last of repeated --kv-events-config flags, as sglang does", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",

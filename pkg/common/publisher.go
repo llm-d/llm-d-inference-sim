@@ -34,7 +34,7 @@ import (
 
 // EndpointBinds reports whether a publisher on endpoint binds rather than
 // dials: it binds on a wildcard host, on "::", and on ipc:// and inproc://
-// addresses, as vLLM does, and dials any other address.
+// addresses, and dials any other address.
 func EndpointBinds(endpoint string) bool {
 	return strings.Contains(endpoint, "*") || strings.Contains(endpoint, "::") ||
 		strings.HasPrefix(endpoint, "inproc://") || strings.HasPrefix(endpoint, "ipc://")

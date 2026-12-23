@@ -26,6 +26,61 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
+// kvEventsConfig holds the fields of sglang's KVEventsConfig
+// (python/sglang/srt/disaggregation/kv_events.py).
+type kvEventsConfig struct {
+	Publisher      string `json:"publisher"`
+	Endpoint       string `json:"endpoint"`
+	ReplayEndpoint string `json:"replay_endpoint"`
+	BufferSteps    int    `json:"buffer_steps"`
+	HWM            int    `json:"hwm"`
+	MaxQueueSize   int    `json:"max_queue_size"`
+	Topic          string `json:"topic"`
+	// Bind is nil when it was not given: the endpoint then decides.
+	Bind   *bool  `json:"bind"`
+	Format string `json:"format"`
+}
+
+// newKVEventsConfig returns sglang's defaults, which publish nothing.
+func newKVEventsConfig() *kvEventsConfig {
+	return &kvEventsConfig{Publisher: "null", Endpoint: "tcp://*:5557", BufferSteps: 10000, Format: "default"}
+}
+
+// Apply implements common.KVEventsConfig.
+func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
+	if c.Publisher != "zmq" && c.Publisher != "null" {
+		return fmt.Errorf("publisher must be \"zmq\" or \"null\", got %q", c.Publisher)
+	}
+	if c.Format != "default" {
+		return fmt.Errorf("format %q is not supported: events are sent in SGLang's default format", c.Format)
+	}
+	if c.BufferSteps < 1 {
+		return errors.New("buffer_steps must be at least 1")
+	}
+	if c.Publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
+		kv.ZMQEndpoint = ""
+		kv.KVEventsReplayEndpoint = ""
+		return nil
+	}
+	if c.Endpoint == "" {
+		return errors.New("endpoint must not be empty with the zmq publisher")
+	}
+	if binds := common.EndpointBinds(c.Endpoint); c.Bind != nil && *c.Bind != binds {
+		mode := "dials"
+		if binds {
+			mode = "binds"
+		}
+		return fmt.Errorf("bind is %t, but the publisher %s %s: it binds only on a wildcard host, \"::\", ipc:// or inproc://",
+			*c.Bind, mode, c.Endpoint)
+	}
+	kv.ZMQEndpoint = c.Endpoint
+	kv.ZMQTopic = c.Topic
+	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
+	kv.KVEventsReplayQueueSize = c.BufferSteps
+	return nil
+}
+
 // BindFlags registers this engine's own CLI flags and builds the config groups
 // whose wire format it owns. Must be called before f.Parse.
 //
@@ -46,7 +101,7 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
 		return err
 	}
-	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, false); err != nil {
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, newKVEventsConfig()); err != nil {
 		return err
 	}
 

@@ -310,6 +310,10 @@ type Configuration struct {
 	// MaxRequestBodySizeMB sets the maximum allowed request body size in megabytes for the HTTP server.
 	// Default is 4 (matching the fasthttp built-in default). Must be between 1 and 512.
 	MaxRequestBodySizeMB int `yaml:"max-request-body-size-mb" json:"max-request-body-size-mb"`
+
+	// Warnings holds messages about the given settings, for the caller to log
+	// at startup: the log verbosity is not set yet while they are read.
+	Warnings []string `yaml:"-" json:"-"`
 }
 
 type LoraModule struct {
