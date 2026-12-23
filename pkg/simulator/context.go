@@ -445,7 +445,7 @@ func (s *SimContext) MooncakeEngineMap() map[string]map[string]string {
 // marks the LoRA as running.
 func (s *SimContext) RequestStarted(req api.Request, queued bool) {
 	s.nRunningReqs.Add(1)
-	common.WriteToChannel(s.metricsBus.RequestRunning, metrics.RequestRunning{}, s.logger)
+	s.metricsBus.EmitRequestRunning(metrics.RequestRunning{})
 
 	dispModel := req.GetDisplayedModel()
 	if req.IsModelLoRA() {

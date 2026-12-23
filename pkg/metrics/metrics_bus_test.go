@@ -129,6 +129,44 @@ var _ = Describe("Disabled metrics bus", func() {
 	})
 })
 
+var _ = DescribeTable("Emitting on a bus that nothing drains returns",
+	func(disabled, shutDown bool) {
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		bus := NewDisabledMetricsBus()
+		if !disabled {
+			var err error
+			bus, err = NewMetricsBus(ctx, newBusTestConfig(), prometheus.NewRegistry(), logr.Discard(),
+				NewStubAdapter)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		if shutDown {
+			Expect(bus.Start(ctx)).To(Succeed())
+		}
+
+		// Far more events than the queues hold.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 1000 {
+				bus.EmitRequestQueued(RequestQueued{})
+				bus.EmitRequestDequeued(RequestDequeued{})
+				bus.EmitRequestRunning(RequestRunning{})
+				bus.EmitRequestSucceeded(RequestSucceeded{})
+				bus.EmitRequestFailed(RequestFailed{})
+			}
+		}()
+		if shutDown {
+			cancel()
+		}
+		Eventually(done).Should(BeClosed())
+		Expect(bus.Close()).To(Succeed())
+	},
+	Entry("when it is disabled", true, false),
+	Entry("when it never started", false, false),
+	Entry("when it shuts down meanwhile", false, true),
+)
+
 type stubFakeMetrics struct{}
 
 func (*stubFakeMetrics) Validate() error         { return nil }

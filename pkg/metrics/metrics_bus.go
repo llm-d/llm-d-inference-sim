@@ -28,10 +28,13 @@ import (
 
 // MetricsAdapter turns MetricsBus events into engine-specific metric
 // observations. The bus spawns one drainer goroutine per channel, each
-// dispatching to the matching On<Event> handler. Handlers run serially per
-// channel, so a slow handler cannot block other event kinds. Implementations
-// live with their engine (vLLM's is in pkg/engine/vllm), hence the exported
-// handler names.
+// dispatching to the matching On<Event> handler, so a slow handler cannot block
+// other event kinds. A drainer runs its handler serially, but when the channel of
+// an event that MetricsBus has an Emit method for is full, emitters run the
+// handler too: concurrently, and ahead of the queued events. Such a handler must
+// allow both, and must not wait for a channel, since it holds up the emitter.
+// Implementations live with their engine (vLLM's is in pkg/engine/vllm), hence
+// the exported handler names.
 type MetricsAdapter interface {
 	Start(ctx context.Context) error
 	Close() error
@@ -67,8 +70,9 @@ type AdapterFactory func(ctx context.Context, registry *prometheus.Registry,
 	logger logr.Logger, config common.Configuration) (MetricsAdapter, error)
 
 // MetricsBus carries state-change events from producers to the engine
-// metrics adapter. Producers push via common.WriteToChannel; the adapter
-// runs one drainer goroutine per channel.
+// metrics adapter. Producers push via the Emit methods, or via
+// common.WriteToChannel for an event without one; the adapter runs one drainer
+// goroutine per channel.
 type MetricsBus struct {
 	adapter  MetricsAdapter
 	logger   logr.Logger
@@ -136,6 +140,42 @@ func (b *MetricsBus) subscribeAdapter(ctx context.Context) {
 	go common.Subscribe(ctx, b.KVCacheUsage, b.adapter.OnKVCacheUsageChanged)
 	go common.Subscribe(ctx, b.PrefixCacheQuery, b.adapter.OnPrefixCacheQueried)
 	go common.Subscribe(ctx, b.LoRASetsChanged, b.adapter.OnLoRASetsChanged)
+}
+
+// The Emit methods deliver the events that the request gauges and the
+// finished-request metrics are counted from. Dropping one because its channel is
+// full would leave those metrics off for good, so the emitter then runs the
+// adapter's handler itself. A disabled bus discards every event, and one that
+// shuts down loses the events still queued and any emitted after that.
+
+func (b *MetricsBus) EmitRequestQueued(ev RequestQueued) {
+	if err := common.WriteToChannelWithError(b.RequestQueued, ev); err != nil {
+		b.adapter.OnRequestQueued(ev)
+	}
+}
+
+func (b *MetricsBus) EmitRequestDequeued(ev RequestDequeued) {
+	if err := common.WriteToChannelWithError(b.RequestDequeued, ev); err != nil {
+		b.adapter.OnRequestDequeued(ev)
+	}
+}
+
+func (b *MetricsBus) EmitRequestRunning(ev RequestRunning) {
+	if err := common.WriteToChannelWithError(b.RequestRunning, ev); err != nil {
+		b.adapter.OnRequestRunning(ev)
+	}
+}
+
+func (b *MetricsBus) EmitRequestSucceeded(ev RequestSucceeded) {
+	if err := common.WriteToChannelWithError(b.RequestSucceeded, ev); err != nil {
+		b.adapter.OnRequestSucceeded(ev)
+	}
+}
+
+func (b *MetricsBus) EmitRequestFailed(ev RequestFailed) {
+	if err := common.WriteToChannelWithError(b.RequestFailed, ev); err != nil {
+		b.adapter.OnRequestFailed(ev)
+	}
 }
 
 // loraCounterLoop subscribes to LoRAChanged, mutates the per-LoRA waiting/running

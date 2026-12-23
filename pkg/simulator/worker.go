@@ -81,7 +81,7 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		ev.InferenceTime = time.Since(startTime).Seconds()
 		ev.QueueTime = reqCtx.QueueTime()
 		ev.IsStreaming = req.IsStream()
-		common.WriteToChannel(s.Context.metricsBus.RequestFailed, ev, s.Context.logger)
+		s.Context.metricsBus.EmitRequestFailed(ev)
 	}
 	respCtx, err := reqCtx.HandleRequest()
 	if err != nil && !reqCtx.Started() {
@@ -134,7 +134,7 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	responseMaxLen, _ := api.ResponseMaxLen(req, s.Context.Config().MaxModelLen)
 	maxTokens := int64(responseMaxLen)
-	common.WriteToChannel(s.Context.metricsBus.RequestSucceeded,
+	s.Context.metricsBus.EmitRequestSucceeded(
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
@@ -147,7 +147,7 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 			InferenceTime:      time.Since(startTime).Seconds(),
 			QueueTime:          reqCtx.QueueTime(),
 			IsStreaming:        req.IsStream(),
-		}, s.Context.logger)
+		})
 }
 
 // responseAbandoned reports whether reqCtx's response channel is done.

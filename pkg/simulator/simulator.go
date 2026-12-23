@@ -354,9 +354,7 @@ func (s *Simulator) addRequestToQueue(reqCtx endpoint.RequestContext) {
 		return
 	}
 	dispModel := reqCtx.Request().GetDisplayedModel()
-	common.WriteToChannel(s.Context.metricsBus.RequestQueued,
-		metrics.RequestQueued{},
-		s.Context.logger)
+	s.Context.metricsBus.EmitRequestQueued(metrics.RequestQueued{})
 	if reqCtx.Request().IsModelLoRA() {
 		common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
 			metrics.LoRAChanged{Model: dispModel, State: metrics.LoRAWaiting, Queued: true},
@@ -463,8 +461,7 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 			s.waitingQueue.Remove(elem)
 			s.Context.incrementLora(requestLora(item.reqCtx.Request()))
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
-			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{}, s.Context.logger)
+			s.Context.metricsBus.EmitRequestDequeued(metrics.RequestDequeued{})
 			return item.reqCtx
 		}
 	}
@@ -475,8 +472,7 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 		if ok && item.reqCtx != nil && s.Context.loadLora(requestLora(item.reqCtx.Request())) {
 			s.waitingQueue.Remove(elem)
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
-			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{}, s.Context.logger)
+			s.Context.metricsBus.EmitRequestDequeued(metrics.RequestDequeued{})
 			return item.reqCtx
 		}
 	}

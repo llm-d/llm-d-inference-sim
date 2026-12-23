@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-logr/logr"
@@ -169,7 +170,7 @@ type prefixCacheReset struct {
 // sglangMetricsAdapter implements metrics.MetricsAdapter and produces the sglang
 // Prometheus surface. The bus dispatches drained events to the On<Event>
 // handlers, which fan out to per-metric channels, written to Prometheus by one
-// updater goroutine per metric.
+// updater goroutine per metric, with the exception described at lifecycleMu.
 //
 // The surface is a subset of sglang's own: the metrics whose feature this
 // engine simulates, carrying the labels the simulator can fill. See
@@ -235,6 +236,14 @@ type sglangMetricsAdapter struct {
 
 	kvUsageChan     common.Channel[metrics.GaugeUpdate]
 	prefixCacheChan common.Channel[prefixCacheUpdate]
+
+	// lifecycleMu serializes the updaters that metrics.QueueOrApply also runs on
+	// goroutines handling an event, which may contend for it, and the switch to
+	// fake metrics, so that a real update is applied either before the switch or not
+	// at all. A fake reset reaches these updaters only through their queue, in
+	// order. It is a leaf lock: no other adapter lock is taken and no channel
+	// written while it is held.
+	lifecycleMu sync.Mutex
 
 	// nQueuedReqs / nRunningReqs are the adapter-local counters mirrored onto
 	// the num_queue_reqs / num_running_reqs gauges.
@@ -327,7 +336,7 @@ func (m *sglangMetricsAdapter) OnRequestQueued(metrics.RequestQueued) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.queueReqChan, metrics.GaugeAdd(1), m.logger)
+	metrics.QueueOrApply(m.queueReqChan, metrics.GaugeAdd(1), m.updateQueuedRequests)
 }
 
 // request dequeued
@@ -336,7 +345,7 @@ func (m *sglangMetricsAdapter) OnRequestDequeued(metrics.RequestDequeued) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.queueReqChan, metrics.GaugeAdd(-1), m.logger)
+	metrics.QueueOrApply(m.queueReqChan, metrics.GaugeAdd(-1), m.updateQueuedRequests)
 }
 
 // request running
@@ -345,7 +354,7 @@ func (m *sglangMetricsAdapter) OnRequestRunning(metrics.RequestRunning) {
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.runReqChan, metrics.GaugeAdd(1), m.logger)
+	metrics.QueueOrApply(m.runReqChan, metrics.GaugeAdd(1), m.updateRunningRequests)
 }
 
 func (m *sglangMetricsAdapter) OnPrefillStarted(ev metrics.PrefillStarted) {
@@ -419,9 +428,9 @@ func (m *sglangMetricsAdapter) observeFinished(promptTokens, cachedPromptTokens,
 		counterAdd(float64(promptTokens), isStreaming), m.logger)
 	common.WriteToChannel(m.generationTokensTotalChan,
 		counterAdd(float64(generationTokens), isStreaming), m.logger)
-	common.WriteToChannel(m.e2eReqLatencyChan,
-		histObserve(e2eLatency, isStreaming), m.logger)
-	common.WriteToChannel(m.requestsTotalChan, counterAdd(1, isStreaming), m.logger)
+	metrics.QueueOrApply(m.e2eReqLatencyChan,
+		histObserve(e2eLatency, isStreaming), m.updateE2EReqLatency)
+	metrics.QueueOrApply(m.requestsTotalChan, counterAdd(1, isStreaming), m.updateRequestsTotal)
 
 	common.WriteToChannel(m.promptTokensHistChan, metrics.Observation(float64(promptTokens)), m.logger)
 	common.WriteToChannel(m.uncachedPromptTokensHistChan,
@@ -459,7 +468,7 @@ func (m *sglangMetricsAdapter) OnLoRASetsChanged(metrics.LoRASetsChanged) {
 }
 
 func (m *sglangMetricsAdapter) finishRunning() {
-	common.WriteToChannel(m.runReqChan, metrics.GaugeAdd(-1), m.logger)
+	metrics.QueueOrApply(m.runReqChan, metrics.GaugeAdd(-1), m.updateRunningRequests)
 }
 
 func (m *sglangMetricsAdapter) startPrometheusChannels(ctx context.Context) {
@@ -503,6 +512,8 @@ func (m *sglangMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 // -- Per-metric updaters --------------------------------------------------
 
 func (m *sglangMetricsAdapter) updateRunningRequests(upd metrics.GaugeUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	switch {
 	case upd.Add != nil && m.fake.Load() == nil:
 		m.nRunningReqs += int64(*upd.Add)
@@ -515,6 +526,8 @@ func (m *sglangMetricsAdapter) updateRunningRequests(upd metrics.GaugeUpdate) {
 }
 
 func (m *sglangMetricsAdapter) updateQueuedRequests(upd metrics.GaugeUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	switch {
 	case upd.Add != nil && m.fake.Load() == nil:
 		m.nQueuedReqs += int64(*upd.Add)
@@ -543,6 +556,8 @@ func (m *sglangMetricsAdapter) updateReqTpot(upd streamHistogramUpdate) {
 }
 
 func (m *sglangMetricsAdapter) updateE2EReqLatency(upd streamHistogramUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.updateStreamHistogram(m.e2eReqLatency, upd)
 }
 
@@ -567,6 +582,8 @@ func (m *sglangMetricsAdapter) updateGenerationTokensTotal(upd streamCounterUpda
 }
 
 func (m *sglangMetricsAdapter) updateRequestsTotal(upd streamCounterUpdate) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.updateStreamCounter(m.requestsTotal, upd)
 }
 
@@ -1030,7 +1047,9 @@ func (m *sglangMetricsAdapter) ApplyFakeMetricsUpdate(update common.FakeMetrics)
 			"ignoring fake-metrics update")
 		return
 	}
+	m.lifecycleMu.Lock()
 	m.fake.CompareAndSwap(nil, &SGLangFakeMetrics{})
+	m.lifecycleMu.Unlock()
 	m.applyFakeMetrics(sglangUpdate)
 }
 
