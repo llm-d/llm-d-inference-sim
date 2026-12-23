@@ -17,6 +17,8 @@ limitations under the License.
 package simulator
 
 import (
+	"encoding/json"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -77,6 +79,19 @@ var _ = Describe("CreateModelsResponse", func() {
 			Expect(model.Parent).ToNot(BeNil())
 			Expect(*model.Parent).To(Equal("base-model"))
 			Expect(model.MaxModelLen).To(BeNil())
+		}
+
+		// adapters must send an explicit null, not drop the key
+		body, err := json.Marshal(resp)
+		Expect(err).NotTo(HaveOccurred())
+		var wire struct {
+			Data []map[string]any `json:"data"`
+		}
+		Expect(json.Unmarshal(body, &wire)).To(Succeed())
+		Expect(wire.Data).To(HaveLen(3))
+		Expect(wire.Data[0]).To(HaveKeyWithValue("max_model_len", BeNumerically("==", 4096)))
+		for _, card := range wire.Data[1:] {
+			Expect(card).To(HaveKeyWithValue("max_model_len", BeNil()))
 		}
 	})
 
