@@ -779,7 +779,16 @@ func (b *baseTextCompletionsRequest) GetToolChoice() ToolChoice {
 	return ToolChoice{}
 }
 
+// IsEchoOnly reports whether the client wants the prompt without a completion.
+func (b *baseTextCompletionsRequest) IsEchoOnly() bool {
+	return b.Echo && b.MaxTokens != nil && *b.MaxTokens == 0
+}
+
 func (b *baseTextCompletionsRequest) GetMaxCompletionTokens() *int64 {
+	// vLLM validates echo-only requests with a one-token sampling budget.
+	if b.IsEchoOnly() {
+		return new(int64(1))
+	}
 	return b.MaxTokens
 }
 
