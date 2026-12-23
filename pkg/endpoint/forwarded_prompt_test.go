@@ -18,6 +18,7 @@ package endpoint
 
 import (
 	"encoding/json"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,6 +39,7 @@ var _ = Describe("forwarded prompt token ids", func() {
 		Entry("several ids", `[151644, 872, 198]`, []uint32{151644, 872, 198}),
 		Entry("zero and minus zero", `[0, -0]`, []uint32{0, 0}),
 		Entry("the largest token id", `[4294967295]`, []uint32{4294967295}),
+		Entry("minus zero between other ids", `[1, -0, 4294967295]`, []uint32{1, 0, 4294967295}),
 	)
 
 	DescribeTable("should reject anything else as vLLM does",
@@ -50,24 +52,31 @@ var _ = Describe("forwarded prompt token ids", func() {
 		},
 		Entry("an empty list", `[]`),
 		Entry("a negative id", `[1, -1]`),
+		Entry("a negative id beyond 64 bits", `[-18446744073709551616]`),
 		Entry("a string", `["a"]`),
 		Entry("a boolean", `[true]`),
 		Entry("null in the list", `[null]`),
 		Entry("a float", `[1.0]`),
+		Entry("a float after an id too large", `[4294967296, 1.0]`),
 		Entry("an exponent", `[1e3]`),
 		Entry("a nested list", `[[1]]`),
 		Entry("a number", `5`),
 		Entry("an object", `{"a": 1}`),
 	)
 
-	It("should reject an id too large for a token id, naming the largest", func() {
-		_, err := parseForwardedPromptTokenIDs(json.RawMessage(`[1, 4294967296, 99999999999, 10000000000]`))
-		Expect(err).NotTo(BeNil())
-		Expect(err.Code).To(Equal(400))
-		Expect(err.Message).To(Equal(
-			"Token id 99999999999 is out of vocabulary (parameter=kv_transfer_params.prompt_token_ids)"))
-		Expect(err.Param).To(HaveValue(Equal("kv_transfer_params.prompt_token_ids")))
-	})
+	DescribeTable("should reject an id too large for a token id, naming the largest",
+		func(raw string, largest string) {
+			_, err := parseForwardedPromptTokenIDs(json.RawMessage(raw))
+			Expect(err).NotTo(BeNil())
+			Expect(err.Code).To(Equal(400))
+			Expect(err.Message).To(Equal(
+				"Token id " + largest + " is out of vocabulary (parameter=kv_transfer_params.prompt_token_ids)"))
+			Expect(err.Param).To(HaveValue(Equal("kv_transfer_params.prompt_token_ids")))
+		},
+		Entry("several too large", `[1, 4294967296, 99999999999, 10000000000]`, "99999999999"),
+		Entry("the smallest too large, then minus zero", `[4294967296, -0]`, "4294967296"),
+		Entry("either side of 64 bits", `[18446744073709551616, 18446744073709551615]`, "18446744073709551616"),
+	)
 
 	It("should check the format of every id before the range", func() {
 		_, err := parseForwardedPromptTokenIDs(json.RawMessage(`[4294967296, -1]`))
@@ -142,3 +151,37 @@ var _ = Describe("forwarded prompt token ids", func() {
 		Entry("a null media key", `[{"type": "text", "text": "hi", "image_url": null}]`, true),
 	)
 })
+
+func BenchmarkParseForwardedPromptTokenIDs(b *testing.B) {
+	consecutive := func(first uint64) json.RawMessage {
+		ids := make([]uint64, 4096)
+		for i := range ids {
+			ids[i] = first + uint64(i)
+		}
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			b.Fatal(err)
+		}
+		return raw
+	}
+	valid := consecutive(100000)
+	tooLarge := consecutive(4294967296)
+
+	b.Run("valid", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			if _, err := parseForwardedPromptTokenIDs(valid); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("too_large", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			if _, err := parseForwardedPromptTokenIDs(tooLarge); err == nil {
+				b.Fatal("expected an out of vocabulary error")
+			}
+		}
+	})
+}
