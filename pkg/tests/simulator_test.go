@@ -373,6 +373,35 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			Expect(chunksWithFinishReason).To(BeNumerically(">", 0), "Should have at least one chunk with finish reason")
 		})
 
+		DescribeTable("opens and closes an empty stream below the cache hit threshold",
+			func(path, input string, want []string) {
+				threshold := 0.5
+				client := setupKVCacheServer(true, &threshold, common.TestModelName)
+				body := fmt.Sprintf(`{"model":%q,"stream":true,%s}`, common.TestModelName, input)
+				resp := postJSON(client, path, body)
+				defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+
+				var events []string
+				scanner := bufio.NewScanner(resp.Body)
+				for scanner.Scan() {
+					if event, ok := strings.CutPrefix(scanner.Text(), "event: "); ok {
+						events = append(events, event)
+					}
+				}
+				Expect(scanner.Err()).NotTo(HaveOccurred())
+				Expect(events).To(Equal(want))
+			},
+			Entry("messages", "/v1/messages", `"max_tokens":20,"messages":[{"role":"user","content":"hello world"}]`, []string{
+				api.MessagesEventMessageStart, api.MessagesEventContentBlockStart, api.MessagesEventPing,
+				api.MessagesEventContentBlockStop, api.MessagesEventMessageDelta, api.MessagesEventMessageStop,
+			}),
+			Entry("responses", "/v1/responses", `"input":"hello world"`, []string{
+				api.ResponsesEventCreated, api.ResponsesEventInProgress, api.ResponsesEventOutputItemAdded,
+				api.ResponsesEventContentPartAdded, api.ResponsesEventTextDone, api.ResponsesEventContentPartDone,
+				api.ResponsesEventOutputItemDone, api.ResponsesEventCompleted,
+			}),
+		)
+
 		DescribeTable("Should return cache_threshold for every choice when the hit rate is below the threshold",
 			func(stream bool) {
 				globalThreshold := 0.5
