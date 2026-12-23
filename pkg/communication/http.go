@@ -975,22 +975,30 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
+	var message string
 	for _, rank := range c.served() {
-		if err := rank.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
+		msg, err := rank.processor.LoadLoraAdaptor(ctx.Request.Body())
+		if err != nil {
 			c.sendError(ctx, err, false)
 			return
 		}
+		message = msg
 	}
+	ctx.Response.SetBodyString(message)
 }
 
 func (c *Communication) HandleUnloadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Unload lora request received")
+	var message string
 	for _, rank := range c.served() {
-		if err := rank.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
+		msg, err := rank.processor.UnloadLoraAdaptor(ctx.Request.Body())
+		if err != nil {
 			c.sendError(ctx, err, false)
 			return
 		}
+		message = msg
 	}
+	ctx.Response.SetBodyString(message)
 }
 
 // HandleModels handles /v1/models request according the data stored in the simulator

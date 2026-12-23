@@ -295,6 +295,31 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 		Expect(post("/tokenize", `{"prompt":"This is a test","model":"lora1"}`)).To(Equal(http.StatusOK))
 	})
 
+	It("Should answer a load and an unload with vLLM's success message", func() {
+		client, err := startServerWithArgs(context.TODO(),
+			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom})
+		Expect(err).NotTo(HaveOccurred())
+
+		post := func(path string, reqBody string) string {
+			resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(reqBody))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(resp.Body.Close()).To(Succeed())
+			}()
+			body, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+			return string(body)
+		}
+
+		Expect(post("/v1/load_lora_adapter", `{"lora_name":"lora1","lora_path":"/path/to/lora1"}`)).
+			To(Equal("Success: LoRA adapter 'lora1' added successfully."))
+		Expect(post("/v1/load_lora_adapter", `{"lora_name":"lora1","lora_path":"/other/path","load_inplace":true}`)).
+			To(Equal("Success: LoRA adapter 'lora1' added successfully."))
+		Expect(post("/v1/unload_lora_adapter", `{"lora_name":"lora1"}`)).
+			To(Equal("Success: LoRA adapter 'lora1' removed successfully."))
+	})
+
 	DescribeTable("model validation with a LoRA adapter",
 		func(path string, reqBody string, expectedStatus int) {
 			client, err := startServerWithArgs(context.TODO(),
