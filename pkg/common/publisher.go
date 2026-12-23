@@ -33,8 +33,8 @@ import (
 )
 
 // EndpointBinds reports whether a publisher on endpoint binds rather than
-// dials: it binds on a wildcard host, on "::", and on ipc:// and inproc://
-// addresses, and dials any other address.
+// dials: it binds when endpoint contains "*" or "::", and on ipc:// and
+// inproc:// addresses, and dials any other address, 0.0.0.0 included.
 func EndpointBinds(endpoint string) bool {
 	return strings.Contains(endpoint, "*") || strings.Contains(endpoint, "::") ||
 		strings.HasPrefix(endpoint, "inproc://") || strings.HasPrefix(endpoint, "ipc://")

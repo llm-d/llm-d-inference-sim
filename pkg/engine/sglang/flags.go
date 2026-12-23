@@ -71,7 +71,7 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 		if binds {
 			mode = "binds"
 		}
-		return fmt.Errorf("bind is %t, but the publisher %s %s: it binds only on a wildcard host, \"::\", ipc:// or inproc://",
+		return fmt.Errorf("bind is %t, but the publisher %s %s: it binds only when the endpoint contains * or ::, or starts with ipc:// or inproc://",
 			*c.Bind, mode, c.Endpoint)
 	}
 	kv.ZMQEndpoint = c.Endpoint
