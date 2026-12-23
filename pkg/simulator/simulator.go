@@ -409,12 +409,12 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	// the channel once all sub-requests have signalled completion. For most
 	// request types split returns just the receiver; for example, the parsed text
 	// completions form (which can carry an array of prompts) fans out, so this
-	// must be sized off len(subReqs) (total sub-requests sharing the channel),
+	// must be sized off subReqs (all the sub-requests sharing the channel),
 	// not req.GetN() (choices per prompt) -- those differ once there's more
 	// than one prompt.
 	subReqs := req.Split()
 	respChan := &common.Channel[*endpoint.ResponseInfo]{
-		Channel: make(chan *endpoint.ResponseInfo, s.Context.Config().MaxModelLen*len(subReqs)),
+		Channel: make(chan *endpoint.ResponseInfo, responseChannelCapacity(subReqs, s.Context.Config().MaxModelLen)),
 		Name:    "responseInfo-" + req.GetRequestID(),
 		Done:    ctx.Done(),
 	}
@@ -438,6 +438,23 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	}()
 
 	return len(subReqs), req.IsStream(), respChan, nil, false
+}
+
+// responseChannelCapacity returns the capacity of the response channel that subReqs share. A
+// write to a full channel is dropped. A sub-request with a positive max_tokens below
+// maxModelLen gets max_tokens+1 slots, which always suffice: a created message, then at most
+// one message per token, the last of which carries eot, or one empty or error message instead.
+// Any other sub-request gets maxModelLen slots, which are not guaranteed to suffice.
+func responseChannelCapacity(subReqs []endpoint.Request, maxModelLen int) int {
+	capacity := 0
+	for _, req := range subReqs {
+		slots := maxModelLen
+		if maxTokens := req.GetMaxCompletionTokens(); maxTokens != nil && *maxTokens > 0 && *maxTokens < int64(maxModelLen) {
+			slots = int(*maxTokens) + 1
+		}
+		capacity += slots
+	}
+	return capacity
 }
 
 func (s *Simulator) enqueue(req endpoint.RequestContext) error {
