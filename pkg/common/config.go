@@ -352,9 +352,9 @@ type LoraConfig struct {
 // KVCacheConfig groups the KV-cache sizing, hashing, and ZMQ event settings.
 // Its CLI/YAML wire format is engine-specific (see Engine.BindFlags); only
 // this JSON shape, read by pkg/kvcache and pkg/simulator, is common across
-// engines. When EnableKVCache is false, every other field is reset to its
-// zero value, since the rest of the struct is unused while the cache is
-// disabled.
+// engines. When EnableKVCache is false, settings only a running cache reads
+// are reset to zero. Each engine's ValidateConfig decides which geometry its
+// cache-configuration metrics still publish.
 type KVCacheConfig struct {
 	// EnableKVCache defines if kv cache feature will be enabled
 	EnableKVCache bool `json:"enable-kvcache"`
