@@ -457,6 +457,10 @@ func (s *SimContext) RequestStarted(req api.Request, queued bool) {
 
 // GetResponseTokens generates response tokens for req from the configured dataset.
 func (s *SimContext) GetResponseTokens(req api.Request) (*api.Tokenized, string, error) {
+	if text, ok := req.(*endpoint.TextCompletionsRequest); ok && text.IsEchoOnly() {
+		// The HTTP response builder supplies the prompt for each choice.
+		return &api.Tokenized{}, common.LengthFinishReason, nil
+	}
 	return s.dataset.GetResponseTokens(req)
 }
 

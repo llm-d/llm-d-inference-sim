@@ -509,8 +509,12 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 		startDecode := time.Now()
 		tokenDue := startDecode
 		if endpoint.RespIsEmpty(respCtx) {
-			common.WriteToChannel(reqCtx.ResponseChannel(),
-				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
+			part := &endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}
+			if text, ok := reqCtx.Request().(*endpoint.TextCompletionsRequest); ok && text.IsEchoOnly() {
+				// Let the stream builder emit the prompt without any generated tokens.
+				part.Tokens = respCtx.ResponseTokens()
+			}
+			common.WriteToChannel(reqCtx.ResponseChannel(), part, s.Context.logger)
 		} else {
 			interval := s.Context.Config().StreamInterval
 			kvcacheEnabled := s.Context.Config().KVCache.EnableKVCache
