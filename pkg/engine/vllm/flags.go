@@ -147,6 +147,10 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	common.AddToggle(f, &cfg.EnablePromptTokenIDs,
 		"enable-prompt-token-ids", "Use a chat completion's kv_transfer_params.prompt_token_ids as its prompt",
 		"Render a chat completion's messages even when it carries kv_transfer_params.prompt_token_ids")
+	f.IntVar(&cfg.MaxNumBatchedTokens, "max-num-batched-tokens", cfg.MaxNumBatchedTokens,
+		"Maximum number of tokens in an engine step. A request waits in the queue until a step has room for it. Requires step-times. 0 means engine steps are not modeled")
+	f.TextVar(&cfg.StepTimes, "step-times", cfg.StepTimes,
+		"How long an engine step takes, as comma-separated `tokens=time` points, e.g. 1=16ms,512=48ms,2048=190ms")
 	f.IntVar(&cfg.Lora.MaxLoras, "max-loras", cfg.Lora.MaxLoras, "Maximum number of LoRAs in a single batch")
 	f.IntVar(&cfg.Lora.MaxCPULoras, "max-cpu-loras", cfg.Lora.MaxCPULoras, "Maximum number of LoRAs to store in CPU memory")
 
@@ -273,6 +277,12 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 	}
 	if err := claimBool(rawYAML, "enable-prompt-token-ids", &cfg.EnablePromptTokenIDs); err != nil {
 		return err
+	}
+	for key, out := range map[string]any{"max-num-batched-tokens": &cfg.MaxNumBatchedTokens, "step-times": &cfg.StepTimes} {
+		if err := common.UnmarshalYAMLKey(rawYAML, key, out); err != nil {
+			return err
+		}
+		delete(rawYAML, key)
 	}
 
 	return nil

@@ -129,6 +129,19 @@ var _ = Describe("Simulator configuration", func() {
 	}
 	tests = append(tests, test)
 
+	c = createConfigWithModel(common.TestModelName, nil)
+	c.Lora.MaxCPULoras = 1
+	c.Seed = 100
+	c.MaxNumBatchedTokens = 2048
+	c.StepTimes = common.StepTimes{{Tokens: 1, Time: 16 * time.Millisecond}, {Tokens: 2048, Time: 190 * time.Millisecond}}
+	test = testCase{
+		name: "engine steps",
+		args: []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom, "--seed", "100",
+			"--max-num-batched-tokens", "2048", "--step-times", "1=16ms,2048=190ms"},
+		expectedConfig: c,
+	}
+	tests = append(tests, test)
+
 	// Config from config.yaml file
 	c = createDefaultConfig(common.QwenModelName, []string{"model1", "model2"})
 	c.Port = 8001
@@ -842,6 +855,36 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--max-num-seqs", "-1",
 				"--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "max num seqs cannot be less than 1",
+		},
+		{
+			name: "negative max-num-batched-tokens",
+			args: []string{"cmd", "--max-num-batched-tokens", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "max num batched tokens cannot be negative",
+		},
+		{
+			name: "max-num-batched-tokens below max-num-seqs",
+			args: []string{"cmd", "--max-num-batched-tokens", "4", "--max-num-seqs", "5", "--step-times", "1=1ms,4=2ms",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "max num batched tokens cannot be less than max num seqs",
+		},
+		{
+			name: "max-num-batched-tokens without step-times",
+			args: []string{"cmd", "--max-num-batched-tokens", "2048",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "max-num-batched-tokens and step-times must be set together",
+		},
+		{
+			name: "step-times without max-num-batched-tokens",
+			args: []string{"cmd", "--step-times", "1=16ms,2048=190ms",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "max-num-batched-tokens and step-times must be set together",
+		},
+		{
+			name: "step-times with one point",
+			args: []string{"cmd", "--max-num-batched-tokens", "2048", "--step-times", "1=16ms",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "at least two points are needed",
 		},
 		{
 			name: "invalid stream-interval zero",
@@ -1605,6 +1648,15 @@ var _ = Describe("Setting names", func() {
 		Expect(config.MaxModelLen).To(Equal(512))
 		Expect(config.MaxNumSeqs).To(Equal(4))
 		Expect(config.MaxWaitingQueueLength).To(Equal(2))
+	})
+
+	It("should read the engine step settings from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(
+			"model: " + common.TestModelName + "\nmax-num-batched-tokens: 512\nstep-times: 1=16ms,512=48ms\n")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.MaxNumBatchedTokens).To(Equal(512))
+		Expect(config.StepTimes).To(Equal(common.StepTimes{
+			{Tokens: 1, Time: 16 * time.Millisecond}, {Tokens: 512, Time: 48 * time.Millisecond}}))
 	})
 
 	// /admin/config and the startup log report these under the same names, so

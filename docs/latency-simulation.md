@@ -82,6 +82,36 @@ decode_time = (output_tokens − 1) × inter-token-latency
 when the worker pool is saturated. KV-cache transfer latencies are network-bound and are
 **not** scaled.
 
+### Engine steps
+
+By default a request starts as soon as `max-num-seqs` allows, and its prefill does not depend
+on other prefills. With `max-num-batched-tokens` (vLLM engine only), prompts are prefilled in
+engine steps, as vLLM's scheduler does:
+
+- A step has at most `max-num-batched-tokens` tokens. Every generating request takes one, then
+  the prompts in prefill take theirs in the order they were admitted, so a long prompt is split
+  over several steps. Only uncached prompt tokens count.
+- A waiting request is admitted when a step starts with tokens left for it. Until then it stays
+  in the waiting queue, and the wait is part of its queue time.
+- A request gets its first token when the step with the last tokens of its prompt ends.
+
+`step-times` gives the time of a step by the total number of tokens in it, as measured points:
+
+```yaml
+max-num-batched-tokens: 2048
+step-times: 1=15.9ms,129=21ms,257=30.2ms,513=47.5ms,1025=88.3ms,1537=142.8ms
+```
+
+These are vLLM 0.34.0 with Qwen2.5-7B-Instruct on an RTX 4090 and one generating request
+([#1045](https://github.com/llm-d/llm-d-inference-sim/issues/1045)). Looked up by total tokens,
+they are within 9% of the steps measured with 16 to 128 generating requests and short contexts.
+Steps take longer with long contexts, which the table does not cover.
+
+Between two points the time is interpolated, and past the last one the line through the last two
+goes on, so two points give a linear cost. `step-times` replaces the prefill formula and its load
+factor. Decode and KV transfer keep theirs, and a request that arrives while no prompt is in
+prefill starts at once.
+
 ---
 
 ## Parameter-by-Parameter Reference

@@ -148,6 +148,14 @@ type Configuration struct {
 	// in a single request including input and output. Default value is 1024.
 	MaxModelLen int `yaml:"-" json:"context-window"`
 
+	// MaxNumBatchedTokens is vLLM's --max-num-batched-tokens, the most tokens an
+	// engine step has. 0 (the default) means engine steps are not modeled.
+	// Engine-owned (yaml:"-"), like EnableSleepMode.
+	MaxNumBatchedTokens int `yaml:"-" json:"max-num-batched-tokens"`
+	// StepTimes is how long an engine step takes by the number of tokens in it.
+	// Engine-owned (yaml:"-"), and set if and only if MaxNumBatchedTokens is.
+	StepTimes StepTimes `yaml:"-" json:"step-times"`
+
 	// fieldNames records the name the active engine gave each of the three
 	// fields above, keyed by the field's json key, so that /admin/config and the
 	// startup log report them the way the running engine names them. Unexported,

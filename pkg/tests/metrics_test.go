@@ -1306,6 +1306,48 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 				g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMPrefillTimeMetricName, math.Inf(1), 2)))
 			})
 		})
+
+		It("should count the wait for room in an engine step as queue time", func() {
+			client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+				"--mode", common.ModeRandom, "--max-num-batched-tokens", "100", "--step-times", "1=1ms,100=300ms"})
+			Expect(err).NotTo(HaveOccurred())
+
+			var reqWg sync.WaitGroup
+			send := func(promptTokens int) {
+				reqWg.Go(func() {
+					defer GinkgoRecover()
+					body := fmt.Sprintf(`{"model": %q, "prompt": [1%s], "max_tokens": 1}`, common.TestModelName,
+						strings.Repeat(", 1", promptTokens-1))
+					resp, err := client.Post("http://localhost/v1/completions", "application/json", strings.NewReader(body))
+					Expect(err).NotTo(HaveOccurred())
+					defer func() { _ = resp.Body.Close() }()
+					Expect(resp.StatusCode).To(Equal(http.StatusOK))
+				})
+			}
+			expectRequests := func(running, waiting float64) {
+				eventuallyMetrics(client, func(g Gomega, metricsData string) {
+					g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, running)))
+					g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqWaitingMetricName, waiting)))
+				})
+			}
+
+			// The long prompt fills three steps of 300ms, so the short one waits for the
+			// fourth although there are free workers.
+			send(350)
+			expectRequests(1, 0)
+			send(10)
+			expectRequests(1, 1)
+			reqWg.Wait()
+
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				for boundary, count := range map[float64]int{0.3: 1, 1: 2} {
+					g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMReqQueueTimeMetricName, boundary, count)))
+				}
+				for boundary, count := range map[float64]int{0.5: 1, 1: 1, 1.5: 2} {
+					g.Expect(metricsData).To(ContainSubstring(getFloatBucketMetricLine(common.TestModelName, vllm.VLLMPrefillTimeMetricName, boundary, count)))
+				}
+			})
+		})
 	})
 }))
 

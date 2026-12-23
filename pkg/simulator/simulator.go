@@ -270,28 +270,19 @@ func (s *Simulator) processing(ctx context.Context) {
 			worker := completedReq.worker
 			s.Context.logger.V(logging.TRACE).Info("Worker finished", "worker", worker.id)
 			s.Context.decrementLora(completedReq.model)
+			s.Context.steps.release(worker)
 			// there is a free worker - find a request for it and send this request for
 			// processing with this worker
 			s.findRequestAndSendToProcess(worker)
 		case <-s.Context.loras.loraRemovable.Channel:
-			// there is a LoRA that can be removed, go through available workers
-			// and queued requests and find requests that can run now,
-			// stop if there are no free workers, or no requests
 			s.Context.logger.V(logging.TRACE).Info("LoRA can be removed")
-			for {
-				// check if there is a free worker
-				worker := s.getFreeWorker()
-				if worker == nil {
-					break
-				}
-				// check if there is a request that can run and send this request for
-				// processing with this worker
-				requestFound := s.findRequestAndSendToProcess(worker)
-				if !requestFound {
-					// there are no requests to run (either the queue is empty or maxLoras was reached)
-					break
-				}
-			}
+			s.sendWaitingRequests()
+		case p := <-s.Context.steps.joins:
+			s.Context.steps.join(p, s.runningRequests())
+			s.sendWaitingRequests()
+		case <-s.Context.steps.end:
+			s.Context.steps.next(s.runningRequests())
+			s.sendWaitingRequests()
 		case reqCtx := <-s.newRequests.Channel:
 			// A new request was received. Find a free worker, and check that the request can run LoRA wise.
 			worker := s.getFreeWorker()
@@ -300,6 +291,14 @@ func (s *Simulator) processing(ctx context.Context) {
 				s.Context.logger.V(logging.TRACE).Info("No free worker - sending the request to the waiting queue",
 					"model", reqCtx.Request().GetModel(), "req id", reqCtx.Request().GetRequestID())
 				// no free worker, add this request to the waiting queue
+				s.addRequestToQueue(reqCtx)
+				break
+			}
+
+			if !s.Context.steps.canAdmit() {
+				s.freeWorkers <- worker
+				s.Context.logger.V(logging.TRACE).Info("No room in an engine step yet - sending the request to the waiting queue",
+					"req id", reqCtx.Request().GetRequestID())
 				s.addRequestToQueue(reqCtx)
 				break
 			}
@@ -317,18 +316,42 @@ func (s *Simulator) processing(ctx context.Context) {
 
 			s.Context.logger.V(logging.TRACE).Info("Sending the request to the processing channel", "model", reqCtx.Request().GetModel(),
 				"req id", reqCtx.Request().GetRequestID(), "worker", worker.id)
+			s.Context.steps.admit(worker, reqCtx)
 			common.WriteToChannel(worker.reqChan, reqCtx, s.Context.logger)
 		}
 	}
 }
 
+// sendWaitingRequests goes through the free workers and the waiting requests and
+// sends the requests that can run now, until there are no free workers, or no
+// requests to run (the queue is empty, maxLoras was reached or the engine step
+// has no room).
+func (s *Simulator) sendWaitingRequests() {
+	for {
+		worker := s.getFreeWorker()
+		if worker == nil {
+			s.Context.steps.close()
+			return
+		}
+		if !s.findRequestAndSendToProcess(worker) {
+			return
+		}
+	}
+}
+
 func (s *Simulator) findRequestAndSendToProcess(worker *worker) bool {
-	nextReq := s.dequeue()
+	var nextReq endpoint.RequestContext
+	if s.Context.steps.canAdmit() {
+		if nextReq = s.dequeue(); nextReq == nil {
+			s.Context.steps.close()
+		}
+	}
 	if nextReq != nil {
 		// send this request for processing in this worker
 		// use model defined in the request for the logs to present real model name in the logs
 		s.Context.logger.V(logging.TRACE).Info("Sending request to processing", "model", nextReq.Request().GetModel(),
 			"req", nextReq.Request().GetRequestID(), "worker", worker.id)
+		s.Context.steps.admit(worker, nextReq)
 		common.WriteToChannel(worker.reqChan, nextReq, s.Context.logger)
 
 		return true
@@ -618,6 +641,10 @@ func (s *Simulator) OpenRequests() int64 {
 	s.queueLock.Lock()
 	waiting := s.waitingQueue.Len()
 	s.queueLock.Unlock()
-	running := cap(s.freeWorkers) - len(s.freeWorkers)
-	return int64(waiting + running)
+	return int64(waiting + s.runningRequests())
+}
+
+// runningRequests returns the number of requests the workers are processing.
+func (s *Simulator) runningRequests() int {
+	return cap(s.freeWorkers) - len(s.freeWorkers)
 }
