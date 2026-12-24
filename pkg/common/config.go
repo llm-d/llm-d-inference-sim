@@ -342,6 +342,11 @@ type Configuration struct {
 	// must report the key rather than honor it.
 	MMEncoderOnly bool `yaml:"-" json:"mm-encoder-only"`
 
+	// EncoderCacheSize is the size of the encoder cache in encoder embeddings,
+	// used in encoder-only mode. Default is 0, no cache. Engine-owned (yaml:"-"),
+	// like MMEncoderOnly.
+	EncoderCacheSize int `yaml:"-" json:"encoder-cache-size"`
+
 	// Omni enables omni mode: the simulator will emit a synthetic image chunk
 	// after the token stream when the X-Send-Image request header is present,
 	// or randomly based on ImageEmissionRate.
@@ -564,6 +569,10 @@ type LatenciesConfig struct {
 	// TimeToGenerateImageStdDev standard deviation for time to generate an image.
 	// Optional, default is 0, can't be more than 30% of TimeToGenerateImage.
 	TimeToGenerateImageStdDev time.Duration `yaml:"time-to-generate-image-std-dev" json:"time-to-generate-image-std-dev" admin:"configurable" rebuild:"latency"`
+
+	// EncodeTimePerToken is the time the multimodal encoder takes per embedding of
+	// an item that is not in the encoder cache, used in encoder-only mode.
+	EncodeTimePerToken time.Duration `yaml:"encode-time-per-token" json:"encode-time-per-token" admin:"configurable" rebuild:"latency"`
 
 	// TimeFactorUnderLoad is a multiplicative factor that affects the overall time taken for requests when parallel
 	// requests are being processed.
@@ -850,6 +859,10 @@ func (c *Configuration) validate() error {
 	}
 	if float32(c.Latencies.TimeToGenerateImageStdDev) > 0.3*float32(c.Latencies.TimeToGenerateImage) {
 		return errors.New("time to generate image standard deviation cannot be more than 30% of time to generate image")
+	}
+
+	if c.Latencies.EncodeTimePerToken < 0 {
+		return errors.New("encode time per token cannot be negative")
 	}
 
 	if c.Latencies.PrefillOverhead < 0 {

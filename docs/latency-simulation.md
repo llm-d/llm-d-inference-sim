@@ -35,6 +35,9 @@ parameters into a concrete duration for each request. It owns the prefill formul
 parameters it reads, and whether it scales with prompt length. Select one via
 `latency-calculator`. Decode uses the same formula for all three calculators.
 
+In encoder-only mode (`--mm-encoder-only`), the time to encode a request's multimodal items is
+added to `prefill_time`; see [`encode-time-per-token`](#encode-time-per-token).
+
 Every duration parameter in the formulas below accepts a `-std-dev` companion for Gaussian
 jitter; see the [Parameter Reference](#parameter-by-parameter-reference) for details on
 each field.
@@ -86,9 +89,9 @@ when the worker pool is saturated. KV-cache transfer latencies are network-bound
 
 ## Parameter-by-Parameter Reference
 
-Every duration parameter has a `…-std-dev` companion that adds Gaussian jitter (capped at
-±70% of the mean) to make traces less synthetic. The sections below describe each parameter
-and its std-dev together.
+Every duration parameter except `encode-time-per-token` has a `-std-dev` companion that adds
+Gaussian jitter (capped at 70% either side of the mean) to make traces less synthetic. The
+sections below describe each parameter and its std-dev together.
 
 ### `time-to-first-token` / `time-to-first-token-std-dev`
 
@@ -193,3 +196,15 @@ emit the image without any added delay.
 The std-dev is capped at 30% of the mean; sampled values are clamped to ±70% of the mean.
 Not affected by `time-factor-under-load`.
 
+### `encode-time-per-token`
+
+Applies only in encoder-only mode (`--mm-encoder-only`). It is added to the time to first token once
+for every encoder embedding (placeholder token) of the request's multimodal items that are not in
+the encoder cache; see [`encoder-cache-size`](configuration.md#sleep-mode-and-encoder-only-mode). An
+item that appears twice in a request counts once. Each choice of a request with `n` > 1 looks up on
+its own, so without a cache, or for an item larger than the cache, every choice is charged.
+
+The missing items of a request are encoded together. A request that finds an item in the cache while
+another request is still encoding it waits for the rest of that encode.
+
+Not affected by `time-factor-under-load`.

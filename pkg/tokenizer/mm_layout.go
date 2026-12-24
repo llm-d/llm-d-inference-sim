@@ -93,6 +93,16 @@ func MMItemMetadata(modality string) map[string][]int64 {
 	return map[string][]int64{layout.metadataKey: slices.Clone(layout.metadata)}
 }
 
+// MMItemLength returns the number of placeholder tokens an item of modality has
+// in the simulated layout, and 1 when the modality is unknown.
+func MMItemLength(modality string) int {
+	layout, ok := mmLayouts[modality]
+	if !ok {
+		return 1
+	}
+	return layout.spanLength()
+}
+
 // ContentPartsMMHashes returns the mm_hashes of a generate request's
 // content_parts, keyed by modality. A part is identified by its uuid, or
 // otherwise by the hash render gives its URL. Parts of unknown type are skipped.

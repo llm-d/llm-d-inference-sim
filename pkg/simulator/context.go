@@ -85,6 +85,8 @@ type SimContext struct {
 	Random *common.Random
 	// kv cache functionality
 	kvcacheHelper *kvcache.KVCacheHelper
+	// encoderCache holds the encoded multimodal items, nil outside encoder-only mode
+	encoderCache *encoderCache
 	// dataset is used for token generation in responses
 	dataset dataset.Dataset
 	// latencyCalculator calculates the delays in simulator's responses.
@@ -287,6 +289,10 @@ func (s *SimContext) initialize(ctx context.Context) error {
 		go s.kvcacheHelper.Run(ctx)
 	}
 
+	if s.Config().MMEncoderOnly {
+		s.encoderCache = newEncoderCache(s.Config().EncoderCacheSize)
+	}
+
 	err = s.initDataset(ctx)
 	if err != nil {
 		return fmt.Errorf("dataset initialization error: %w", err)
@@ -371,8 +377,8 @@ func (s *SimContext) Logger() logr.Logger {
 }
 
 // Sleep transitions the simulator into sleep mode, discarding the KV cache
-// if enabled. It is a no-op, reporting false, unless sleep mode is enabled
-// and the simulator is running in dev mode.
+// and the encoder cache if enabled. It is a no-op, reporting false, unless
+// sleep mode is enabled and the simulator is running in dev mode.
 func (s *SimContext) Sleep() bool {
 	cfg := s.Config()
 	if !cfg.EnableSleepMode || !cfg.DevMode {
@@ -383,6 +389,9 @@ func (s *SimContext) Sleep() bool {
 	s.sleepingTags = map[string]bool{sleepTagWeights: true, sleepTagKVCache: true}
 	if cfg.KVCache.EnableKVCache {
 		s.kvcacheHelper.Discard()
+	}
+	if s.encoderCache != nil {
+		s.encoderCache.clear()
 	}
 	return true
 }
@@ -533,7 +542,7 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		started.RemotePrefillTokens = params.PromptTokens - params.CachedPromptTokens
 	}
 	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
-	ttft := s.latencyCalc().GetTimeToFirstToken(&params)
+	ttft := s.latencyCalc().GetTimeToFirstToken(&params) + s.encodeMMItems(respCtx.MMItems())
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
@@ -553,6 +562,16 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 			IsStreaming:        respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
+}
+
+// encodeMMItems records a request's multimodal items in the encoder cache and
+// returns how long the request waits until all of them are encoded.
+func (s *SimContext) encodeMMItems(items []endpoint.MMItem) time.Duration {
+	if s.encoderCache == nil {
+		return 0
+	}
+	now := time.Now()
+	return s.encoderCache.encode(items, now, s.latencyCalc().GetEncodeLatency).Sub(now)
 }
 
 // simulateImageGenerationLatency waits for the image generation latency and

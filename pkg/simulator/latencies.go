@@ -44,6 +44,9 @@ type latencyCalculator interface {
 	// omni mode. The simulator will wait this amount of time before sending the
 	// image chunk.
 	GetImageGenerationLatency() time.Duration
+	// GetEncodeLatency returns the time the multimodal encoder takes to produce
+	// the given number of embeddings.
+	GetEncodeLatency(embeddings int) time.Duration
 }
 
 type baseCalculator struct {
@@ -52,6 +55,7 @@ type baseCalculator struct {
 	timeFactorUnderLoad       float64
 	timeToGenerateImage       time.Duration
 	timeToGenerateImageStdDev time.Duration
+	encodeTimePerToken        time.Duration
 	maxNumSeqs                int
 	random                    *common.Random
 }
@@ -69,6 +73,12 @@ func (b *baseCalculator) GetImageGenerationLatency() time.Duration {
 		return 0
 	}
 	return b.random.RandomNormDuration(b.timeToGenerateImage, b.timeToGenerateImageStdDev)
+}
+
+// returns the encode time; not affected by calculator strategy or load, like
+// GetImageGenerationLatency.
+func (b *baseCalculator) GetEncodeLatency(embeddings int) time.Duration {
+	return time.Duration(embeddings) * b.encodeTimePerToken
 }
 
 func (b *baseCalculator) getCurrLoadFactor(nRunningReqs int64) float64 {
@@ -102,6 +112,7 @@ func newDefaultCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ran
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},
@@ -159,6 +170,7 @@ func newConstantCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},
@@ -198,6 +210,7 @@ func newPerTokenCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},

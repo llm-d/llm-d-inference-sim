@@ -108,6 +108,7 @@ func (r *ResponsesRequest) createResponseContext(reqCtx RequestContext, displayM
 	if mmEncoderOnlyMode {
 		if features := r.MMFeatures(); features != nil {
 			ecParams = buildECTransferParams(features.MMHashes)
+			base.mmItems = mmItems(features)
 		}
 	}
 
