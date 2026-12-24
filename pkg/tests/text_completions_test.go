@@ -43,6 +43,31 @@ const prompt2 = "I hear it's very cold."
 
 var _ = Describe("Simulator", forEachEngine(func() {
 
+	It("handles echo-only text completions according to the engine", func() {
+		client, err := startServer(context.TODO(), common.ModeEcho)
+		Expect(err).NotTo(HaveOccurred())
+
+		reqBody := fmt.Sprintf(`{"model":%q,"prompt":"hello","echo":true,"max_tokens":0}`, common.TestModelName)
+		resp, err := client.Post(baseURL+"/completions", "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+		body, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+
+		if currentEngine == "sglang" {
+			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(string(body)).To(ContainSubstring(common.InvalidMaxTokensErrMsg))
+			return
+		}
+
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		var response api.TextCompletionsResponse
+		Expect(json.Unmarshal(body, &response)).To(Succeed())
+		Expect(response.Choices).To(HaveLen(1))
+		Expect(response.Choices[0].Text).To(Equal("hello"))
+		Expect(response.Usage.CompletionTokens).To(BeZero())
+	})
+
 	It("pads the echoed prompt to min_tokens", func() {
 		ctx := context.TODO()
 		client, err := startServer(ctx, common.ModeEcho)
