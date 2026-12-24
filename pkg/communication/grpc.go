@@ -19,6 +19,7 @@ package communication
 import (
 	"context"
 	"net"
+	"time"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
@@ -137,8 +138,21 @@ func (c *Communication) bindGRPC(transport Transport) (*grpc.Server, bool) {
 	}
 	healthServer := health.NewServer()
 	c.healthServer = healthServer
+	services := []string{""}
 	for service := range server.GetServiceInfo() {
-		healthServer.SetServingStatus(service, healthpb.HealthCheckResponse_SERVING)
+		services = append(services, service)
+	}
+	setStatus := func(status healthpb.HealthCheckResponse_ServingStatus) {
+		for _, service := range services {
+			healthServer.SetServingStatus(service, status)
+		}
+	}
+	// NOT_SERVING until the simulated model load, startup-duration, ends.
+	if loading := c.runtime.Config().StartupDuration - time.Since(c.startTime); loading > 0 {
+		setStatus(healthpb.HealthCheckResponse_NOT_SERVING)
+		time.AfterFunc(loading, func() { setStatus(healthpb.HealthCheckResponse_SERVING) })
+	} else {
+		setStatus(healthpb.HealthCheckResponse_SERVING)
 	}
 	healthpb.RegisterHealthServer(server, healthServer)
 	reflection.Register(server)
