@@ -591,8 +591,8 @@ const (
 	// ErrorRouteResponses is the OpenAI Responses API, whose errors are nested
 	// under an "error" key whatever the engine.
 	ErrorRouteResponses
-	// ErrorRouteGenerate is SGLang's native /generate.
-	ErrorRouteGenerate
+	// ErrorRouteNative is a generation route of the engine's own API.
+	ErrorRouteNative
 )
 
 // ErrorCodeToType maps error code to error type according to https://www.npmjs.com/package/openai

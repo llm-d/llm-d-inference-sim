@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package endpoint
+package sglang
 
 import (
 	"encoding/json"
@@ -24,28 +24,29 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
-// sglangDefaultMaxNewTokens is the output limit of a /generate request that
+// defaultMaxNewTokens is the output limit of a /generate request that
 // leaves max_new_tokens out.
-const sglangDefaultMaxNewTokens = 128
+const defaultMaxNewTokens = 128
 
-var errSGLangGenerateBatch = errors.New("batch requests are not simulated on /generate")
+var errGenerateBatch = errors.New("batch requests are not simulated on /generate")
 
-// SGLangGenerateRequest is a request to SGLang's native /generate. It runs as a
+// generateRequest is a request to /generate. It runs as a
 // text completion of its single prompt.
-type SGLangGenerateRequest struct {
-	TextCompletionsRequest
-	// Ranks is the number of data-parallel ranks the server routes to.
-	Ranks int
-	// RankOverride replaces the body's routed_dp_rank when it is not nil.
-	RankOverride *int
+type generateRequest struct {
+	endpoint.TextCompletionsRequest
+	// ranks is the number of data-parallel ranks the server routes to.
+	ranks int
+	// rankOverride replaces the body's routed_dp_rank when it is not nil.
+	rankOverride *int
 
 	hasPrompt    bool
 	routedDPRank *int
 }
 
-func (g *SGLangGenerateRequest) Unmarshal(data []byte) error {
+func (g *generateRequest) Unmarshal(data []byte) error {
 	var body struct {
 		Text           json.RawMessage `json:"text"`
 		InputIDs       json.RawMessage `json:"input_ids"`
@@ -61,7 +62,7 @@ func (g *SGLangGenerateRequest) Unmarshal(data []byte) error {
 	}
 	// Set before decoding, which keeps it for a missing max_new_tokens and
 	// clears it for a null one, which sets no limit.
-	maxNewTokens := int64(sglangDefaultMaxNewTokens)
+	maxNewTokens := int64(defaultMaxNewTokens)
 	body.SamplingParams.MaxNewTokens = &maxNewTokens
 	if err := json.Unmarshal(data, &body); err != nil {
 		return err
@@ -70,7 +71,7 @@ func (g *SGLangGenerateRequest) Unmarshal(data []byte) error {
 	if isJSONValue(body.Text) {
 		var texts []string
 		if json.Unmarshal(body.Text, &texts) == nil {
-			return errSGLangGenerateBatch
+			return errGenerateBatch
 		}
 		if err := json.Unmarshal(body.Text, &g.Prompt.Text); err != nil {
 			return fmt.Errorf("text: %w", err)
@@ -80,7 +81,7 @@ func (g *SGLangGenerateRequest) Unmarshal(data []byte) error {
 	if isJSONValue(body.InputIDs) {
 		var batch [][]uint32
 		if json.Unmarshal(body.InputIDs, &batch) == nil && len(batch) > 0 {
-			return errSGLangGenerateBatch
+			return errGenerateBatch
 		}
 		if err := json.Unmarshal(body.InputIDs, &g.Prompt.Tokens); err != nil {
 			return fmt.Errorf("input_ids: %w", err)
@@ -95,8 +96,8 @@ func (g *SGLangGenerateRequest) Unmarshal(data []byte) error {
 	g.N = body.SamplingParams.N
 	g.IgnoreEOS = body.SamplingParams.IgnoreEOS
 	g.routedDPRank = body.RoutedDPRank
-	if g.RankOverride != nil {
-		g.routedDPRank = g.RankOverride
+	if g.rankOverride != nil {
+		g.routedDPRank = g.rankOverride
 	}
 	return nil
 }
@@ -106,7 +107,7 @@ func isJSONValue(raw json.RawMessage) bool {
 	return len(raw) > 0 && string(raw) != "null"
 }
 
-func (g *SGLangGenerateRequest) Validate(toolsValidator *ToolsValidator) *api.Error {
+func (g *generateRequest) Validate(toolsValidator *endpoint.ToolsValidator) *api.Error {
 	message := ""
 	switch {
 	case !g.hasPrompt:
@@ -115,8 +116,8 @@ func (g *SGLangGenerateRequest) Validate(toolsValidator *ToolsValidator) *api.Er
 		message = "input_ids cannot be empty."
 	case g.GetN() > 1:
 		message = "n > 1 is not simulated on /generate"
-	case g.routedDPRank != nil && (*g.routedDPRank < 0 || *g.routedDPRank >= g.Ranks):
-		message = fmt.Sprintf("routed_dp_rank=%d out of range [0, %d)", *g.routedDPRank, g.Ranks)
+	case g.routedDPRank != nil && (*g.routedDPRank < 0 || *g.routedDPRank >= g.ranks):
+		message = fmt.Sprintf("routed_dp_rank=%d out of range [0, %d)", *g.routedDPRank, g.ranks)
 	default:
 		return g.TextCompletionsRequest.Validate(toolsValidator)
 	}
@@ -125,13 +126,13 @@ func (g *SGLangGenerateRequest) Validate(toolsValidator *ToolsValidator) *api.Er
 }
 
 // Split returns the text completion that workers run.
-func (g *SGLangGenerateRequest) Split() []Request {
+func (g *generateRequest) Split() []endpoint.Request {
 	g.ResponseID = g.RequestID
-	return []Request{&g.TextCompletionsRequest}
+	return []endpoint.Request{&g.TextCompletionsRequest}
 }
 
-func (g *SGLangGenerateRequest) AsString() string {
+func (g *generateRequest) AsString() string {
 	return "SGLang generate request (req id " + g.RequestID + ")"
 }
 
-var _ Request = (*SGLangGenerateRequest)(nil)
+var _ endpoint.Request = (*generateRequest)(nil)

@@ -44,7 +44,7 @@ const objectError = "error"
 // simulated. Readiness is therefore probed at the core's /health/ready,
 // not at sglang's /ready.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
-	r.POST(communication.SGLangGenerateRoute, handleGenerate(comm))
+	r.POST(generateRoute, handleGenerate(comm))
 	handle := comm.DecisionHandler(newSystemOneProtocol, writeSystemOneParseError)
 	r.POST("/v1/systemone", func(ctx *fasthttp.RequestCtx) {
 		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
@@ -115,7 +115,7 @@ func (Engine) ErrorBody(err api.Error, route api.ErrorRoute) any {
 	case api.ErrorRouteResponses:
 		err.Type = responsesErrorType
 		return wrappedErrorBody[api.Error]{Error: err}
-	case api.ErrorRouteGenerate:
+	case api.ErrorRouteNative:
 		return generateErrorBody(err)
 	default:
 		if err.Code == fasthttp.StatusServiceUnavailable {
@@ -135,7 +135,7 @@ func (Engine) StreamErrorBody(err api.Error, route api.ErrorRoute) any {
 		return messagesErrorBody(err)
 	case api.ErrorRouteResponses:
 		return wrappedErrorBody[api.Error]{Error: err}
-	case api.ErrorRouteGenerate:
+	case api.ErrorRouteNative:
 		return generateStreamErrorBody(err)
 	default:
 		if err.Code == fasthttp.StatusServiceUnavailable {
@@ -201,7 +201,7 @@ func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }
 // only frame is the error. /generate also answers a request it rejects for its
 // content that way.
 func (Engine) StreamErrorInBand(err api.Error, route api.ErrorRoute) bool {
-	if route == api.ErrorRouteGenerate {
+	if route == api.ErrorRouteNative {
 		return err.Code == fasthttp.StatusBadRequest || err.Code == fasthttp.StatusServiceUnavailable
 	}
 	return route == api.ErrorRouteDefault && err.Code == fasthttp.StatusServiceUnavailable
@@ -249,13 +249,13 @@ func (Engine) DataParallelRankLabel() string { return "dp_rank" }
 
 // DataParallelRankRoutes lists the routes on which sglang reads a rank.
 func (Engine) DataParallelRankRoutes() []string {
-	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", communication.SGLangGenerateRoute}
+	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", generateRoute}
 }
 
 // DataParallelRank reads the rank header on the OpenAI routes. /generate does
 // not read that header.
 func (Engine) DataParallelRank(route string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error) {
-	if route == communication.SGLangGenerateRoute {
+	if route == generateRoute {
 		return generateDataParallelRank(req, cfg), nil
 	}
 	return communication.RankFromHeader(req, cfg.DPSize)

@@ -33,7 +33,7 @@ import (
 
 const (
 	// DataParallelRankHeader names the rank that serves a request when
-	// several ranks share one port, as vLLM and sglang's OpenAI routes read it.
+	// several ranks share one port, as vLLM and sglang read it.
 	DataParallelRankHeader = "x-data-parallel-rank"
 	// ServedDataParallelRankHeader carries the rank that served an inference response
 	// when several ranks share one port.

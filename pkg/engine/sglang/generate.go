@@ -29,6 +29,10 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
 
+// generateRoute is sglang's native generation route, which frames its errors its
+// own way.
+const generateRoute = "/generate"
+
 // routedDPRankOverrideHeader replaces the routed_dp_rank of a /generate body
 // when request header overrides are enabled.
 const routedDPRankOverrideHeader = "x-override-routed-dp-rank"
@@ -39,7 +43,8 @@ const invalidRequestErrorType = "invalid_request_error"
 // handleGenerate returns the handler of /generate.
 func handleGenerate(comm *communication.Communication) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		override, err := routedDPRankOverride(&ctx.Request, comm.Config())
+		cfg := comm.Config()
+		override, err := routedDPRankOverride(&ctx.Request, cfg)
 		if err != nil {
 			body, _ := json.Marshal(statusErrorBody(api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)))
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
@@ -47,7 +52,13 @@ func handleGenerate(comm *communication.Communication) fasthttp.RequestHandler {
 			ctx.SetBody(body)
 			return
 		}
-		comm.HandleSGLangGenerate(ctx, override)
+		req := &generateRequest{ranks: 1, rankOverride: override}
+		var dpRank *int
+		if cfg.DPSinglePort && cfg.DPSize > 1 {
+			req.ranks = cfg.DPSize
+			dpRank = &cfg.Rank
+		}
+		comm.HandleSingleOutputRequest(req, generateOutput(dpRank), ctx)
 	}
 }
 
@@ -126,7 +137,7 @@ func generateStreamErrorBody(err api.Error) any {
 	if err.Code == fasthttp.StatusServiceUnavailable {
 		return abortedGenerateOutput{
 			OutputIDs: []uint32{},
-			MetaInfo: abortedGenerateMetaInfo{FinishReason: api.SGLangFinishAbort{
+			MetaInfo: abortedGenerateMetaInfo{FinishReason: finishAbort{
 				Type: "abort", Message: err.Message, StatusCode: err.Code,
 			}},
 		}
@@ -144,5 +155,5 @@ type abortedGenerateOutput struct {
 
 // abortedGenerateMetaInfo has no id or token counts, which an error does not carry.
 type abortedGenerateMetaInfo struct {
-	FinishReason api.SGLangFinishAbort `json:"finish_reason"`
+	FinishReason finishAbort `json:"finish_reason"`
 }
