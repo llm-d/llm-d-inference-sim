@@ -37,10 +37,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
@@ -995,38 +993,6 @@ func checkSimSleeping(client *http.Client, expectedToSleep bool) {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	expect := fmt.Sprintf("{\"is_sleeping\":%t}", expectedToSleep)
 	gomega.Expect(string(body)).To(gomega.Equal(expect))
-}
-
-// backgroundRequests sends requests while a spec waits for the KV events they
-// publish. Call Wait before the spec ends: the server stops then, which would
-// fail a running request.
-type backgroundRequests struct {
-	wg sync.WaitGroup
-}
-
-// Go runs send in a goroutine. If send fails, sub is closed, so that a spec
-// waiting for an event from it fails instead of blocking.
-func (r *backgroundRequests) Go(sub zmq4.Socket, send func()) {
-	r.wg.Go(func() {
-		succeeded := false
-		defer func() {
-			if !succeeded {
-				_ = sub.Close()
-			}
-		}()
-		defer ginkgo.GinkgoRecover()
-		send()
-		succeeded = true
-	})
-}
-
-func (r *backgroundRequests) Wait() {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.wg.Wait()
-	}()
-	gomega.Eventually(done, 10*time.Second).Should(gomega.BeClosed())
 }
 
 // sendTextCompletionsRequest sends one text completions request

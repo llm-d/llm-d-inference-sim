@@ -30,6 +30,7 @@ import (
 	zmq4 "github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -617,7 +618,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			var requests backgroundRequests
+			var requests eventtest.Senders
 			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
@@ -650,7 +651,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			var requests backgroundRequests
+			var requests eventtest.Senders
 			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
@@ -690,7 +691,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			//nolint
 			defer sub.Close()
 
-			var requests backgroundRequests
+			var requests eventtest.Senders
 			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
@@ -734,7 +735,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 				Expect(err).NotTo(HaveOccurred())
 
-				var requests backgroundRequests
+				var requests eventtest.Senders
 				requests.Go(sub, func() {
 					time.Sleep(200 * time.Millisecond)
 
