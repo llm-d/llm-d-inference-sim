@@ -453,8 +453,16 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	defer func() {
 		if !handedOff {
 			abort()
+			releaseStreamFailure(req.StreamFailure())
 		}
 	}()
+	if value := string(ctx.Request.Header.Peek(XStreamFailureHeader)); value != "" && req.IsStream() &&
+		req.AcceptsStreamFailure() {
+		if errToSend := applyStreamFailureHeader(req, value); errToSend != nil {
+			c.sendError(ctx, errToSend, false)
+			return
+		}
+	}
 	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(path)) && setsEmptyModel(ctx.Request.Body()) {
 		errToSend := api.NewError("The model `` does not exist.", fasthttp.StatusNotFound, nil)
 		c.sendError(ctx, &errToSend, false)
@@ -471,7 +479,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	c.addResponseHeaders(ctx, req.GetRequestID())
 
 	if isStream {
-		handedOff = c.handleStream(ctx, *channel, respBuilder, numChoices, abort)
+		handedOff = c.handleStream(ctx, *channel, respBuilder, numChoices, req.StreamFailure(), abort)
 	} else {
 		ctx.SetStatusCode(fasthttp.StatusOK)
 		ctx.SetContentType("application/json")
@@ -489,9 +497,10 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 // engine sends that error in band. It reports whether it handed the response
 // to sendStream.
 func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
-	respBuilder responseBuilder, numChoices int, abort context.CancelFunc) bool {
+	respBuilder responseBuilder, numChoices int, failure *api.StreamFailure, abort context.CancelFunc) bool {
 	first := <-channel.Channel
 	if first != nil && first.Err != nil {
+		releaseStreamFailure(failure)
 		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(string(ctx.Path()))) {
 			c.sendError(ctx, first.Err, false)
 			return false
@@ -504,7 +513,7 @@ func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Ch
 	ctx.SetStatusCode(fasthttp.StatusOK)
 	ctx.SetContentType("text/event-stream")
 
-	c.sendStream(ctx, channel, respBuilder, numChoices, first, abort)
+	c.sendStream(ctx, channel, respBuilder, numChoices, first, failure, abort)
 	return true
 }
 
@@ -608,6 +617,8 @@ type streamState struct {
 	lastToolCall     []*api.ToolCall
 	toolCallIndex    []int
 	respCtxPerChoice []endpoint.ResponseContext
+	// streamedTokens counts the tokens each choice has streamed.
+	streamedTokens []int
 }
 
 // newStreamState allocates per-choice slices for numChoices choices. The
@@ -624,6 +635,7 @@ func newStreamState(numChoices int) streamState {
 		lastToolCall:     make([]*api.ToolCall, numChoices),
 		toolCallIndex:    make([]int, numChoices),
 		respCtxPerChoice: make([]endpoint.ResponseContext, numChoices),
+		streamedTokens:   make([]int, numChoices),
 	}
 }
 
@@ -644,21 +656,34 @@ func (c *Communication) sendOrFail(w *bufio.Writer, chunk sseChunk, failMsg stri
 // sendStream writes the response from a goroutine that outlives the handler.
 // Once the handler returns, fasthttp owns ctx and may recycle it for another
 // request, so the goroutine must not use ctx. The goroutine calls abort once it
-// stops writing.
+// stops writing. A failure other than an abort cuts the stream off once a
+// choice has streamed its AfterTokens tokens.
 func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
-	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, abort context.CancelFunc) {
+	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, failure *api.StreamFailure,
+	abort context.CancelFunc) {
 	pr, pw := io.Pipe()
 	route := errorRoute(string(ctx.Path()))
+	failAt := 0
+	var shutdown <-chan struct{}
+	if failure != nil && failure.Type != common.StreamFailureTypeAbort {
+		failAt = failure.AfterTokens
+		if failure.Type == common.StreamFailureTypeStall {
+			// Done is the server's own channel, closed when it shuts down, so it
+			// stays valid after ctx is recycled.
+			shutdown = ctx.Done()
+		}
+	}
 
 	go func() {
 		w := bufio.NewWriter(pw)
 		var respCtx endpoint.ResponseContext
 		state := newStreamState(numChoices)
+		var closeErr error
 
 		defer func() {
 			abort()
-			w.Flush()  //nolint:errcheck
-			pw.Close() //nolint:errcheck
+			w.Flush()                   //nolint:errcheck
+			pw.CloseWithError(closeErr) //nolint:errcheck
 		}()
 
 		for {
@@ -709,6 +734,13 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 
 			if !c.emitResponseChunks(route, w, respBuilder, response, respCtx, &state, response.Status == endpoint.ResponseEndOfTokens) {
 				return
+			}
+			if failAt != 0 && response.Tokens != nil {
+				state.streamedTokens[choiceIdx] += response.Tokens.Length()
+				if state.streamedTokens[choiceIdx] >= failAt {
+					closeErr = c.failStream(failure.Type, route, w, respBuilder, abort, shutdown)
+					return
+				}
 			}
 		}
 

@@ -40,7 +40,7 @@ Currently supported are the following metrics:
 
 As in vLLM, `vllm:request_queue_time_seconds` is observed together with `vllm:e2e_request_latency_seconds` for every finished request, with 0 for a request that a free worker took right away, so the two counts match.
 
-A request is aborted when its response is no longer read: for a streamed HTTP response, at the first failed write to the client, for example after the client disconnected; for a gRPC `Generate` call, when the call is cancelled; and for the other sub-requests of a request (n > 1, a prompt array in `/v1/completions`, or several Decision API questions) when one of them fails. A non-streamed HTTP request runs to completion even if its client disconnects.
+A request is aborted when its response is no longer read: for a streamed HTTP response, at the first failed write to the client, for example after the client disconnected; for a gRPC `Generate` call, when the call is cancelled; and for the other sub-requests of a request (n > 1, a prompt array in `/v1/completions`, or several Decision API questions) when one of them fails. A [mid-stream failure](configuration.md#failure-injection) of type `disconnect`, `error_event` or `stall` aborts a request once a choice has streamed its tokens, while one of type `abort` ends the request as finished, counted in `vllm:request_success_total` with `finished_reason="abort"`. A non-streamed HTTP request runs to completion even if its client disconnects.
 
 A request aborted before a worker starts it is dropped when a worker picks it up. It never enters `vllm:num_requests_running` or the KV cache; if it was queued, it stays in `vllm:num_requests_waiting` until then. None of its latencies are observed.
 

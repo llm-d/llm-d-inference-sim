@@ -132,6 +132,16 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 ### Failure injection
 - `failure-injection-rate`: probability (0-100) of injecting failures, optional, default is 0
 - `failure-types`: list of specific failure types to inject (rate_limit, invalid_api_key, context_length, server_error, invalid_request, model_not_found), optional, if empty all types are used
+- `stream-failure-injection-rate`: probability (0-100) that a streamed `/v1/chat/completions` or `/v1/completions` request fails mid-stream, optional, default is 0. The failure injection above is checked first, so a request it fails is not also failed mid-stream
+- `stream-failure-types`: list of mid-stream failure types to inject, optional, if empty all types are used:
+  - `disconnect`: the connection is dropped, without `data: [DONE]`
+  - `error_event`: the stream ends with an error frame, then `data: [DONE]`. The error is `Internal server error` with code 500, the frame vLLM streams for a request that ends with an internal error
+  - `abort`: the choice ends with finish reason `abort`, as in vLLM when a request is aborted, followed by the usage chunk, if requested, and `data: [DONE]`
+  - `stall`: nothing more is sent, and the connection stays open until the server shuts down. The simulator cannot see the client leave meanwhile
+- `stream-failure-after-tokens`: number of tokens a choice streams before it fails, optional, default is 1. A choice that ends with fewer tokens is not failed
+- `stream-failure-after-tokens-max`: if not 0, the number of tokens is drawn for each request from `stream-failure-after-tokens` to this value, optional, default is 0
+
+A single request can be failed mid-stream with the `X-Stream-Failure` request header; see [request headers](api.md#request-headers). The metrics count an `abort` as a finished request and the other types as failed ones; see [metrics](metrics.md).
 
 ### Data parallel
 - `data-parallel-size`: number of ranks to run in Data Parallel deployment, from 1 to 8, default is 1. Ports are assigned sequentially: rank 0 uses the configured `port`, rank 1 uses `port+1`, etc. When `--zmq-endpoint` is also set, each rank's ZMQ endpoint port is offset by the same amount — rank 0 publishes to the configured endpoint, rank 1 to `endpoint_port+1`, etc. Each rank also embeds its index in the `data_parallel_rank` field of every published event batch.

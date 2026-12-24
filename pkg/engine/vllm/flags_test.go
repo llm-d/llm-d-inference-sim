@@ -308,6 +308,7 @@ var _ = Describe("Simulator configuration", func() {
 			common.ToolsFinishReason:          0,
 			common.RemoteDecodeFinishReason:   0,
 			common.CacheThresholdFinishReason: 0,
+			common.AbortFinishReason:          0,
 		},
 	}
 	test = testCase{
@@ -675,6 +676,28 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--model", common.TestModelName, "--failure-injection-rate", "50",
 				"--failure-types", "invalid_type"},
 			expectedError: "invalid failure type",
+		},
+		{
+			name:          "invalid stream failure injection rate > 100",
+			args:          []string{"cmd", "--model", common.TestModelName, "--stream-failure-injection-rate", "101"},
+			expectedError: "stream failure injection rate should be between 0 and 100",
+		},
+		{
+			name: "invalid stream failure type",
+			args: []string{"cmd", "--model", common.TestModelName, "--stream-failure-injection-rate", "50",
+				"--stream-failure-types", "rate_limit"},
+			expectedError: "invalid stream failure type 'rate_limit', valid types are: abort, disconnect, error_event, stall",
+		},
+		{
+			name:          "invalid stream failure after tokens < 1",
+			args:          []string{"cmd", "--model", common.TestModelName, "--stream-failure-after-tokens", "0"},
+			expectedError: "stream failure after tokens should be at least 1",
+		},
+		{
+			name: "invalid stream failure after tokens max below the minimum",
+			args: []string{"cmd", "--model", common.TestModelName, "--stream-failure-after-tokens", "5",
+				"--stream-failure-after-tokens-max", "3"},
+			expectedError: "stream failure after tokens max should be 0 or at least stream failure after tokens",
 		},
 		{
 			name: "invalid fake metrics: negative running requests",
@@ -1722,6 +1745,39 @@ var _ = Describe("Setting names", func() {
 
 		Expect(shown).To(HaveKeyWithValue("max-model-len", BeEquivalentTo(512)))
 		Expect(shown).NotTo(HaveKey("context-length"))
+	})
+})
+
+var _ = Describe("stream failure settings", func() {
+	It("defaults to no mid-stream failures after 1 token", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(0))
+		Expect(config.StreamFailureTypes).To(BeEmpty())
+		Expect(config.StreamFailureAfterTokens).To(Equal(1))
+		Expect(config.StreamFailureAfterTokensMax).To(Equal(0))
+	})
+
+	It("reads the flags, keeping the two type lists apart", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--stream-failure-injection-rate", "40", "--stream-failure-types", "abort", "stall",
+			"--failure-types", "rate_limit", "--stream-failure-after-tokens", "3", "--stream-failure-after-tokens-max", "7"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(40))
+		Expect(config.StreamFailureTypes).To(Equal([]string{common.StreamFailureTypeAbort, common.StreamFailureTypeStall}))
+		Expect(config.FailureTypes).To(Equal([]string{common.FailureTypeRateLimit}))
+		Expect(config.StreamFailureAfterTokens).To(Equal(3))
+		Expect(config.StreamFailureAfterTokensMax).To(Equal(7))
+	})
+
+	It("reads the settings from a config file", func() {
+		path := writeConfig("model: " + common.TestModelName + "\nstream-failure-injection-rate: 20\n" +
+			"stream-failure-types: [disconnect]\nstream-failure-after-tokens: 2\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(20))
+		Expect(config.StreamFailureTypes).To(Equal([]string{common.StreamFailureTypeDisconnect}))
+		Expect(config.StreamFailureAfterTokens).To(Equal(2))
 	})
 })
 
