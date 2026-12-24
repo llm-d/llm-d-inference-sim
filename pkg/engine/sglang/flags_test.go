@@ -319,6 +319,14 @@ var _ = Describe("Configuration", func() {
 		Expect(err).To(MatchError(ContainSubstring("page size must be at least 1")))
 	})
 
+	// page_size is published even when the cache is off, so a non-positive
+	// page size is rejected either way.
+	It("should reject a page size of 0 without --enable-kvcache", func() {
+		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--page-size", "0"})
+		Expect(err).To(MatchError(ContainSubstring("page size must be at least 1")))
+	})
+
 	// LoRA is spelled differently by every engine, so this one registers no LoRA
 	// flag rather than borrowing vLLM's names to reject them.
 	It("should not register a LoRA flag", func() {
