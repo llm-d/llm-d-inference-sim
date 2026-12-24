@@ -433,7 +433,7 @@ var _ = Describe("in-memory database", func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer conn.Close() //nolint:errcheck
 
-		responses, err := helper.getRandomResponse()
+		responses, err := helper.getRandomResponse(common.NewRandom(1, 8080))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(responses).To(HaveLen(1))
 	})
@@ -442,7 +442,7 @@ var _ = Describe("in-memory database", func() {
 		helper.db.SetMaxIdleConns(0)
 
 		for range 2 {
-			responses, err := helper.getRandomResponse()
+			responses, err := helper.getRandomResponse(common.NewRandom(1, 8080))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(responses).To(HaveLen(1))
 		}
@@ -609,7 +609,7 @@ var _ = Describe("gen_tokens format", func() {
 		helper.validateContent = true
 		for _, useInMemory := range []bool{false, true} {
 			Expect(helper.connectToDB(path, useInMemory)).To(Succeed())
-			responses, err := helper.getRandomResponse()
+			responses, err := helper.getRandomResponse(common.NewRandom(1, 8080))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(responses).To(ConsistOf(api.Tokenized{Tokens: []uint32{9707, 1879}, Strings: []string{"Hello", " world"}}))
 			helper.closeDB()
