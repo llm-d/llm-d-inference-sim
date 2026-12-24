@@ -101,6 +101,7 @@ For a detailed explanation of how the simulator models inference time and what e
 - `kv-lease-expired-policy`: what a decode request gets when it arrives after the lease has run out, optional, `fail` (default) or `corrupt`. Set it on the decode instance. See [KV lease](kv-cache.md#kv-lease).
 - `time-to-generate-image`: simulated time to generate an image in omni mode. When a chat completion request is going to emit an image chunk, the simulator sleeps for this duration before sending it. Optional, default is zero.
 - `time-to-generate-image-std-dev`: standard deviation for `time-to-generate-image`, optional, default is zero. Can't be more than 30% of `time-to-generate-image`, will not cause the actual image generation time to differ by more than 70% from `time-to-generate-image`.
+- `encode-time-per-token`: time the multimodal encoder takes per encoder embedding of an item that is not in the [encoder cache](#sleep-mode-and-encoder-only-mode), optional, default is zero. No effect without `mm-encoder-only`. See [Latency Simulation](latency-simulation.md#encode-time-per-token).
 - `seed`: random seed for operations (if not set, current Unix time in nanoseconds is used)
 
 #### Per-token calculator parameters
@@ -229,6 +230,17 @@ the hooks behind this.
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.
 - `mm-encoder-only`, `no-mm-encoder-only`: Skip  (or don't skip) the language component of the model.
+- `encoder-cache-size`: size of the simulated encoder cache in encoder embeddings; an item takes as many as it has placeholder tokens. Optional, default is 0, which means no cache: every item is encoded for every request. vLLM instead requires at least 1 and derives a size from `max_num_batched_tokens` when the flag is unset. No effect on timing while `encode-time-per-token` is 0. A size above 0 requires `mm-encoder-only`.
+
+The encoder cache holds multimodal items by their `mm_hash` and makes room by evicting the least recently used ones. Each data-parallel rank has its own cache, and `/sleep` empties it. The main differences from vLLM:
+
+- The cache exists only in encoder-only mode. vLLM also uses it in its normal mode.
+- An item larger than the cache is encoded for every request and never stored. vLLM raises a size that is too small for the model's largest item, and rejects a request with an item larger than the cache.
+- A hash that the simulator computes itself includes the item's index among the request's items of the same modality, so the same URL at another index is another item. The hash that vLLM computes does not include the index.
+- A known hash is a hit even when the item's length differs from the stored one. vLLM rejects such a request.
+- The missing items of a request are encoded together, even when the cache cannot hold all of them at once. vLLM may spread them over several steps.
+- No references are counted, so any entry can be evicted at any time. vLLM does not evict an entry that a request still references.
+- Every placeholder token counts towards an item's size. vLLM counts only those that receive an embedding, which leaves out separator tokens inside an item.
 
 #### LoRA
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `lora:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.

@@ -650,6 +650,23 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "the KV cache is not supported in --mm-encoder-only mode",
 		},
 		{
+			name: "invalid (negative) encoder-cache-size",
+			args: []string{"cmd", "--encoder-cache-size", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "encoder cache size cannot be negative",
+		},
+		{
+			name:          "encoder-cache-size without mm-encoder-only",
+			args:          []string{"cmd", "--model", common.TestModelName, "--encoder-cache-size", "1024"},
+			expectedError: "the encoder cache is supported only in --mm-encoder-only mode",
+		},
+		{
+			name: "invalid (negative) encode-time-per-token",
+			args: []string{"cmd", "--encode-time-per-token", "-1ms",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "encode time per token cannot be negative",
+		},
+		{
 			name: "invalid block-size",
 			args: []string{"cmd", "--enable-kvcache", "--block-size", "35",
 				"--config", "../../../manifests/vllm-config.yaml"},
@@ -1591,6 +1608,34 @@ var _ = Describe("unclaimed YAML keys", func() {
 		Entry("valueless", "model: test-model\nenable-sleep-mode:\n", false, false),
 		Entry("neither present", "model: test-model\n", false, false),
 	)
+
+	It("reads the encoder cache settings in encoder-only mode", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "config.yaml")
+		body := "model: test-model\nmm-encoder-only: true\nencoder-cache-size: 4096\n" +
+			"latencies:\n  encode-time-per-token: 30us\n"
+		Expect(os.WriteFile(path, []byte(body), 0o644)).To(Succeed())
+
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EncoderCacheSize).To(Equal(4096))
+		Expect(config.Latencies.EncodeTimePerToken).To(Equal(30 * time.Microsecond))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--encoder-cache-size", "8192",
+			"--encode-time-per-token", "1ms"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EncoderCacheSize).To(Equal(8192))
+		Expect(config.Latencies.EncodeTimePerToken).To(Equal(time.Millisecond))
+
+		_, err = createSimConfig([]string{"cmd", "--config", path, "--no-mm-encoder-only"})
+		Expect(err).To(MatchError(ContainSubstring("the encoder cache is supported only in --mm-encoder-only mode")))
+	})
+
+	It("leaves the encoder cache off by default", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--mm-encoder-only"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.EncoderCacheSize).To(BeZero())
+		Expect(config.Latencies.EncodeTimePerToken).To(BeZero())
+	})
 
 	It("lets a flag override the standalone boolean keys", func() {
 		dir := GinkgoT().TempDir()

@@ -1454,7 +1454,8 @@ type SamplingExtraArgs struct {
 }
 
 type EncodeMMFeatures struct {
-	MMHashes map[string][]string `json:"mm_hashes"`
+	MMHashes       map[string][]string            `json:"mm_hashes"`
+	MMPlaceholders map[string][]RenderPlaceholder `json:"mm_placeholders"`
 }
 
 var _ Request = (*GenerateRequest)(nil)
