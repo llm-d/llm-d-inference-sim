@@ -684,6 +684,7 @@ Notes:
 - For pre-tokenized prompts, `prompt_tokens` in the usage equals the number of input ids — the tokenizer is never invoked on the prompt.
 - For array prompts, `usage.prompt_tokens_details.cached_tokens` is summed across all sub-requests (counted once per prompt when `n > 1`). Note that this differs from vLLM, which reports a single prompt's `cached_tokens` for an array request (the first prompt in streaming mode, the last otherwise), while SGLang sums across prompts like the simulator.
 - With `echo: true`, a string prompt is prepended to the text of each choice, and the usage is unchanged. A token-id prompt is not echoed, and `logprobs` do not cover the echoed prompt. `text_offset` is relative to the generated text, not to the returned text that starts with the prompt.
+- With `echo: true` and `max_tokens: 0`, vLLM returns only the prompt for each choice and reports zero completion tokens. The SGLang simulator rejects this combination with `400 Bad Request`.
 - In `--mode echo`, a token-id prompt is replayed back to the client as the comma-separated decimal of the ids (e.g. `[1,2,3]` → `"1,2,3"`); a string prompt is replayed verbatim.
 
 For full details on the expected API behavior and specification, please refer to the [vLLM OpenAI Compatibility Documentation](https://docs.vllm.ai/en/stable/getting_started/quickstart.html#openai-completions-api-with-vllm).

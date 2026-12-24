@@ -152,6 +152,8 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+func (Engine) AcceptsEchoOnly() bool { return true }
+
 // EmptyModelNotFound is false: vLLM serves an empty model as the served model.
 func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 

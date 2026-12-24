@@ -178,6 +178,8 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+func (Engine) AcceptsEchoOnly() bool { return false }
+
 // EmptyModelNotFound is true for the Responses API, whose model check in
 // sglang skips only a missing or null model.
 func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {

@@ -77,6 +77,8 @@ func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.Tool
 
 func (f fakeTransport) KeepsCutNamedToolCall() bool { return f.keepsCutNamedToolCall }
 
+func (fakeTransport) AcceptsEchoOnly() bool { return true }
+
 func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
 func (fakeTransport) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
