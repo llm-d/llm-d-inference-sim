@@ -182,6 +182,28 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")).Should(Equal(float64(1)))
 		})
 
+		It("counts simulator-only finish reasons under labels vLLM exports", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			for _, reason := range []string{
+				common.RemoteDecodeFinishReason,
+				common.CacheThresholdFinishReason,
+				common.ToolsFinishReason,
+				common.LengthFinishReason,
+				common.StopFinishReason,
+			} {
+				adapter.OnRequestSucceeded(metrics.RequestSucceeded{
+					GenTokensPerChoice: []int{1},
+					FinishReason:       reason,
+				})
+			}
+
+			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "length")).Should(Equal(float64(3)))
+			Eventually(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, "stop")).Should(Equal(float64(2)))
+			Consistently(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, common.RemoteDecodeFinishReason)).Should(BeZero())
+			Consistently(metrics.CounterValue(adapter.requestSuccessTotal, common.TestModelName, common.CacheThresholdFinishReason)).Should(BeZero())
+		})
+
 		It("exports the max generation tokens histogram under vLLM's name", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
