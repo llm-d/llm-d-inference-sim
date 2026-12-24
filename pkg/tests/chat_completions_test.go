@@ -492,6 +492,63 @@ var _ = Describe("Simulator", forEachEngine(func() {
 		Entry(nil, common.ModeEcho, 3),
 	)
 
+	// Compare the captured vLLM opening delta; require role and empty content on SGLang.
+	DescribeTable("chat completions first stream chunk delta",
+		func(n int, stream bool) {
+			// First data frame of a streamed n=1 chat completion, captured from the vllm/vllm-openai:v0.34.0
+			// image serving Qwen/Qwen3-0.6B. An n=2 capture from pip-installed vllm 0.34.0 at temperature 0.7
+			// opened both choices with the same delta.
+			const vllmFirstFrame = `{"id":"chatcmpl-a05eaed661903522","object":"chat.completion.chunk","created":1797013407,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}`
+			var golden struct {
+				Choices []struct {
+					Delta map[string]any `json:"delta"`
+				} `json:"choices"`
+			}
+			Expect(json.Unmarshal([]byte(vllmFirstFrame), &golden)).To(Succeed())
+			wantFirstDelta := golden.Choices[0].Delta
+
+			ctx := context.TODO()
+			args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho, engineFlag(common.FieldConcurrency), "10"}
+			client, err := startServerWithArgs(ctx, args)
+			Expect(err).NotTo(HaveOccurred())
+
+			// vLLM rejects n>1 with greedy sampling, so the request uses the n=2 capture's temperature.
+			reqBody := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"n":%d,"stream":%t,"temperature":0.7}`,
+				common.TestModelName, testUserMessage, n, stream)
+			resp, err := client.Post("http://localhost/v1/chat/completions", "application/json", strings.NewReader(reqBody))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			if !stream {
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				var response map[string]any
+				Expect(json.Unmarshal(body, &response)).To(Succeed())
+				choices, ok := response["choices"].([]any)
+				Expect(ok).To(BeTrue(), "response: %s", body)
+				Expect(choices).To(HaveLen(n))
+				for _, c := range choices {
+					choice, ok := c.(map[string]any)
+					Expect(ok).To(BeTrue(), "response: %s", body)
+					message, ok := choice["message"].(map[string]any)
+					Expect(ok).To(BeTrue(), "response: %s", body)
+					Expect(message).To(HaveKeyWithValue("role", "assistant"))
+					Expect(message).To(HaveKeyWithValue("content", testUserMessage))
+				}
+				return
+			}
+
+			checkFirstChunkStream(resp.Body, n, wantFirstDelta, currentEngine == "sglang", testUserMessage)
+		},
+		func(n int, stream bool) string {
+			return fmt.Sprintf("n: %d stream: %t", n, stream)
+		},
+		Entry(nil, 1, true),
+		Entry(nil, 2, true),
+		Entry(nil, 1, false),
+	)
+
 	It("echo mode with structured content blocks", func() {
 		ctx := context.TODO()
 		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}
@@ -958,3 +1015,137 @@ var _ = Describe("Simulator", forEachEngine(func() {
 		})
 	})
 }))
+
+var _ = DescribeTable("first chunk stream check",
+	func(stream string, wantErr string) {
+		err := InterceptGomegaFailure(func() {
+			checkFirstChunkStream(strings.NewReader(stream), 1, map[string]any{"role": "assistant", "content": ""}, false, "Hi")
+		})
+		if wantErr == "" {
+			Expect(err).NotTo(HaveOccurred())
+		} else {
+			Expect(err).To(MatchError(ContainSubstring(wantErr)))
+		}
+	},
+	Entry("accepts a well-formed stream",
+		sseEvents(testOpener, testText, testFinish, "[DONE]"), ""),
+	Entry("rejects a finish reason on the opener",
+		sseEvents(strings.Replace(testOpener, `"finish_reason":null`, `"finish_reason":"stop"`, 1), testText, testFinish, "[DONE]"),
+		"must not finish on the opener"),
+	Entry("rejects an opener without finish_reason",
+		sseEvents(strings.Replace(testOpener, `,"finish_reason":null`, "", 1), testText, testFinish, "[DONE]"),
+		"missing finish_reason"),
+	Entry("rejects wrong text",
+		sseEvents(testOpener, strings.Replace(testText, "Hi", "Ho", 1), testFinish, "[DONE]"),
+		"choice 0 echoed text"),
+	Entry("rejects events without blank separators",
+		"data: "+testOpener+"\ndata: "+testText+"\ndata: "+testFinish+"\ndata: [DONE]\n\n",
+		"one data line"),
+	Entry("rejects a second [DONE]",
+		sseEvents(testOpener, testText, testFinish, "[DONE]", "[DONE]"),
+		"early or repeated [DONE]"),
+	Entry("rejects a trailing data:[DONE] without a space",
+		sseEvents(testOpener, testText, testFinish, "[DONE]")+"data:[DONE]\n\n",
+		"early or repeated [DONE]"),
+	Entry("rejects several same-index choices in one event",
+		sseEvents(`{"choices":[`+testChoice(testOpener)+`,`+testChoice(testText)+`,`+testChoice(testFinish)+`]}`, "[DONE]"),
+		"one choice"),
+	Entry("rejects a fractional index",
+		sseEvents(testOpener, strings.Replace(testText, `"index":0`, `"index":0.5`, 1), testFinish, "[DONE]"),
+		"index"),
+	Entry("rejects an unterminated final event",
+		strings.TrimSuffix(sseEvents(testOpener, testText, testFinish, "[DONE]"), "\n\n"),
+		"blank line"),
+)
+
+const (
+	testOpener = `{"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`
+	testText   = `{"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}`
+	testFinish = `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+)
+
+// sseEvents writes each payload as a "data: " line followed by a blank line, the framing the simulator uses.
+func sseEvents(payloads ...string) string {
+	var b strings.Builder
+	for _, p := range payloads {
+		b.WriteString("data: " + p + "\n\n")
+	}
+	return b.String()
+}
+
+// testChoice returns the single choice object of a one-choice frame.
+func testChoice(frame string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(frame, `{"choices":[`), `]}`)
+}
+
+// checkFirstChunkStream reads a streamed chat completion as raw SSE and checks the events of each of the n choices
+// in order: an opener matching wantFirstDelta (or carrying its keys when subset is set) with an explicit null finish
+// reason, then text events that together equal wantText, then one {} event with finish reason "stop". The stream must
+// use the simulator's framing: every event is one "data: " line followed by a blank line, carries one choice (no usage
+// is requested), and the stream ends with exactly one [DONE] event.
+func checkFirstChunkStream(body io.Reader, n int, wantFirstDelta map[string]any, subset bool, wantText string) {
+	type event struct {
+		delta  map[string]any
+		finish any
+	}
+	raw, err := io.ReadAll(body)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(string(raw)).To(HaveSuffix("\n\n"), "final event must end with a blank line")
+	blocks := strings.Split(strings.TrimSuffix(string(raw), "\n\n"), "\n\n")
+	events := make(map[int][]event)
+	for i, block := range blocks {
+		data, ok := strings.CutPrefix(block, "data: ")
+		Expect(ok && !strings.Contains(data, "\n")).To(BeTrue(), "each event must be one data line: %q", block)
+		if i == len(blocks)-1 {
+			Expect(data).To(Equal("[DONE]"), "stream must end with one [DONE]")
+			break
+		}
+		Expect(data).NotTo(Equal("[DONE]"), "early or repeated [DONE]")
+		var frame struct {
+			Choices []map[string]json.RawMessage `json:"choices"`
+		}
+		Expect(json.Unmarshal([]byte(data), &frame)).To(Succeed(), "event: %s", data)
+		Expect(frame.Choices).To(HaveLen(1), "each event must carry one choice: %s", data)
+		choice := frame.Choices[0]
+		var index int
+		Expect(json.Unmarshal(choice["index"], &index)).To(Succeed(), "index must be an integer: %s", data)
+		Expect(index).To(BeNumerically(">=", 0), "index must not be negative: %s", data)
+		var delta map[string]any
+		Expect(json.Unmarshal(choice["delta"], &delta)).To(Succeed(), "event: %s", data)
+		Expect(delta).NotTo(BeNil(), "missing delta: %s", data)
+		finishRaw, ok := choice["finish_reason"]
+		Expect(ok).To(BeTrue(), "missing finish_reason: %s", data)
+		var finish any
+		Expect(json.Unmarshal(finishRaw, &finish)).To(Succeed(), "event: %s", data)
+		events[index] = append(events[index], event{delta: delta, finish: finish})
+	}
+
+	Expect(events).To(HaveLen(n))
+	for i := 0; i < n; i++ {
+		ev := events[i]
+		Expect(len(ev)).To(BeNumerically(">=", 3), "choice %d needs an opener, text and a finish event: %v", i, ev)
+		opener, text, last := ev[0], ev[1:len(ev)-1], ev[len(ev)-1]
+		if subset {
+			// No SGLang capture was taken, so only the keys this change adds are checked.
+			for k, v := range wantFirstDelta {
+				Expect(opener.delta).To(HaveKeyWithValue(k, v),
+					"choice %d first delta must carry role and empty content", i)
+			}
+		} else {
+			Expect(opener.delta).To(Equal(wantFirstDelta),
+				"choice %d first delta must carry role and empty content", i)
+		}
+		Expect(opener.finish).To(BeNil(), "choice %d must not finish on the opener", i)
+		var got strings.Builder
+		for _, e := range text {
+			Expect(e.finish).To(BeNil(), "choice %d finished before its last event", i)
+			Expect(e.delta).NotTo(HaveKey("role"), "choice %d later event must not repeat role", i)
+			content, ok := e.delta["content"].(string)
+			Expect(ok && content != "").To(BeTrue(), "choice %d text event must carry text: %v", i, e.delta)
+			got.WriteString(content)
+		}
+		Expect(got.String()).To(Equal(wantText), "choice %d echoed text", i)
+		Expect(last.delta).To(BeEmpty(), "choice %d finish delta must be {}", i)
+		Expect(last.finish).To(Equal("stop"), "choice %d must finish with stop", i)
+	}
+}

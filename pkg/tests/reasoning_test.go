@@ -96,6 +96,7 @@ var _ = Describe("chat completion reasoning usage", func() {
 			reason := map[int]string{}
 			content := map[int]string{}
 			seenContent := map[int]bool{}
+			opened := map[int]bool{}
 			var usage int
 			var reasoningUsage *int
 			var created int64
@@ -122,6 +123,22 @@ var _ = Describe("chat completion reasoning usage", func() {
 					} `json:"usage"`
 				}
 				Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame)).To(Succeed())
+				var raw struct {
+					Choices []struct {
+						Index int                        `json:"index"`
+						Delta map[string]json.RawMessage `json:"delta"`
+					} `json:"choices"`
+				}
+				Expect(json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &raw)).To(Succeed())
+				for _, choice := range raw.Choices {
+					if !opened[choice.Index] {
+						opened[choice.Index] = true
+						Expect(string(choice.Delta["role"])).To(Equal(`"assistant"`))
+						Expect(string(choice.Delta["content"])).To(Equal(`""`))
+					} else {
+						Expect(choice.Delta).NotTo(HaveKey("role"))
+					}
+				}
 				if created == 0 {
 					Expect(frame.Created).To(BeNumerically(">", 0))
 					created = frame.Created
@@ -153,6 +170,7 @@ var _ = Describe("chat completion reasoning usage", func() {
 				}
 			}
 			Expect(scanner.Err()).NotTo(HaveOccurred())
+			Expect(opened).To(HaveLen(2))
 			Expect(reason).To(HaveLen(2))
 			Expect(content).To(HaveLen(2))
 			for i := 0; i < 2; i++ {
