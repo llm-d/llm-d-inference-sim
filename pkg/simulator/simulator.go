@@ -386,6 +386,11 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 		failure := getRandomFailure(s.Context.Config(), s.Context.Random)
 		return 0, false, nil, &failure, true
 	}
+	// A request the check above fails is never also failed mid-stream. One
+	// that carries a mid-stream failure already got it from a request header.
+	if req.IsStream() && req.StreamFailure() == nil && req.AcceptsStreamFailure() {
+		req.SetStreamFailure(getStreamFailure(s.Context.Config(), s.Context.Random))
+	}
 
 	// the model defined in the request should be checked here; an empty model means the served model
 	if model := req.GetModel(); model != "" {
@@ -523,11 +528,18 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 		} else {
 			interval := s.Context.Config().StreamInterval
 			kvcacheEnabled := s.Context.Config().KVCache.EnableKVCache
+			// failAt is the number of tokens after which the stream writer fails
+			// the response, 0 for none. An abort failure is not the writer's: its
+			// response already ends after that many tokens.
+			failAt := 0
+			if failure := reqCtx.Request().StreamFailure(); failure != nil && failure.Type != common.StreamFailureTypeAbort {
+				failAt = failure.AfterTokens
+			}
 			buf := &api.Tokenized{Tokens: []uint32{}, Strings: []string{}}
 			// The first token is sent alone, the rest are grouped into chunks of up to interval tokens.
-			// A chunk never spans two tool calls.
+			// A chunk never spans two tool calls, and ends at failAt tokens.
 			flush := func(i, n int, toolCall *api.ToolCall, last bool) {
-				if i != 0 && len(buf.Tokens) < interval && i != n-1 {
+				if i != 0 && len(buf.Tokens) < interval && i != n-1 && generated != failAt {
 					return
 				}
 				respInfo := endpoint.ResponseInfo{Tokens: buf, RespCtx: respCtx, ToolCall: toolCall, ChoiceIdx: choiceIdx}
@@ -557,6 +569,9 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 						reqCtx.KVCacheOnTokenGenerated(respCtx.ResponseTokens().Tokens[:i])
 					}
 					flush(i, n, nil, i == n-1)
+					if generated == failAt {
+						return generated, false
+					}
 				}
 			} else {
 				toolCalls := respCtx.ToolCalls()
@@ -582,6 +597,9 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 							emitted = append(emitted, token)
 						}
 						flush(i, n, &toolCalls[tcIdx], tcIdx == len(toolCalls)-1 && i == n-1)
+						if generated == failAt {
+							return generated, false
+						}
 					}
 				}
 			}

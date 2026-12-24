@@ -26,6 +26,61 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
+// kvEventsConfig holds the fields of sglang's KVEventsConfig
+// (python/sglang/srt/disaggregation/kv_events.py).
+type kvEventsConfig struct {
+	Publisher      string `json:"publisher"`
+	Endpoint       string `json:"endpoint"`
+	ReplayEndpoint string `json:"replay_endpoint"`
+	BufferSteps    int    `json:"buffer_steps"`
+	HWM            int    `json:"hwm"`
+	MaxQueueSize   int    `json:"max_queue_size"`
+	Topic          string `json:"topic"`
+	// Bind is nil when it was not given: the endpoint then decides.
+	Bind   *bool  `json:"bind"`
+	Format string `json:"format"`
+}
+
+// newKVEventsConfig returns sglang's defaults, which publish nothing.
+func newKVEventsConfig() *kvEventsConfig {
+	return &kvEventsConfig{Publisher: "null", Endpoint: "tcp://*:5557", BufferSteps: 10000, Format: "default"}
+}
+
+// Apply implements common.KVEventsConfig.
+func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
+	if c.Publisher != "zmq" && c.Publisher != "null" {
+		return fmt.Errorf("publisher must be \"zmq\" or \"null\", got %q", c.Publisher)
+	}
+	if c.Format != "default" {
+		return fmt.Errorf("format %q is not supported: events are sent in SGLang's default format", c.Format)
+	}
+	if c.BufferSteps < 1 {
+		return errors.New("buffer_steps must be at least 1")
+	}
+	if c.Publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
+		kv.ZMQEndpoint = ""
+		kv.KVEventsReplayEndpoint = ""
+		return nil
+	}
+	if c.Endpoint == "" {
+		return errors.New("endpoint must not be empty with the zmq publisher")
+	}
+	if binds := common.EndpointBinds(c.Endpoint); c.Bind != nil && *c.Bind != binds {
+		mode := "dials"
+		if binds {
+			mode = "binds"
+		}
+		return fmt.Errorf("bind is %t, but the publisher %s %s: it binds only when the endpoint contains * or ::, or starts with ipc:// or inproc://",
+			*c.Bind, mode, c.Endpoint)
+	}
+	kv.ZMQEndpoint = c.Endpoint
+	kv.ZMQTopic = c.Topic
+	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
+	kv.KVEventsReplayQueueSize = c.BufferSteps
+	return nil
+}
+
 // BindFlags registers this engine's own CLI flags and builds the config groups
 // whose wire format it owns. Must be called before f.Parse.
 //
@@ -39,8 +94,14 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned as vLLM mode does it, though this engine
+	// registers none of the flags it maps onto.
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
 
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
+		return err
+	}
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, newKVEventsConfig()); err != nil {
 		return err
 	}
 
@@ -75,6 +136,11 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 
 	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
 		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
+
+	// Declared only so it appears in --help; its value was pre-scanned above.
+	var kvEventsConfig string
+	f.StringVar(&kvEventsConfig, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as SGLang's --kv-events-config; events are published only with \"publisher\": \"zmq\"")
 
 	return nil
 }

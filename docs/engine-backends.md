@@ -27,8 +27,13 @@ service, and no LoRA adapters. Because the settings behind those features are en
 configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
 not exist.
 
-Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. The other
-KV-cache settings have no SGLang flag yet and keep their defaults.
+Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. Its publisher
+takes `--kv-events-config` (or a `kv-events-config` config file key) with SGLang's fields and defaults: events
+go out only with `"publisher": "zmq"`, `format` can only be `default`, and `bind`, if set, must match what the
+endpoint does. As in vLLM mode, the simulator binds when the endpoint contains `*` or `::`, or starts with
+`ipc://` or `inproc://`, and dials otherwise. SGLang also binds on `0.0.0.0`; here `tcp://0.0.0.0:5557` dials,
+so use `tcp://*:5557` to bind. See [`kv-events-config`](configuration.md#kv-cache) for the fields. Without it the
+publisher keeps vLLM mode's defaults. The other KV-cache settings have no SGLang flag yet and keep their defaults.
 
 It does not serve the render endpoints (`/v1/completions/render`, `/v1/chat/completions/render`,
 `/v1/responses/render`, `/v1/messages/render`) or the derender endpoints (`/v1/completions/derender`,

@@ -62,6 +62,9 @@ type ResponseContext interface {
 	HasAudioOutput() bool
 	setWG(*sync.WaitGroup)
 	Done()
+	// abortAfter ends the response after the first n tokens it streams, with
+	// the abort finish reason, unless it streams fewer.
+	abortAfter(n int)
 }
 
 type baseResponseContext struct {

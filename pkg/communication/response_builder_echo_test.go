@@ -66,7 +66,7 @@ var _ = Describe("text completions echo", func() {
 		first := <-respChan.Channel
 
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, *respChan, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, func() {})
+		c.sendStream(httpCtx, *respChan, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil, func() {})
 		raw, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
 

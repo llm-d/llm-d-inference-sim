@@ -213,7 +213,7 @@ Structure of requests/responses
             - owned_by
             - root
             - parent
-            - max_model_len
+            - max_model_len (null for a LoRA adapter)
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
@@ -664,6 +664,7 @@ The `finish_reason` field in choices may be one of:
 - `length` — generation stopped because the `max_tokens` / `max_completion_tokens` limit was reached.
 - `tool_calls` — generation produced tool calls (chat completions only).
 - `remote_decode` — used when `kv_transfer_params.do_remote_decode` is set; signals that decode is to be performed on a remote pod.
+- `abort` — a [mid-stream failure](configuration.md#failure-injection) of type `abort` ended the streamed choice.
 - `cache_threshold` — the request's effective KV-cache hit rate fell below `cache_hit_threshold` (or the global `global-cache-hit-threshold`), or the `X-Cache-Threshold-Finish-Reason: true` header was set. See [KV Cache Guide](kv-cache.md).
 
 ### `/v1/completions` prompt forms

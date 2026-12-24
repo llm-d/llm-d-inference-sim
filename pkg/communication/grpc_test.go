@@ -112,7 +112,7 @@ var _ = Describe("bindGRPC", func() {
 	var comm *Communication
 
 	BeforeEach(func() {
-		comm = &Communication{}
+		comm = New(klog.Background(), nil, strictTestRuntime{config: common.NewConfig()})
 	})
 
 	It("returns no server for an engine with no gRPC surface", func() {
@@ -148,6 +148,31 @@ var _ = Describe("bindGRPC", func() {
 		Entry("the engine service", "vllm.grpc.engine.VllmEngine", healthpb.HealthCheckResponse_SERVING, codes.OK),
 		Entry("the health service itself", "grpc.health.v1.Health", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
 		Entry("an unknown service", "unknown.Service", healthpb.HealthCheckResponse_UNKNOWN, codes.NotFound),
+	)
+
+	DescribeTable("reports the standard gRPC health service as NOT_SERVING until startup-duration elapses",
+		func(service string) {
+			comm.Config().StartupDuration = 300 * time.Millisecond
+			server, ok := comm.bindGRPC(fakeTransport{grpcSupported: true})
+			Expect(ok).To(BeTrue())
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			Expect(err).NotTo(HaveOccurred())
+			go func() { _ = server.Serve(listener) }()
+			DeferCleanup(server.Stop)
+
+			conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(conn.Close)
+			check := func() (healthpb.HealthCheckResponse_ServingStatus, error) {
+				resp, err := healthpb.NewHealthClient(conn).Check(context.TODO(), &healthpb.HealthCheckRequest{Service: service})
+				return resp.GetStatus(), err
+			}
+
+			Expect(check()).To(Equal(healthpb.HealthCheckResponse_NOT_SERVING))
+			Eventually(check, 5*time.Second, 20*time.Millisecond).Should(Equal(healthpb.HealthCheckResponse_SERVING))
+		},
+		Entry("the server as a whole", ""),
+		Entry("the engine service", "vllm.grpc.engine.VllmEngine"),
 	)
 })
 

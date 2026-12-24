@@ -176,7 +176,7 @@ var _ = Describe("sendStream missing-choice guard", func() {
 		httpCtx.SetStatusCode(fasthttp.StatusOK)
 		httpCtx.SetContentType("text/event-stream")
 
-		c.sendStream(httpCtx, filtered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, func() {})
+		c.sendStream(httpCtx, filtered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil, func() {})
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -231,7 +231,7 @@ var _ = Describe("sendStream client disconnect", func() {
 		httpCtx.SetContentType("text/event-stream")
 
 		aborted := make(chan struct{})
-		c.sendStream(httpCtx, buffered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first,
+		c.sendStream(httpCtx, buffered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil,
 			func() { close(aborted) })
 
 		// The goroutine is blocked writing the first chunk into the pipe, since
@@ -285,7 +285,7 @@ var _ = Describe("sendStream sub-request error", func() {
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
 		aborted := make(chan struct{})
-		c.sendStream(httpCtx, pending, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first,
+		c.sendStream(httpCtx, pending, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil,
 			func() { close(aborted) })
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
@@ -330,7 +330,7 @@ var _ = Describe("handleStream first-response error", func() {
 		c := &Communication{logger: klog.Background(), transport: transport}
 		httpCtx := &fasthttp.RequestCtx{}
 		httpCtx.Request.SetRequestURI("/v1/messages")
-		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, func() {})
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, nil, func() {})
 
 		Expect(transport.asked).To(Equal(1))
 		Expect(transport.code).To(Equal(fasthttp.StatusServiceUnavailable))
@@ -347,7 +347,7 @@ var _ = Describe("handleStream first-response error", func() {
 		httpCtx := newCompletionsRequestCtx("")
 		aborted := make(chan struct{})
 		var abortOnce sync.Once
-		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, nil,
 			func() { abortOnce.Do(func() { close(aborted) }) })
 
 		// The other sub-requests are stopped before the client reads anything.
@@ -363,6 +363,27 @@ var _ = Describe("handleStream first-response error", func() {
 		Expect(frames[0]).To(ContainSubstring("waiting requests queue is full"))
 		Expect(frames[1]).To(Equal("data: [DONE]"))
 	})
+
+	DescribeTable("gives back the X-Stream-Failure value of the failed request",
+		func(inBand bool, value string) {
+			transport := &streamErrorRecorder{inBand: inBand}
+			c := &Communication{logger: klog.Background(), transport: transport}
+			req := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(req, value)).To(BeNil())
+			httpCtx := newCompletionsRequestCtx("")
+			if c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+				req.StreamFailure(), func() {}) {
+				_, err := io.ReadAll(httpCtx.Response.BodyStream())
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			retry := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(retry, value)).To(BeNil())
+			Expect(retry.StreamFailure()).NotTo(BeNil())
+		},
+		Entry("with an error status", false, "abort;after=2;id=unit-first-error-status"),
+		Entry("with an error frame", true, "abort;after=2;id=unit-first-error-frame"),
+	)
 })
 
 // The choices of one request can end with different finish reasons: under a
@@ -401,7 +422,7 @@ var _ = Describe("sendStream cache_threshold choice", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, merged, &textComplHTTPRespBuilder{transport: c.transport}, 2, first, func() {})
+		c.sendStream(httpCtx, merged, &textComplHTTPRespBuilder{transport: c.transport}, 2, first, nil, func() {})
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -441,7 +462,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 
 			c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 			httpCtx := &fasthttp.RequestCtx{}
-			c.sendStream(httpCtx, merged, builder, 2, first, func() {})
+			c.sendStream(httpCtx, merged, builder, 2, first, nil, func() {})
 
 			out, err := io.ReadAll(httpCtx.Response.BodyStream())
 			Expect(err).NotTo(HaveOccurred())
@@ -488,7 +509,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, merged, &chatComplHTTPRespBuilder{transport: fakeTransport{}}, 2, first, func() {})
+		c.sendStream(httpCtx, merged, &chatComplHTTPRespBuilder{transport: fakeTransport{}}, 2, first, nil, func() {})
 
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -520,7 +541,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 			var out []byte
 			if stream {
 				first := <-respChan.Channel
-				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, nil, func() {})
 				var err error
 				out, err = io.ReadAll(httpCtx.Response.BodyStream())
 				Expect(err).NotTo(HaveOccurred())
@@ -570,7 +591,7 @@ var _ = Describe("sendStream responses events", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, nil, func() {})
 
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -688,7 +709,7 @@ var _ = Describe("Responses response envelopes", func() {
 		}
 
 		first := <-respChan.Channel
-		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, nil, func() {})
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
 		var lastType string
@@ -941,7 +962,7 @@ var _ = Describe("Text completions logprobs text_offset", func() {
 				offsets = resp.Choices[0].Logprobs.TextOffset
 			} else {
 				first := <-respChan.Channel
-				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, nil, func() {})
 				body, err := io.ReadAll(httpCtx.Response.BodyStream())
 				Expect(err).NotTo(HaveOccurred())
 				for _, line := range strings.Split(string(body), "\n") {

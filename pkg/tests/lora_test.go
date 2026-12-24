@@ -230,6 +230,7 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 			Expect(modelsResp.Data).To(HaveLen(3))
 			Expect(modelsResp.Data[2].ID).To(Equal("lora1"))
 			Expect(modelsResp.Data[2].Root).To(Equal("/path/to/lora1"))
+			Expect(modelsResp.Data[2].MaxModelLen).To(BeNil())
 		},
 		Entry("unload, unknown adapter", "/v1/unload_lora_adapter",
 			`{"lora_name":"unknown-lora"}`, http.StatusNotFound, "NotFoundError",
@@ -273,6 +274,7 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 		Expect(modelsResp.Data).To(HaveLen(2))
 		Expect(modelsResp.Data[1].ID).To(Equal("lora1"))
 		Expect(modelsResp.Data[1].Root).To(Equal("/other/path"))
+		Expect(modelsResp.Data[1].MaxModelLen).To(BeNil())
 	})
 
 	It("Should unload an adapter once and load it again", func() {

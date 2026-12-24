@@ -408,6 +408,7 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 
 	respCtx := req.createResponseContext(reqCtx, dispModel, responseTokens, &finishReason,
 		&usageData, sendUsageData, logprobs, toolCalls, reqCtx.runtime.Config().MMEncoderOnly, reqCtx.runtime)
+	applyStreamAbort(req, respCtx)
 
 	if leaseExpired && policy == common.KVLeaseExpiredPolicyFail {
 		// A decode whose lease ran out fails with an internal server error.
