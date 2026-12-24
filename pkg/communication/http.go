@@ -73,6 +73,10 @@ const (
 	messagesRenderRoute = messagesRoute + "/render"
 )
 
+// nativeRouteKey is the user value that marks a request on a route of the
+// engine's own API, whose path only the engine knows.
+type nativeRouteKey struct{}
+
 // chatCompletionsRoute is the only route whose responses carry a reasoning
 // prefix, so it is also the only one that reads X-Reasoning-Percentage.
 const chatCompletionsRoute = "/v1/chat/completions"
@@ -161,7 +165,7 @@ func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
 // getRequestID retrieves the request ID from the X-Request-Id header, if the engine or
 // --enable-request-id-headers has it read, or generates a new one
 func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
-	if c.runtime.Config().EnableRequestIDHeaders || c.transport.ReadsRequestIDHeader(errorRoute(string(ctx.Path()))) {
+	if c.runtime.Config().EnableRequestIDHeaders || c.transport.ReadsRequestIDHeader(errorRoute(ctx)) {
 		requestID := string(ctx.Request.Header.Peek(RequestIDHeader))
 		if requestID != "" {
 			return requestID
@@ -196,6 +200,17 @@ func (c *Communication) HandleMessages(ctx *fasthttp.RequestCtx) {
 // HandleGenerate http handler for /inference/v1/generate
 func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 	c.handleHTTP(&endpoint.GenerateRequest{}, &generateHTTPRespBuilder{}, ctx)
+}
+
+// HandleSingleOutputRequest handles a request to a generation route of the
+// engine's own API that returns one output. output builds the response body, or
+// the body of each event of a stream: it gets the tokens generated since the
+// last event, nil if there are none, and the finish reason once there is one.
+// Errors are framed as api.ErrorRouteNative.
+func (c *Communication) HandleSingleOutputRequest(req endpoint.Request,
+	output func(endpoint.ResponseContext, *api.Tokenized, *string) any, ctx *fasthttp.RequestCtx) {
+	ctx.SetUserValue(nativeRouteKey{}, true)
+	c.handleHTTP(req, &singleOutputHTTPRespBuilder{output: output}, ctx)
 }
 
 // DecisionHandler shares request execution while the engine owns the response format.
@@ -465,13 +480,18 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 			return
 		}
 	}
-	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(path)) && setsEmptyModel(ctx.Request.Body()) {
+	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(ctx)) && setsEmptyModel(ctx.Request.Body()) {
 		errToSend := api.NewError("The model `` does not exist.", fasthttp.StatusNotFound, nil)
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
+		if route := errorRoute(ctx); !errInjected && req.IsStream() &&
+			c.transport.StreamErrorInBand(*err, route) {
+			c.sendErrorStream(ctx, route, respBuilder, err)
+			return
+		}
 		c.sendError(ctx, err, errInjected)
 		return
 	}
@@ -503,7 +523,7 @@ func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Ch
 	first := <-channel.Channel
 	if first != nil && first.Err != nil {
 		releaseStreamFailure(failure)
-		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(string(ctx.Path()))) {
+		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(ctx)) {
 			c.sendError(ctx, first.Err, false)
 			return false
 		}
@@ -575,20 +595,33 @@ func (c *Communication) sendStreamErrorAndDone(route api.ErrorRoute, w *bufio.Wr
 	}
 }
 
+// sendErrorStream answers a streaming request that failed before it was queued
+// with a stream of the error alone.
+func (c *Communication) sendErrorStream(ctx *fasthttp.RequestCtx, route api.ErrorRoute, respBuilder responseBuilder,
+	err *api.Error) {
+	c.logger.Error(nil, err.Message)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	c.sendStreamErrorAndDone(route, bufio.NewWriter(ctx.Response.BodyWriter()), respBuilder, err)
+}
+
 // errorBody returns the body of an error response to the request in ctx. The
 // Messages and Responses APIs each frame an error their own way whatever the
 // engine, so the route selects the family and the engine fills it in.
 func (c *Communication) errorBody(ctx *fasthttp.RequestCtx, err api.Error) any {
-	return c.transport.ErrorBody(err, errorRoute(string(ctx.Path())))
+	return c.transport.ErrorBody(err, errorRoute(ctx))
 }
 
-// errorRoute reports which family of routes path belongs to, for the purpose of
-// framing an error. Matched by prefix, so the sub-routes of an API family are
+// errorRoute reports which family of routes ctx belongs to, for the purpose of
+// framing an error. Paths are matched by prefix, so the sub-routes of an API family are
 // framed like the family (e.g. /v1/messages/count_tokens), except for
 // /v1/messages/render, which vLLM serves from the render router that frames
 // errors like the other render endpoints.
-func errorRoute(path string) api.ErrorRoute {
+func errorRoute(ctx *fasthttp.RequestCtx) api.ErrorRoute {
+	path := string(ctx.Path())
 	switch {
+	case ctx.UserValue(nativeRouteKey{}) != nil:
+		return api.ErrorRouteNative
 	case path == messagesRenderRoute:
 		return api.ErrorRouteDefault
 	case strings.HasPrefix(path, messagesRoute):
@@ -664,7 +697,7 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, failure *api.StreamFailure,
 	abort context.CancelFunc) {
 	pr, pw := io.Pipe()
-	route := errorRoute(string(ctx.Path()))
+	route := errorRoute(ctx)
 	failAt := 0
 	var shutdown <-chan struct{}
 	if failure != nil && failure.Type != common.StreamFailureTypeAbort {

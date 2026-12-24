@@ -131,6 +131,11 @@ func (Engine) DataParallelRankRoutes() []string {
 	}
 }
 
+// DataParallelRank reads the rank header, whatever the route.
+func (Engine) DataParallelRank(_ string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error) {
+	return communication.RankFromHeader(req, cfg.DPSize)
+}
+
 // ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
 // chat-completion usage only under --enable-reasoning-parser.
 func (Engine) ChatReasoningUsage() bool { return false }

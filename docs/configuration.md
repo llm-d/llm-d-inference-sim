@@ -146,7 +146,7 @@ A single request can be failed mid-stream with the `X-Stream-Failure` request he
 ### Data parallel
 - `data-parallel-size`: number of ranks to run in Data Parallel deployment, from 1 to 8, default is 1. Ports are assigned sequentially: rank 0 uses the configured `port`, rank 1 uses `port+1`, etc. When `--zmq-endpoint` is also set, each rank's ZMQ endpoint port is offset by the same amount — rank 0 publishes to the configured endpoint, rank 1 to `endpoint_port+1`, etc. Each rank also embeds its index in the `data_parallel_rank` field of every published event batch.
 - `data-parallel-rank`: the rank of this instance, used only when running Data Parallel ranks as separate processes. If set, `data-parallel-size` is ignored and a single simulator starts with this rank index embedded in its ZMQ event batches.
-- `data-parallel-single-port`: serve all `data-parallel-size` ranks on `port`, as vLLM's Rust frontend and SGLang with DP attention do, default is false. On the routes where the engine reads `x-data-parallel-rank` (vLLM: chat completions, completions, responses, messages, decisions, `/v1/systemone`, `/inference/v1/generate` and the render routes; SGLang: chat completions, completions and responses), a request goes to the rank in that header, a request without the header goes to the ranks in turn, and a value outside `0` to `data-parallel-size-1` gets `400`. Every other request goes to rank 0, which applies `POST /admin/config`, LoRA load and unload, `/sleep` and `/wake_up` to every rank; `/is_sleeping` reports `true` when every rank sleeps. Inference responses carry the serving rank in the `x-inference-dp-rank` header. `/metrics` returns the series of every rank, labelled `engine` (vLLM) or `dp_rank` (SGLang) with the rank. Each rank keeps its own ZMQ endpoint offsets. gRPC requests are served by rank 0. Cannot be used with `data-parallel-rank`.
+- `data-parallel-single-port`: serve all `data-parallel-size` ranks on `port`, as vLLM's Rust frontend and SGLang with DP attention do, default is false. On the routes where the engine reads `x-data-parallel-rank` (vLLM: chat completions, completions, responses, messages, decisions, `/v1/systemone`, `/inference/v1/generate` and the render routes; SGLang: chat completions, completions and responses), a request goes to the rank in that header, a request without the header goes to the ranks in turn, and a value outside `0` to `data-parallel-size-1` gets `400`. SGLang's `/generate` does not read that header and takes the rank from [its own inputs](http-endpoints.md#sglang-generate), with the same turns for a request without one. Every other request goes to rank 0, which applies `POST /admin/config`, LoRA load and unload, `/sleep` and `/wake_up` to every rank; `/is_sleeping` reports `true` when every rank sleeps. Inference responses carry the serving rank in the `x-inference-dp-rank` header. `/metrics` returns the series of every rank, labelled `engine` (vLLM) or `dp_rank` (SGLang) with the rank. Each rank keeps its own ZMQ endpoint offsets. gRPC requests are served by rank 0. Cannot be used with `data-parallel-rank`.
 
 ### Datasets
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `dataset:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.
@@ -394,6 +394,12 @@ The gauges describing the configuration are not fakeable and keep their real val
 In a YAML config file both keys stay top-level. This engine has no flag yet for the rest of the KV-cache
 settings, which keep their defaults, so it does not accept a nested `kvcache:` block: startup fails naming it.
 
+#### Request header overrides
+
+- `enable-request-header-overrides`: lets the `x-override-routed-dp-rank` header replace `routed_dp_rank` on
+  [`/generate`](http-endpoints.md#sglang-generate), optional, default is off. SGLang has no such flag and reads
+  only the `SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES` [environment variable](#sglang-1).
+
 #### Other settings
 
 None of the other vLLM settings above are available under this engine, which simulates the
@@ -450,3 +456,7 @@ behavior. Strict validation applies only to the two completion endpoints.
 - `PYTHONHASHSEED`: when **`--hash-seed` is not passed on the command line**, a non-empty value supplies the hash seed and overrides `hash-seed` from the YAML file (if any) and the default. If you pass `--hash-seed`, it always wins. Matches common Python hash randomization behavior.
 - `VLLM_SERVER_DEV_MODE`: when set to `1`, enables vLLM development mode. Currently used as an additional gate for the `/sleep` endpoint: even with `--enable-sleep-mode`, `/sleep` is a no-op unless `VLLM_SERVER_DEV_MODE=1` is set in the simulator's environment.
 - `OTEL_*`: the OpenTelemetry settings of [request tracing](tracing.md#environment-variables).
+
+### SGLang
+
+- `SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES`: when **`--enable-request-header-overrides` is not passed on the command line**, a non-empty value sets it and overrides the YAML file (if any) and the default. As in SGLang, `true`, `1`, `yes`, `y` and `on` enable it, `false`, `0`, `no`, `n` and `off` disable it, in any case, and any other value is an error, which stops the simulator at startup.

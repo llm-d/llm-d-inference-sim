@@ -1239,6 +1239,35 @@ func (*generateHTTPRespBuilder) sendFinishReasonWithTokens() bool { return true 
 
 var _ responseBuilder = (*generateHTTPRespBuilder)(nil)
 
+// singleOutputHTTPRespBuilder implements responseBuilder for a route of the
+// engine's own API, whose bodies output builds.
+type singleOutputHTTPRespBuilder struct {
+	baseRespBuilder
+	output func(endpoint.ResponseContext, *api.Tokenized, *string) any
+}
+
+func (b *singleOutputHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
+	tokens []api.Tokenized) any {
+	return b.output(respCtxPerChoice[0], &tokens[0], respCtxPerChoice[0].FinishReason())
+}
+
+func (*singleOutputHTTPRespBuilder) createUsageChunk([]endpoint.ResponseContext) sseChunk {
+	return nil
+}
+
+func (b *singleOutputHTTPRespBuilder) createChunk(respCtx endpoint.ResponseContext, tokens *api.Tokenized,
+	_ *api.ToolCall, _ string, finishReason *string, _ int) sseChunk {
+	return &jsonDataChunk{data: b.output(respCtx, tokens, finishReason)}
+}
+
+func (*singleOutputHTTPRespBuilder) createLastChunk(endpoint.ResponseContext, string, int) sseChunk {
+	return nil
+}
+
+func (*singleOutputHTTPRespBuilder) sendFinishReasonWithTokens() bool { return true }
+
+var _ responseBuilder = (*singleOutputHTTPRespBuilder)(nil)
+
 // messagesHTTPRespBuilder implements responseBuilder for /v1/messages (Anthropic Messages API).
 type messagesHTTPRespBuilder struct {
 	baseRespBuilder
