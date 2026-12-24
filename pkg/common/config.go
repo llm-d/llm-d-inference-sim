@@ -568,6 +568,13 @@ type LatenciesConfig struct {
 	// - When the factor is x (where x > 1.0) and there are MaxNumSeqs requests, the total time will be multiplied by x.
 	// - The extra time then decreases multiplicatively to 1.0 when the number of requests is less than MaxNumSeqs.
 	TimeFactorUnderLoad float64 `yaml:"time-factor-under-load" json:"time-factor-under-load" admin:"configurable" rebuild:"latency"`
+
+	// PrefillContention adds to a request's prefill the uncached prompt tokens
+	// that the other requests in prefill still have to prefill when it starts.
+	PrefillContention bool `yaml:"prefill-contention" json:"prefill-contention" admin:"configurable" rebuild:"latency"`
+	// LongPrefillTokenThreshold caps the tokens each other request adds with
+	// PrefillContention, like vLLM's long_prefill_token_threshold. 0 means no cap.
+	LongPrefillTokenThreshold int `yaml:"long-prefill-token-threshold" json:"long-prefill-token-threshold" admin:"configurable" rebuild:"latency"`
 }
 
 // NewConfig returns a Configuration populated with the documented defaults of
@@ -865,6 +872,10 @@ func (c *Configuration) validate() error {
 
 	if c.Latencies.TimeFactorUnderLoad < 1.0 {
 		return errors.New("time factor under load cannot be less than 1.0")
+	}
+
+	if c.Latencies.LongPrefillTokenThreshold < 0 {
+		return errors.New("long prefill token threshold cannot be negative")
 	}
 
 	if c.MaxModelLen < 1 {

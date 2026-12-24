@@ -17,6 +17,7 @@ limitations under the License.
 package simulator
 
 import (
+	"math"
 	"time"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -27,6 +28,9 @@ type TTFTParams struct {
 	CachedPromptTokens int
 	DoRemotePrefill    bool
 	RunningReqs        int64
+	// OtherPrefillTokens holds, for each other request in prefill when this one
+	// starts, the uncached prompt tokens it still has to prefill.
+	OtherPrefillTokens []int
 }
 
 type InterTokenParams struct {
@@ -78,6 +82,37 @@ func (b *baseCalculator) getCurrLoadFactor(nRunningReqs int64) float64 {
 	return 1 + (b.timeFactorUnderLoad-1)*float64(nRunningReqs-1)/float64(b.maxNumSeqs-1)
 }
 
+// prefillTokens returns the number of prompt tokens a request's prefill time
+// covers. With contention it also covers what the other requests in prefill
+// still have to prefill, since the scheduler gives running requests their
+// tokens first; each is capped at longPrefillTokenThreshold when that is set.
+func prefillTokens(params *TTFTParams, contention bool, longPrefillTokenThreshold int) int {
+	n := params.PromptTokens - params.CachedPromptTokens
+	if !contention {
+		return n
+	}
+	for _, other := range params.OtherPrefillTokens {
+		if longPrefillTokenThreshold > 0 {
+			other = min(other, longPrefillTokenThreshold)
+		}
+		n += other
+	}
+	return n
+}
+
+// remainingPrefillTokens returns how many of a request's uncached prompt
+// tokens are left after elapsed of its prefill time ttft, taking them as
+// prefilled at an even rate.
+func remainingPrefillTokens(uncachedTokens int, ttft, elapsed time.Duration) int {
+	if elapsed >= ttft {
+		return 0
+	}
+	if elapsed <= 0 {
+		return uncachedTokens
+	}
+	return int(math.Ceil(float64(uncachedTokens) * float64(ttft-elapsed) / float64(ttft)))
+}
+
 // Default latency calculator. Decides whether to use per token or
 // constant latency calculations based on the values of time-to-first-token
 // and kv-cache-transfer-latency.
@@ -92,6 +127,8 @@ type defaultCalculator struct {
 	prefillOverhead              time.Duration
 	prefillTimePerToken          time.Duration
 	prefillTimeStdDev            time.Duration
+	prefillContention            bool
+	longPrefillTokenThreshold    int
 }
 
 func newDefaultCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, random *common.Random) *defaultCalculator {
@@ -114,6 +151,8 @@ func newDefaultCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ran
 		prefillOverhead:              latencies.PrefillOverhead,
 		prefillTimePerToken:          latencies.PrefillTimePerToken,
 		prefillTimeStdDev:            latencies.PrefillTimeStdDev,
+		prefillContention:            latencies.PrefillContention,
+		longPrefillTokenThreshold:    latencies.LongPrefillTokenThreshold,
 	}
 }
 
@@ -132,7 +171,7 @@ func (d *defaultCalculator) GetTimeToFirstToken(params *TTFTParams) time.Duratio
 		// is aggregated PD and ttft is calculated using number of prompt tokens that are not in kv cache
 		prefillOverhead := time.Duration(float64(d.prefillOverhead) * d.getCurrLoadFactor(params.RunningReqs))
 		prefillTimePerToken := time.Duration(float64(d.prefillTimePerToken) * d.getCurrLoadFactor(params.RunningReqs))
-		prefillTime := prefillOverhead + time.Duration(params.PromptTokens-params.CachedPromptTokens)*prefillTimePerToken
+		prefillTime := prefillOverhead + time.Duration(prefillTokens(params, d.prefillContention, d.longPrefillTokenThreshold))*prefillTimePerToken
 		return d.random.RandomNormDuration(prefillTime, d.prefillTimeStdDev)
 	}
 
@@ -188,6 +227,8 @@ type perTokenCalculator struct {
 	prefillOverhead             time.Duration
 	prefillTimePerToken         time.Duration
 	prefillTimeStdDev           time.Duration
+	prefillContention           bool
+	longPrefillTokenThreshold   int
 }
 
 func newPerTokenCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, random *common.Random) *perTokenCalculator {
@@ -206,6 +247,8 @@ func newPerTokenCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 		prefillOverhead:             latencies.PrefillOverhead,
 		prefillTimePerToken:         latencies.PrefillTimePerToken,
 		prefillTimeStdDev:           latencies.PrefillTimeStdDev,
+		prefillContention:           latencies.PrefillContention,
+		longPrefillTokenThreshold:   latencies.LongPrefillTokenThreshold,
 	}
 }
 
@@ -219,6 +262,6 @@ func (p *perTokenCalculator) GetTimeToFirstToken(params *TTFTParams) time.Durati
 	// is aggregated PD and ttft is calculated using number of prompt tokens that are not in kv cache
 	prefillOverhead := time.Duration(float64(p.prefillOverhead) * p.getCurrLoadFactor(params.RunningReqs))
 	prefillTimePerToken := time.Duration(float64(p.prefillTimePerToken) * p.getCurrLoadFactor(params.RunningReqs))
-	prefillTime := prefillOverhead + time.Duration(params.PromptTokens-params.CachedPromptTokens)*prefillTimePerToken
+	prefillTime := prefillOverhead + time.Duration(prefillTokens(params, p.prefillContention, p.longPrefillTokenThreshold))*prefillTimePerToken
 	return p.random.RandomNormDuration(prefillTime, p.prefillTimeStdDev)
 }

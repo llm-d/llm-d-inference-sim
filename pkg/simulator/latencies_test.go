@@ -440,4 +440,63 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		}
 		Expect(len(samples)).To(BeNumerically(">", 1))
 	})
+
+	newPrefillCalculator := func(name string, latencies *common.LatenciesConfig) latencyCalculator {
+		if name == common.PerPromptTokenLatencyCalculator {
+			return newPerTokenCalculator(latencies, 1, random)
+		}
+		return newDefaultCalculator(latencies, 1, random)
+	}
+
+	// A warm request: 8 of its 1000 prompt tokens are not in the prefix cache.
+	DescribeTable("with prefill-contention, adds what the other requests in prefill still have to prefill, each up to long-prefill-token-threshold",
+		func(name string, threshold int, others []int, addedTokens int) {
+			latencies := common.LatenciesConfig{
+				PrefillOverhead:           milliseconds(10),
+				PrefillTimePerToken:       milliseconds(1),
+				PrefillContention:         true,
+				LongPrefillTokenThreshold: threshold,
+			}
+			params := TTFTParams{PromptTokens: 1000, CachedPromptTokens: 992, OtherPrefillTokens: others}
+			ttft := newPrefillCalculator(name, &latencies).GetTimeToFirstToken(&params)
+			Expect(ttft).To(Equal(milliseconds(10 + 8 + addedTokens)))
+		},
+		Entry("default calculator, nothing else in prefill", common.DefaultLatencyCalculator, 0, []int{}, 0),
+		Entry("default calculator, a long cold prefill", common.DefaultLatencyCalculator, 0, []int{30000}, 30000),
+		Entry("default calculator, a long cold prefill above the threshold", common.DefaultLatencyCalculator, 512, []int{30000}, 512),
+		Entry("default calculator, the threshold caps each request", common.DefaultLatencyCalculator, 512, []int{30000, 300}, 812),
+		Entry("per-token calculator, nothing else in prefill", common.PerPromptTokenLatencyCalculator, 0, []int{}, 0),
+		Entry("per-token calculator, a long cold prefill", common.PerPromptTokenLatencyCalculator, 0, []int{30000}, 30000),
+		Entry("per-token calculator, a long cold prefill above the threshold", common.PerPromptTokenLatencyCalculator, 512, []int{30000}, 512),
+		Entry("per-token calculator, the threshold caps each request", common.PerPromptTokenLatencyCalculator, 512, []int{30000, 300}, 812),
+	)
+
+	DescribeTable("without prefill-contention, ignores the other requests in prefill",
+		func(name string, threshold int) {
+			latencies := common.LatenciesConfig{
+				PrefillOverhead:           milliseconds(10),
+				PrefillTimePerToken:       milliseconds(1),
+				LongPrefillTokenThreshold: threshold,
+			}
+			params := TTFTParams{PromptTokens: 1000, CachedPromptTokens: 992, OtherPrefillTokens: []int{30000}}
+			ttft := newPrefillCalculator(name, &latencies).GetTimeToFirstToken(&params)
+			Expect(ttft).To(Equal(milliseconds(10 + 8)))
+		},
+		Entry("default calculator", common.DefaultLatencyCalculator, 0),
+		Entry("default calculator with a threshold", common.DefaultLatencyCalculator, 512),
+		Entry("per-token calculator", common.PerPromptTokenLatencyCalculator, 0),
+		Entry("per-token calculator with a threshold", common.PerPromptTokenLatencyCalculator, 512),
+	)
+
+	DescribeTable("prefill-contention takes a request's uncached tokens as prefilled at an even rate over its prefill time",
+		func(ttft time.Duration, elapsed time.Duration, remaining int) {
+			Expect(remainingPrefillTokens(1000, ttft, elapsed)).To(Equal(remaining))
+		},
+		Entry("at the start", time.Second, time.Duration(0), 1000),
+		Entry("a quarter in", time.Second, 250*time.Millisecond, 750),
+		Entry("rounding up a part of a token", time.Second, 999500*time.Microsecond, 1),
+		Entry("at the end", time.Second, time.Second, 0),
+		Entry("after the end", time.Second, 2*time.Second, 0),
+		Entry("without prefill time", time.Duration(0), time.Duration(0), 0),
+	)
 })

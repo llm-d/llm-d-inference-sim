@@ -110,6 +110,10 @@ type SimContext struct {
 	Engine Engine
 	// nRunningReqs is the number of inference requests that are currently being processed.
 	nRunningReqs atomic.Int64
+	// prefillMutex guards prefilling, the requests whose prefill has started
+	// and not ended.
+	prefillMutex sync.Mutex
+	prefilling   map[*prefillingRequest]struct{}
 }
 
 // Engine is the part of the active engine the simulator core calls: its
@@ -511,8 +515,6 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if responseAbandoned(reqCtx) {
 		return false
 	}
-	common.WriteToChannel(s.metricsBus.PrefillStarted,
-		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	// time to first token delay
 	params := TTFTParams{
 		PromptTokens:       respCtx.UsageData().PromptTokens,
@@ -520,7 +522,10 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		DoRemotePrefill:    respCtx.DoRemotePrefill(),
 		RunningReqs:        s.nRunningReqs.Load(),
 	}
-	ttft := s.latencyCalc().GetTimeToFirstToken(&params)
+	ttft, endPrefill := s.startPrefill(&params)
+	defer endPrefill()
+	common.WriteToChannel(s.metricsBus.PrefillStarted,
+		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
@@ -539,6 +544,40 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 			IsStreaming:        respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
+}
+
+// prefillingRequest is a request in prefill, for prefill contention.
+type prefillingRequest struct {
+	uncachedTokens int
+	start          time.Time
+	ttft           time.Duration
+}
+
+// startPrefill returns the time to first token of the request params
+// describes. Unless the request prefills remotely, it counts as in prefill
+// until the returned function is called.
+func (s *SimContext) startPrefill(params *TTFTParams) (time.Duration, func()) {
+	if params.DoRemotePrefill {
+		return s.latencyCalc().GetTimeToFirstToken(params), func() {}
+	}
+	s.prefillMutex.Lock()
+	defer s.prefillMutex.Unlock()
+	now := time.Now()
+	for other := range s.prefilling {
+		params.OtherPrefillTokens = append(params.OtherPrefillTokens,
+			remainingPrefillTokens(other.uncachedTokens, other.ttft, now.Sub(other.start)))
+	}
+	ttft := s.latencyCalc().GetTimeToFirstToken(params)
+	entry := &prefillingRequest{uncachedTokens: params.PromptTokens - params.CachedPromptTokens, start: now, ttft: ttft}
+	if s.prefilling == nil {
+		s.prefilling = make(map[*prefillingRequest]struct{})
+	}
+	s.prefilling[entry] = struct{}{}
+	return ttft, func() {
+		s.prefillMutex.Lock()
+		defer s.prefillMutex.Unlock()
+		delete(s.prefilling, entry)
+	}
 }
 
 // simulateImageGenerationLatency waits for the image generation latency and
