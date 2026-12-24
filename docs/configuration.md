@@ -37,7 +37,7 @@ declares is the only one it answers to, on the command line and in a config file
 - `config`: the path to a yaml configuration file that can contain the simulator's command line parameters. If a parameter is defined in both the config file and the command line, the command line value overwrites the configuration file value. An example that loads under any engine is [manifests/basic-config.yaml](../manifests/basic-config.yaml); [manifests/vllm-config.yaml](../manifests/vllm-config.yaml) and [manifests/sglang-config.yaml](../manifests/sglang-config.yaml) are written for one engine each and name it in their `engine` key. A key the simulator does not recognize is an error, not a no-op: startup fails naming the key. Since some settings are engine-owned, which keys are recognized depends on the selected engine; see [Engines](engine-backends.md).
 - `port`: the port the simulator listens on, default is 8000
 - `max-request-body-size-mb`: maximum allowed size of an HTTP request body in megabytes, optional, default is 4 (matching the fasthttp built-in default). Must be between 1 and 512.
-- `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints, the metrics subset with fake metrics, and the KV cache, and rejects a configuration asking for LoRA adapters, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
+- `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints, the metrics subset with fake metrics, the request trace span, and the KV cache, and rejects a configuration asking for LoRA adapters, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `model`: the currently 'loaded' model, mandatory. Can also be given as the first command-line argument instead of `--model`, as in `vllm serve <model>`; passing both is rejected. If you omit the model on the command line, a non-empty `SIM_MODEL` environment variable can supply the model; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `served-model-name`: model names exposed by the API (a list of space-separated strings)
 - `stream-interval`: number of tokens sent per streamed chunk; the first token is always sent alone. Must be >= 1, default is 1
@@ -394,6 +394,11 @@ The gauges describing the configuration are not fakeable and keep their real val
 In a YAML config file both keys stay top-level. This engine has no flag yet for the rest of the KV-cache
 settings, which keep their defaults, so it does not accept a nested `kvcache:` block: startup fails naming it.
 
+#### Request tracing
+
+- `enable-trace`: exports a trace span of each finished request, optional, default is off. See the [Request Tracing Guide](tracing.md).
+- `otlp-traces-endpoint`: OTLP/gRPC endpoint to export the spans to, optional, default is `localhost:4317`. It has no effect without `enable-trace`.
+
 #### Other settings
 
 None of the other vLLM settings above are available under this engine, which simulates the
@@ -419,6 +424,7 @@ Example of definition in yaml:
         fieldRef:
           fieldPath: status.podIP
   ```
+- `OTEL_*`: the OpenTelemetry settings of [request tracing](tracing.md#environment-variables).
 
 ### Strict request validation
 
@@ -449,4 +455,3 @@ behavior. Strict validation applies only to the two completion endpoints.
 
 - `PYTHONHASHSEED`: when **`--hash-seed` is not passed on the command line**, a non-empty value supplies the hash seed and overrides `hash-seed` from the YAML file (if any) and the default. If you pass `--hash-seed`, it always wins. Matches common Python hash randomization behavior.
 - `VLLM_SERVER_DEV_MODE`: when set to `1`, enables vLLM development mode. Currently used as an additional gate for the `/sleep` endpoint: even with `--enable-sleep-mode`, `/sleep` is a no-op unless `VLLM_SERVER_DEV_MODE=1` is set in the simulator's environment.
-- `OTEL_*`: the OpenTelemetry settings of [request tracing](tracing.md#environment-variables).

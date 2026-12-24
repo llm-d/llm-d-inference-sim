@@ -97,7 +97,6 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
 		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
-		Entry("otlp-traces-endpoint", "otlp-traces-endpoint: http://otel-collector:4317\n", "otlp-traces-endpoint"),
 	)
 
 	// The same settings on the command line, for the symmetry the report above is
@@ -111,7 +110,6 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
 		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
-		Entry("otlp-traces-endpoint", "--otlp-traces-endpoint"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
@@ -175,6 +173,23 @@ var _ = Describe("Configuration", func() {
 			"--config", writeConfig("enable-metrics: yes please\n")})
 		Expect(err).To(MatchError(ContainSubstring("enable-metrics must be a boolean")))
 	})
+
+	DescribeTable("should resolve the request tracing settings",
+		func(enabled bool, endpoint, body string, args ...string) {
+			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName,
+				"--config", writeConfig(body)}, args...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.EnableTrace).To(Equal(enabled))
+			Expect(config.OTLPTracesEndpoint).To(Equal(endpoint))
+		},
+		Entry("off by default", false, "localhost:4317", ""),
+		Entry("on by the flag", true, "localhost:4317", "", "--enable-trace"),
+		Entry("off with only an endpoint", false, "http://otel-collector:4317", "",
+			"--otlp-traces-endpoint", "http://otel-collector:4317"),
+		Entry("from the file", true, "from-yaml:4317", "enable-trace: true\notlp-traces-endpoint: from-yaml:4317\n"),
+		Entry("overridden by the flags", false, "from-flag:4317", "enable-trace: true\notlp-traces-endpoint: from-yaml:4317\n",
+			"--no-enable-trace", "--otlp-traces-endpoint", "from-flag:4317"),
+	)
 
 	DescribeTable("should parse fake metrics",
 		func(flagValue string, body string) {

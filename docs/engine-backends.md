@@ -22,10 +22,10 @@ maps the name to an implementation, rejecting one that is not registered.
 SGLang support is experimental and incomplete: it is not ready for production use. For now it simulates
 the engine-neutral surface only: the OpenAI-compatible endpoints, the latency model, and dataset-backed
 response generation, with `owned_by` reported as `sglang`, plus the `sglang:`-prefixed metrics described
-in [Metrics](metrics.md#sglang), which `--enable-metrics` turns on. It has no native HTTP routes, no gRPC
-service, and no LoRA adapters. Because the settings behind those features are engine-owned, a
-configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
-not exist.
+in [Metrics](metrics.md#sglang), which `--enable-metrics` turns on, and the [request trace span](tracing.md),
+which `--enable-trace` turns on. It has no native HTTP routes, no gRPC service, and no LoRA adapters.
+Because the settings behind those features are engine-owned, a configuration file asking for one is
+rejected rather than silently ignored, and the corresponding flags do not exist.
 
 Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. Its publisher
 takes `--kv-events-config` (or a `kv-events-config` config file key) with SGLang's fields and defaults: events
@@ -78,7 +78,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateTokenizeResponse` | Fields a `/tokenize` response carries beyond `count`, `tokens` and `max_model_len` (vLLM adds `token_strs` when `return_token_strs` is set; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateMessagesDeltaUsage` | Fields the usage of a streamed `/v1/messages` `message_delta` event carries beyond `output_tokens` (vLLM adds the input fields of the full usage; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `NewMetricsAdapter` | Prometheus metric names, labels, and the fake-metrics schema | [metrics.go](../pkg/engine/vllm/metrics.go), [fakemetrics.go](../pkg/engine/vllm/fakemetrics.go), [sglang/fakemetrics.go](../pkg/engine/sglang/fakemetrics.go) |
-| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: none) | [tracing.go](../pkg/engine/vllm/tracing.go) |
+| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: its root span, with `--enable-trace`) | [tracing.go](../pkg/engine/vllm/tracing.go), [sglang/tracing.go](../pkg/engine/sglang/tracing.go) |
 | `NewKVEventEncoder` | The wire format of a single KV-cache event | [kvevents.go](../pkg/engine/vllm/kvevents.go) |
 | `EmbeddingInputLimit` | The engine's own `/v1/embeddings` parameters, how many tokens of each input are embedded, and the rejection of an input (vLLM applies `truncate_prompt_tokens` and then rejects an input longer than the context window; SGLang rejects an input over its input length limit) | [embeddings.go](../pkg/engine/vllm/embeddings.go), [sglang/embeddings.go](../pkg/engine/sglang/embeddings.go) |
 

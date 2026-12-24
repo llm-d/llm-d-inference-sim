@@ -31,6 +31,8 @@ func (Engine) ApplyDefaults(cfg *common.Configuration) {
 	// given.
 	cfg.EnableMetrics = false
 
+	cfg.OTLPTracesEndpoint = "localhost:4317"
+
 	// One LoRA slot, so the simulator's adapter bookkeeping has a table to
 	// index. No adapter can occupy it: this engine registers no LoRA flags and
 	// claims no LoRA configuration keys.
