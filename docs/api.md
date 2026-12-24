@@ -1,6 +1,6 @@
 # API Endpoints
 The simulator supports both HTTP (OpenAI-compatible) and gRPC (vLLM-compatible) interfaces on the same port.<br>
-HTTP requests are routed to the HTTP server, and HTTP2 requests are routed to the gRPC server. 
+HTTP requests are routed to the HTTP server, and HTTP2 requests are routed to the gRPC server.
 
 ## HTTP Endpoints
 Currently, the simulator supports a partial OpenAI-compatible API:
@@ -114,12 +114,13 @@ In addition to standard HTTP headers, the simulator recognizes a few simulator-s
 | `X-Reasoning-Percentage` | Per-request override of `--reasoning-percentage`, honored on `/v1/chat/completions` only. An empty value uses the configured percentage. A nonempty value must be an integer in `[0, 100]` or the server returns `400 Bad Request`. A header keeps the request body valid for vLLM, which has no equivalent request field. |
 
 ## gRPC Endpoints
-The simulator implements the `vllm.grpc.engine.VllmEngine` service definition. 
+The simulator implements the `vllm.grpc.engine.VllmEngine` service definition.
 It is served on the same port as the HTTP server, and is not started in two cases: `--mm-encoder-only` mode, and an active engine that has no gRPC surface (see [Engines](engine-backends.md)). In either case the port still serves HTTP.
 Only `Generate`, `GetModelInfo` and `HealthCheck` methods are currently implemented. <br>
 The `Generate` submits a generation request. Supports streaming responses and standard sampling parameters.<br>
 The `GetModelInfo` retrieves metadata about the currently loaded model.<br>
 The `HealthCheck` reports the server as healthy while it is running.
 
-The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `NOT_SERVING` for the empty service name and for `vllm.grpc.engine.VllmEngine` during `startup-duration` (see [Configuration](configuration.md)) and once shutdown starts, and `SERVING` in between; any other name fails with `NOT_FOUND`.
+The same server also implements `Generate` and `GenerateStream` of vLLM's `vllm.Inference` service. A request runs as an `/inference/v1/generate` request: the prompt must be token IDs, and `stopping` sets `max_new_tokens`, `min_new_tokens` and `ignore_eos`. `Generate` answers once with the prompt info, the output tokens and the finish info (`STOP` or `LENGTH`). `GenerateStream` follows the HTTP stream's chunks (`--stream-interval`): a first frame with only `prompt_info`, then one frame per chunk whose `token_ids`, `text` and `num_tokens` cover that chunk only, with `finish_info` on the last one. Simulator errors map to gRPC status codes, for example a `503` to `UNAVAILABLE`.
 
+The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `NOT_SERVING` for the empty service name, `vllm.grpc.engine.VllmEngine` and `vllm.Inference` during `startup-duration` (see [Configuration](configuration.md)) and once shutdown starts, and `SERVING` in between; any other name fails with `NOT_FOUND`.
