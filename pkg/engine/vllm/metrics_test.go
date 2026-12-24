@@ -157,6 +157,13 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 				Should(Equal(float64(10)))
 		})
 
+		It("buffers the generation token counter for every token", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+
+			_, _, _, tokens := metrics.ChannelCapacities(adapter.config)
+			Expect(adapter.generationTokensTotalChan.Channel).To(HaveCap(tokens))
+		})
+
 		It("decrements running and counts the request on success", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 

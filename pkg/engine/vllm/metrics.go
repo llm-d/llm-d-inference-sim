@@ -357,6 +357,7 @@ func (m *vllmMetricsAdapter) OnTokenGenerated(ev metrics.TokenGenerated) {
 		return
 	}
 	common.WriteToChannel(m.perTokenLatencyChan, metrics.Observation(ev.InterTokenLatency), m.logger)
+	m.countGenerationTokens(1)
 }
 
 // decode ended
@@ -486,7 +487,7 @@ func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 	m.maxNumGenerationTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.requestParamsMaxTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.promptTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
-	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
+	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfTokens, ctx.Done())
 	m.requestSuccessTotalChan = common.NewChannel[requestSuccessCounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheHitsTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheQueriesTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
@@ -687,12 +688,7 @@ func (m *vllmMetricsAdapter) updateTTFT(upd metrics.HistogramUpdate) {
 	m.updateHistogram(m.ttft, upd)
 }
 
-// updatePerTokenLatency also counts the token an observation stands for, which
-// saves generationTokensTotalChan from being sized for every token.
 func (m *vllmMetricsAdapter) updatePerTokenLatency(upd metrics.HistogramUpdate) {
-	if upd.Observe != nil && m.fake.Load() == nil {
-		m.generationTokensTotal.WithLabelValues(m.config.DisplayModelName).Inc()
-	}
 	m.updateHistogram(m.tpot, upd)
 	m.updateHistogram(m.interTokenLatency, upd)
 }
