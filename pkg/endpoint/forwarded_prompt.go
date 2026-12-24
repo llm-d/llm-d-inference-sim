@@ -150,17 +150,18 @@ func parseForwardedPromptTokenIDs(raw json.RawMessage) ([]uint32, *api.Error) {
 		if !ok || strings.ContainsAny(number.String(), ".eE") {
 			return nil, forwardedPromptFormatError()
 		}
+		if id, err := number.Int64(); err == nil && id >= 0 && id <= math.MaxUint32 {
+			ids[i] = uint32(id)
+			continue
+		}
+		// The id is negative or too large, possibly beyond 64 bits.
 		id, _ := new(big.Int).SetString(number.String(), 10)
 		if id.Sign() < 0 {
 			return nil, forwardedPromptFormatError()
 		}
-		if !id.IsUint64() || id.Uint64() > math.MaxUint32 {
-			if tooLarge == nil || id.Cmp(tooLarge) > 0 {
-				tooLarge = id
-			}
-			continue
+		if tooLarge == nil || id.Cmp(tooLarge) > 0 {
+			tooLarge = id
 		}
-		ids[i] = uint32(id.Uint64())
 	}
 	if tooLarge != nil {
 		param := forwardedPromptParam
