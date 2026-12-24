@@ -54,6 +54,9 @@ const (
 	ToolsFinishReason          = "tool_calls"
 	RemoteDecodeFinishReason   = "remote_decode"
 	CacheThresholdFinishReason = "cache_threshold"
+	AbortFinishReason          = "abort"
+	ErrorFinishReason          = "error"
+	RepetitionFinishReason     = "repetition"
 
 	ChatCmplToolIDPrefix = "chatcmpl-tool-"
 	MessagesToolIDPrefix = "toolu_"
@@ -74,17 +77,14 @@ const (
 )
 
 var (
-	RequiredFinishReasons = []string{
-		StopFinishReason,
-		LengthFinishReason,
-		ToolsFinishReason,
-		RemoteDecodeFinishReason,
-		CacheThresholdFinishReason,
-	}
-
+	// ValidFinishReasons are the finish reasons fake request-success-total
+	// accepts: vLLM's own, plus the simulator's legacy ones.
 	ValidFinishReasons = map[string]struct{}{
 		StopFinishReason:           {},
 		LengthFinishReason:         {},
+		AbortFinishReason:          {},
+		ErrorFinishReason:          {},
+		RepetitionFinishReason:     {},
 		ToolsFinishReason:          {},
 		RemoteDecodeFinishReason:   {},
 		CacheThresholdFinishReason: {},
