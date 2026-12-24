@@ -104,8 +104,9 @@ var _ = Describe("Check random latencies", Ordered, func() {
 			}
 			timeToFirst := latencyCalculator.GetTimeToFirstToken(&params)
 			if doREmotePrefill {
-				Expect(timeToFirst).To(BeNumerically(">=", float32(kvCacheLatency)*0.3))
-				Expect(timeToFirst).To(BeNumerically("<=", float32(kvCacheLatency)*1.7))
+				transferTime := latencyCalculator.GetKVTransferTime(params.PromptTokens)
+				Expect(transferTime).To(BeNumerically(">=", float32(kvCacheLatency)*0.3))
+				Expect(transferTime).To(BeNumerically("<=", float32(kvCacheLatency)*1.7))
 			} else {
 				Expect(timeToFirst).To(BeNumerically(">=", float32(timeToFirstToken)*0.3))
 				Expect(timeToFirst).To(BeNumerically("<=", float32(timeToFirstToken)*1.7))
@@ -229,12 +230,8 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		config.Latencies.KVCacheTransferTimeStdDev = 0
 
 		latencyCalculator := newDefaultCalculator(&config.Latencies, config.MaxNumSeqs, random)
-		params := TTFTParams{
-			PromptTokens:    128,
-			DoRemotePrefill: true,
-		}
-		ttft := latencyCalculator.GetTimeToFirstToken(&params).Milliseconds()
-		Expect(ttft).To(BeNumerically("==", 200))
+		transferTime := latencyCalculator.GetKVTransferTime(128).Milliseconds()
+		Expect(transferTime).To(BeNumerically("==", 200))
 	})
 
 	It("when <kv-cache-transfer-latency> is 0, and <kv-cache-transfer-overhead> is not 0, use <kv-cache-transfer-overhead>", func() {
@@ -245,12 +242,8 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		config.Latencies.KVCacheTransferTimeStdDev = 0
 
 		latencyCalculator := newDefaultCalculator(&config.Latencies, config.MaxNumSeqs, random)
-		params := TTFTParams{
-			PromptTokens:    128,
-			DoRemotePrefill: true,
-		}
-		ttft := latencyCalculator.GetTimeToFirstToken(&params).Milliseconds()
-		Expect(ttft).To(BeNumerically("==", 12800))
+		transferTime := latencyCalculator.GetKVTransferTime(128).Milliseconds()
+		Expect(transferTime).To(BeNumerically("==", 12800))
 	})
 
 	DescribeTable("kv cache transfer time against number of prompt tokens",
@@ -261,15 +254,11 @@ var _ = Describe("Check random latencies", Ordered, func() {
 			config.Latencies.KVCacheTransferTimeStdDev = stddev
 
 			latencyCalculator := newDefaultCalculator(&config.Latencies, config.MaxNumSeqs, random)
-			params := TTFTParams{
-				PromptTokens:    nTokens,
-				DoRemotePrefill: true,
-			}
-			ttft := latencyCalculator.GetTimeToFirstToken(&params)
+			transferTime := latencyCalculator.GetKVTransferTime(nTokens)
 
-			expectedTTFT := kvCacheTransTPT * time.Duration(nTokens)
-			Expect(ttft).To(BeNumerically(">=", float64(expectedTTFT)*0.3))
-			Expect(ttft).To(BeNumerically("<=", float64(expectedTTFT)*1.7))
+			expectedTime := kvCacheTransTPT * time.Duration(nTokens)
+			Expect(transferTime).To(BeNumerically(">=", float64(expectedTime)*0.3))
+			Expect(transferTime).To(BeNumerically("<=", float64(expectedTime)*1.7))
 
 		},
 		func(kvCacheTransferTimePerToken time.Duration, stddev time.Duration, nTokens int) string {
@@ -415,6 +404,28 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		Expect(latency).To(BeNumerically("<=", float32(milliseconds(500))*1.7))
 	})
 
+	DescribeTable("takes one decode step to the first token after a remote prefill",
+		func(newCalculator func(*common.LatenciesConfig) latencyCalculator) {
+			calculator := newCalculator(&common.LatenciesConfig{
+				InterTokenLatency:           milliseconds(10),
+				TimeToFirstToken:            milliseconds(1000),
+				PrefillOverhead:             milliseconds(1000),
+				PrefillTimePerToken:         milliseconds(1000),
+				KVCacheTransferLatency:      milliseconds(1000),
+				KVCacheTransferTimePerToken: milliseconds(1000),
+				TimeFactorUnderLoad:         3,
+			})
+			ttft := func(runningReqs int64) time.Duration {
+				return calculator.GetTimeToFirstToken(&TTFTParams{PromptTokens: 100, DoRemotePrefill: true, RunningReqs: runningReqs})
+			}
+			Expect(ttft(1)).To(Equal(milliseconds(10)))
+			Expect(ttft(5)).To(Equal(milliseconds(30)))
+		},
+		Entry("default", func(l *common.LatenciesConfig) latencyCalculator { return newDefaultCalculator(l, 5, random) }),
+		Entry("constant", func(l *common.LatenciesConfig) latencyCalculator { return newConstantCalculator(l, 5, random) }),
+		Entry("per-token", func(l *common.LatenciesConfig) latencyCalculator { return newPerTokenCalculator(l, 5, random) }),
+	)
+
 	It("keeps sub-millisecond latencies", func() {
 		latencies := common.LatenciesConfig{
 			InterTokenLatency:           750 * time.Microsecond,
@@ -423,8 +434,7 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		latencyCalculator := newPerTokenCalculator(&latencies, 1, random)
 
 		Expect(latencyCalculator.GetInterTokenLatency(&InterTokenParams{})).To(Equal(750 * time.Microsecond))
-		ttft := latencyCalculator.GetTimeToFirstToken(&TTFTParams{PromptTokens: 100, DoRemotePrefill: true})
-		Expect(ttft).To(Equal(300 * time.Microsecond))
+		Expect(latencyCalculator.GetKVTransferTime(100)).To(Equal(300 * time.Microsecond))
 	})
 
 	It("applies a sub-millisecond std-dev", func() {
@@ -436,7 +446,7 @@ var _ = Describe("Check random latencies", Ordered, func() {
 
 		samples := map[time.Duration]bool{}
 		for range 10 {
-			samples[latencyCalculator.GetTimeToFirstToken(&TTFTParams{DoRemotePrefill: true})] = true
+			samples[latencyCalculator.GetKVTransferTime(1)] = true
 		}
 		Expect(len(samples)).To(BeNumerically(">", 1))
 	})

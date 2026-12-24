@@ -165,6 +165,10 @@ func (Engine) ReadsRequestIDHeader(route api.ErrorRoute) bool {
 // simulator's own.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
 
+// QueuesKVTransfer is true: vLLM's scheduler counts a request in
+// WAITING_FOR_REMOTE_KVS as waiting, and it takes no running slot.
+func (Engine) QueuesKVTransfer() bool { return true }
+
 // StreamErrorInBand is false: a streaming request that fails before producing
 // content gets the error's own status.
 func (Engine) StreamErrorInBand(api.Error, api.ErrorRoute) bool { return false }

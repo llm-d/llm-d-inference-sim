@@ -1289,6 +1289,30 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 		)
 	})
 
+	It("should report a request as waiting during its KV transfer and as running after it", func() {
+		client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+			"--mode", common.ModeEcho, "--kv-cache-transfer-latency", "1s", "--inter-token-latency", "300ms"})
+		Expect(err).NotTo(HaveOccurred())
+
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			sendCompletionsRequestForLatencyTest(client, common.TestModelName, testUserMessage, false, true)
+		}()
+
+		expectRequests := func(waiting, running float64) {
+			eventuallyMetrics(client, func(g Gomega, metricsData string) {
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqWaitingMetricName, waiting)))
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, running)))
+			})
+		}
+		expectRequests(1, 0)
+		expectRequests(0, 1)
+		Eventually(done, 10*time.Second).Should(BeClosed())
+		expectRequests(0, 0)
+	})
+
 	Context("multiple requests latency metrics", func() {
 		It("should calculate waiting and inference time correctly", func() {
 			ctx := context.TODO()

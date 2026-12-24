@@ -11,7 +11,7 @@ Currently supported are the following metrics:
 | Metric | Description |
 |---|---|
 | vllm:num_requests_running | Number of requests currently running on GPU |
-| vllm:num_requests_waiting | Prometheus metric for the number of queued requests |
+| vllm:num_requests_waiting | Prometheus metric for the number of queued requests, including those that wait for a KV transfer from a [remote prefill](kv-cache.md#disaggregated-pd--decode-pods) |
 | vllm:request_params_max_tokens | Histogram of the max_tokens request parameter | 
 | vllm:request_prompt_tokens | Number of prefill tokens processed |
 | vllm:prompt_tokens_total	 | Total number of prompt tokens processed. Like the two metrics below, updated when the prefill of a request ends |
