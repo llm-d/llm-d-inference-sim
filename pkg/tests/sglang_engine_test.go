@@ -329,6 +329,14 @@ var _ = Describe("sglang engine", func() {
 		Expect(string(result["object"])).To(Equal(`"error"`))
 	})
 
+	It("Should not serve /detokenize", func() {
+		resp, err := client.Post("http://localhost/detokenize", "application/json",
+			strings.NewReader(`{"tokens":[1]}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.Body.Close()).To(Succeed())
+		Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
+	})
+
 	It("Should serve the routes sglang has: /tokenize and /v1/messages/count_tokens", func() {
 		for path, body := range map[string]string{
 			"/tokenize": `{"model":"` + common.TestModelName + `","prompt":"hi"}`,

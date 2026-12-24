@@ -40,3 +40,18 @@ type TokenizeResponse struct {
 	// TokenStrs are the token strings, set by an engine that supports return_token_strs
 	TokenStrs []string `json:"token_strs"`
 }
+
+// DetokenizeRequest is a request to POST /detokenize.
+// Tokens is nil when the field is absent.
+type DetokenizeRequest struct {
+	// Model is the model to decode with. Empty means the served model.
+	Model string `json:"model"`
+	// Tokens are the token ids to decode.
+	Tokens *[]uint32 `json:"tokens"`
+}
+
+// DetokenizeResponse is the body of a /detokenize response.
+type DetokenizeResponse struct {
+	// Prompt is the text decoded from Tokens.
+	Prompt string `json:"prompt"`
+}
