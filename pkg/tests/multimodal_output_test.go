@@ -115,6 +115,48 @@ var _ = Describe("POST /v1/audio/speech", forEachEngine(func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(data[:4])).To(Equal("RIFF"))
 	})
+
+	DescribeTable("validates model and speed",
+		func(fields string, expectedStatus int, expectedMessage string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			resp, err := client.Post("http://localhost/v1/audio/speech", "application/json",
+				strings.NewReader(`{"input":"hello"`+fields+`}`))
+			Expect(err).NotTo(HaveOccurred())
+			defer resp.Body.Close() //nolint:errcheck
+
+			data, err := io.ReadAll(resp.Body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.StatusCode).To(Equal(expectedStatus), string(data))
+			Expect(string(data)).To(ContainSubstring(expectedMessage))
+		},
+		Entry("model and speed omitted", ``, http.StatusOK, "RIFF"),
+		Entry("unknown model", `,"model":"unknown"`, http.StatusNotFound, "The model `unknown` does not exist."),
+		Entry("unknown model, streaming", `,"model":"unknown","stream":true`, http.StatusNotFound, "The model `unknown` does not exist."),
+		Entry("speed 0", `,"speed":0`, http.StatusBadRequest, "speed must be between 0.25 and 4.0"),
+		Entry("speed just below the minimum", `,"speed":0.249`, http.StatusBadRequest, "speed must be between 0.25 and 4.0"),
+		Entry("speed at the minimum", `,"speed":0.25`, http.StatusOK, "RIFF"),
+		Entry("speed at the maximum", `,"speed":4.0`, http.StatusOK, "RIFF"),
+		Entry("speed just above the maximum", `,"speed":4.001`, http.StatusBadRequest, "speed must be between 0.25 and 4.0"),
+		Entry("served model, speed out of range, streaming", `,"model":"`+common.TestModelName+`","speed":5,"stream":true`,
+			http.StatusBadRequest, "speed must be between 0.25 and 4.0"),
+		Entry("speed null", `,"speed":null`, http.StatusOK, "RIFF"),
+	)
+}))
+
+var _ = Describe("POST /v1/audio/speech with a LoRA adapter", withEngine(vllmEngine, func() {
+	It("accepts the adapter as the model", func() {
+		client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+			"--mode", common.ModeRandom, "--lora-modules", `{"name":"lora1","path":"/path/to/lora1"}`})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Post("http://localhost/v1/audio/speech", "application/json",
+			strings.NewReader(`{"model":"lora1","input":"hello"}`))
+		Expect(err).NotTo(HaveOccurred())
+		defer resp.Body.Close() //nolint:errcheck
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+	})
 }))
 
 var _ = Describe("POST /v1/images/generations", forEachEngine(func() {

@@ -37,7 +37,7 @@ var _ = Describe("AudioSpeechRequest", func() {
 		Expect(req.Model).To(Equal("m"))
 		Expect(req.Voice).To(Equal("alloy"))
 		Expect(req.ResponseFormat).To(Equal("wav"))
-		Expect(req.Speed).To(Equal(1.5))
+		Expect(req.Speed).To(HaveValue(Equal(1.5)))
 		Expect(req.Stream).To(BeTrue())
 	})
 })
