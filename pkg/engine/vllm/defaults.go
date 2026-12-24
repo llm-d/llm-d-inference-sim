@@ -29,7 +29,6 @@ func (Engine) ApplyDefaults(cfg *common.Configuration) {
 	// vLLM exports its Prometheus metrics unconditionally and spells no flag for
 	// turning them off, so this engine claims no key for the setting either.
 	cfg.EnableMetrics = true
-	cfg.VLLMVersion = common.DefaultVLLMVersion
 
 	cfg.Lora = common.LoraConfig{MaxLoras: 1}
 	cfg.KVCache = common.KVCacheConfig{

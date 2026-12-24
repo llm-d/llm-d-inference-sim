@@ -1589,25 +1589,6 @@ var _ = Describe("Setting names", func() {
 	})
 })
 
-var _ = Describe("vLLM version string", func() {
-	It("defaults to the pinned vLLM release", func() {
-		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(config.VLLMVersion).To(Equal(common.DefaultVLLMVersion))
-	})
-
-	It("lets the flag override the YAML value", func() {
-		path := writeConfig("model: " + common.TestModelName + "\nvllm-version: \"0.11.0\"\n")
-		config, err := createSimConfig([]string{"cmd", "--config", path})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(config.VLLMVersion).To(Equal("0.11.0"))
-
-		config, err = createSimConfig([]string{"cmd", "--config", path, "--vllm-version", "0.34.0"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(config.VLLMVersion).To(Equal("0.34.0"))
-	})
-})
-
 var _ = Describe("reasoning parser setting", func() {
 	It("defaults off and accepts the vLLM flag", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})

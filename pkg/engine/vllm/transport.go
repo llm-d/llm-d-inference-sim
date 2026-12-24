@@ -48,7 +48,6 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	r.POST("/v1/load_lora_adapter", comm.HandleLoadLora)
 	r.POST("/v1/unload_lora_adapter", comm.HandleUnloadLora)
 	r.POST("/detokenize", comm.HandleDetokenize)
-	r.GET("/version", comm.HandleVersion)
 	// emulates vLLM's Mooncake bootstrap endpoint on the prefill pod; the routing sidecar queries it to resolve remote engine ids
 	r.GET("/query", comm.HandleMooncakeQuery)
 	r.POST("/sleep", comm.HandleSleep)

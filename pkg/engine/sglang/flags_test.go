@@ -95,7 +95,6 @@ var _ = Describe("Configuration", func() {
 		// dataset serves responses.
 		Entry("enable-sleep-mode", "enable-sleep-mode: true\n", "enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
-		Entry("vllm-version", "vllm-version: \"0.34.0\"\n", "vllm-version"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 	)
 
@@ -108,7 +107,6 @@ var _ = Describe("Configuration", func() {
 		},
 		Entry("enable-sleep-mode", "--enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
-		Entry("vllm-version", "--vllm-version"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 	)
 

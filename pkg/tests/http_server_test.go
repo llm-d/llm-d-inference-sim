@@ -1842,7 +1842,7 @@ var _ = Describe("Request model", forEachEngine(func() {
 	})
 }))
 
-var _ = Describe("vLLM /detokenize and /version", withEngine(vllmEngine, func() {
+var _ = Describe("vLLM /detokenize", withEngine(vllmEngine, func() {
 	postJSON := func(client *http.Client, path, body string) (int, []byte) {
 		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(body))
 		Expect(err).NotTo(HaveOccurred())
@@ -1919,36 +1919,4 @@ var _ = Describe("vLLM /detokenize and /version", withEngine(vllmEngine, func() 
 		Entry("accepts a request without a model", `{"tokens":[1]}`,
 			http.StatusOK, `"prompt":`),
 	)
-
-	It("returns the default vLLM version", func() {
-		client, err := startServer(context.TODO(), common.ModeRandom)
-		Expect(err).NotTo(HaveOccurred())
-
-		resp, err := client.Get("http://localhost/version")
-		Expect(err).NotTo(HaveOccurred())
-		defer func() {
-			Expect(resp.Body.Close()).To(Succeed())
-		}()
-		body, err := io.ReadAll(resp.Body)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
-		Expect(string(body)).To(Equal(`{"version":"` + common.DefaultVLLMVersion + `"}`))
-	})
-
-	It("returns the version named by --vllm-version", func() {
-		client, err := startServerWithArgs(context.TODO(),
-			[]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
-				"--vllm-version", "0.11.0"})
-		Expect(err).NotTo(HaveOccurred())
-
-		resp, err := client.Get("http://localhost/version")
-		Expect(err).NotTo(HaveOccurred())
-		defer func() {
-			Expect(resp.Body.Close()).To(Succeed())
-		}()
-		body, err := io.ReadAll(resp.Body)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
-		Expect(string(body)).To(Equal(`{"version":"0.11.0"}`))
-	})
 }))

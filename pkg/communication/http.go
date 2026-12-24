@@ -1006,20 +1006,6 @@ func (c *Communication) HandleDetokenize(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
-// HandleVersion http handler for GET /version
-func (c *Communication) HandleVersion(ctx *fasthttp.RequestCtx) {
-	c.logger.V(logging.TRACE).Info("Version request received")
-	data, err := json.Marshal(api.VersionResponse{Version: c.Config().VLLMVersion})
-	if err != nil {
-		errToSend := api.NewError("Response body creation failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
-		c.sendError(ctx, &errToSend, false)
-		return
-	}
-	ctx.Response.Header.SetContentType("application/json")
-	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
-	ctx.Response.SetBody(data)
-}
-
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
 	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {

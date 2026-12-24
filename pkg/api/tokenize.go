@@ -55,9 +55,3 @@ type DetokenizeResponse struct {
 	// Prompt is the text decoded from Tokens.
 	Prompt string `json:"prompt"`
 }
-
-// VersionResponse is the body of GET /version.
-type VersionResponse struct {
-	// Version is the vLLM version the simulator reports.
-	Version string `json:"version"`
-}

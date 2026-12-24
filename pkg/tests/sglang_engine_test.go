@@ -330,14 +330,9 @@ var _ = Describe("sglang engine", func() {
 		Expect(string(result["object"])).To(Equal(`"error"`))
 	})
 
-	It("Should not serve vLLM's /detokenize or /version", func() {
+	It("Should not serve /detokenize", func() {
 		resp, err := client.Post("http://localhost/detokenize", "application/json",
 			strings.NewReader(`{"tokens":[1]}`))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.Body.Close()).To(Succeed())
-		Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
-
-		resp, err = client.Get("http://localhost/version")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.Body.Close()).To(Succeed())
 		Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
