@@ -57,6 +57,11 @@ func defaultConfig() *common.Configuration {
 	return c
 }
 
+// deprecatedWarning is the startup warning about the given settings.
+func deprecatedWarning(keys string) []string {
+	return []string{"Deprecated settings in use: " + keys + ". Use kv-events-config instead."}
+}
+
 func createConfigWithModel(model string, servedModelNames []string) *common.Configuration {
 	c := defaultConfig()
 	// KV cache is disabled by default, and a disabled cache reports its
@@ -386,6 +391,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache = defaultConfig().KVCache
 	c.KVCache.EnableKVCache = true
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5558"
+	c.Warnings = deprecatedWarning("kv-events-replay-endpoint")
 	test = testCase{
 		name: "kv-events-replay-endpoint via CLI",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--enable-kvcache",
@@ -410,6 +416,7 @@ var _ = Describe("Simulator configuration", func() {
 	c = createConfigWithModel(common.TestModelName, nil)
 	c.Lora.MaxCPULoras = 1
 	c.Seed = 100
+	c.Warnings = deprecatedWarning("zmq-endpoint")
 	test = testCase{
 		name: "kv-cache flags without --enable-kvcache report an all-zero KVCache block",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100",
@@ -441,6 +448,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache.EnableKVCache = true
 	c.KVCache.ZMQEndpoint = "tcp://127.0.0.1:5557"
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5600"
+	c.Warnings = deprecatedWarning("zmq-endpoint, kv-events-replay-endpoint")
 	test = testCase{
 		name: "zmq-endpoint and kv-events-replay-endpoint ports don't collide with data-parallel-size",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--data-parallel-size", "3",
@@ -464,6 +472,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache.EnableKVCache = true
 	c.KVCache.ZMQEndpoint = "tcp://127.0.0.1:5557"
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5600"
+	c.Warnings = deprecatedWarning("zmq-endpoint, kv-events-replay-endpoint")
 	test = testCase{
 		name: "zmq-endpoint and kv-events-replay-endpoint ports don't collide when data-parallel-rank is set",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--data-parallel-size", "3",
@@ -1216,6 +1225,98 @@ kvcache:
 `), "--zmq-topic", "from-flag"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.KVCache.ZMQTopic).To(Equal("from-flag"))
+	})
+
+	It("takes the publisher settings from --kv-events-config as vLLM does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5570", ` +
+				`"topic": "kv@static", "replay_endpoint": "tcp://*:5580", "buffer_steps": 64}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
+		Expect(config.KVCache.KVEventsReplayEndpoint).To(Equal("tcp://*:5580"))
+		Expect(config.KVCache.KVEventsReplayQueueSize).To(Equal(64))
+		Expect(config.Warnings).To(BeEmpty())
+
+		config, err = createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "enable_kv_cache_events defaults to false")
+	})
+
+	It("reads kv-events-config from a config file and lets an explicit zmq-endpoint override it", func() {
+		path := writeConfig(`
+model: test-model
+kvcache:
+  enable-kvcache: true
+  zmq-endpoint: tcp://127.0.0.1:5590
+kv-events-config:
+  enable_kv_cache_events: true
+  endpoint: tcp://*:5570
+`)
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--zmq-endpoint", "tcp://127.0.0.1:5591"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://127.0.0.1:5591"))
+	})
+
+	DescribeTable("warns once about the settings kv-events-config replaces",
+		func(body string, flags []string, keys string) {
+			args := append([]string{"cmd", "--config", writeConfig("model: test-model\n" + body)}, flags...)
+			config, err := createSimConfig(args)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.Warnings).To(Equal(deprecatedWarning(keys)))
+		},
+		Entry("flags", "", []string{"--zmq-topic=t", "--zmq-endpoint", "tcp://*:5557"}, "zmq-endpoint, zmq-topic"),
+		Entry("keys in the kvcache block", "kvcache:\n  kv-events-replay-endpoint: tcp://*:5558\n  kv-events-replay-queue-size: 5\n",
+			nil, "kv-events-replay-endpoint, kv-events-replay-queue-size"),
+		Entry("a top-level key and a flag", "zmq-endpoint: tcp://*:5557\n", []string{"--zmq-topic", "t"}, "zmq-endpoint, zmq-topic"),
+	)
+
+	kvEventsOff := common.KVCacheConfig{ZMQTopic: "old", KVEventsReplayQueueSize: 1024}
+	DescribeTable("maps vLLM's KV-events config onto the publisher settings",
+		func(value string, expected common.KVCacheConfig) {
+			// Set to values no default matches, so each entry shows what it changed.
+			kv := common.KVCacheConfig{ZMQEndpoint: "tcp://127.0.0.1:5557", ZMQTopic: "old",
+				KVEventsReplayEndpoint: "tcp://*:6000", KVEventsReplayQueueSize: 1024}
+			Expect(common.ApplyKVEventsConfig(&kv, []string{value}, nil, newKVEventsConfig())).To(Succeed())
+			Expect(kv).To(Equal(expected))
+		},
+		Entry("events on and the defaults", `{"enable_kv_cache_events": true}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://*:5557", KVEventsReplayQueueSize: 10000}),
+		Entry("every field", `{"enable_kv_cache_events": true, "publisher": "zmq", `+
+			`"endpoint": "tcp://zmq-listener-service:5557", "topic": "kv@10.0.0.1:8000@m", `+
+			`"replay_endpoint": "tcp://*:5558", "buffer_steps": 50, "hwm": 1000, "max_queue_size": 1000}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://zmq-listener-service:5557", ZMQTopic: "kv@10.0.0.1:8000@m",
+				KVEventsReplayEndpoint: "tcp://*:5558", KVEventsReplayQueueSize: 50}),
+		Entry("events off by default", `{"endpoint": "tcp://*:5557"}`, kvEventsOff),
+		Entry("events on and the null publisher", `{"enable_kv_cache_events": true, "publisher": "null"}`, kvEventsOff),
+	)
+
+	DescribeTable("rejects an invalid --kv-events-config",
+		func(value string, expected string) {
+			_, err := createSimConfig([]string{"cmd", "--model", "test-model", "--kv-events-config", value})
+			Expect(err).To(MatchError(ContainSubstring(expected)))
+		},
+		Entry("SGLang's bind", `{"enable_kv_cache_events": true, "bind": true}`, `unknown field "bind"`),
+		Entry("an unknown publisher", `{"publisher": "kafka"}`, "publisher must be"),
+		Entry("a zero buffer_steps", `{"enable_kv_cache_events": true, "buffer_steps": 0}`, "buffer_steps must be at least 1"),
+		Entry("an empty endpoint", `{"enable_kv_cache_events": true, "endpoint": ""}`, "endpoint must not be empty"),
+	)
+
+	It("applies the last of repeated --kv-events-config flags, as vLLM does", func() {
+		enable := `{"enable_kv_cache_events": true, "endpoint": "tcp://*:5570"}`
+		for _, flags := range [][]string{
+			{"--kv-events-config", `{"publisher": "null"}`, "--kv-events-config", enable},
+			{`--kv-events-config={"publisher": "null"}`, "--kv-events-config=" + enable},
+		} {
+			config, err := createSimConfig(append([]string{"cmd", "--model", "test-model", "--enable-kvcache"}, flags...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		}
 	})
 
 	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {

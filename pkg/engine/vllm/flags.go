@@ -19,6 +19,8 @@ package vllm
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -71,6 +73,64 @@ var kvCacheLegacyFlatKeys = []string{
 	"kv-event-flush-interval", "kv-event-delay", "kv-event-drop-rate",
 }
 
+// kvEventsConfig holds the fields of vLLM's KVEventsConfig
+// (vllm/config/kv_events.py).
+type kvEventsConfig struct {
+	EnableKVCacheEvents bool   `json:"enable_kv_cache_events"`
+	Publisher           string `json:"publisher"`
+	Endpoint            string `json:"endpoint"`
+	ReplayEndpoint      string `json:"replay_endpoint"`
+	BufferSteps         int    `json:"buffer_steps"`
+	HWM                 int    `json:"hwm"`
+	MaxQueueSize        int    `json:"max_queue_size"`
+	Topic               string `json:"topic"`
+}
+
+// newKVEventsConfig returns vLLM's defaults. An unset publisher means "zmq"
+// when the events are enabled, and has no effect when they are not.
+func newKVEventsConfig() *kvEventsConfig {
+	return &kvEventsConfig{Publisher: "zmq", Endpoint: "tcp://*:5557", BufferSteps: 10000}
+}
+
+// Apply implements common.KVEventsConfig.
+func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
+	if c.Publisher != "zmq" && c.Publisher != "null" {
+		return fmt.Errorf("publisher must be \"zmq\" or \"null\", got %q", c.Publisher)
+	}
+	if c.BufferSteps < 1 {
+		return errors.New("buffer_steps must be at least 1")
+	}
+	if !c.EnableKVCacheEvents || c.Publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
+		kv.ZMQEndpoint = ""
+		kv.KVEventsReplayEndpoint = ""
+		return nil
+	}
+	if c.Endpoint == "" {
+		return errors.New("endpoint must not be empty with the zmq publisher")
+	}
+	kv.ZMQEndpoint = c.Endpoint
+	kv.ZMQTopic = c.Topic
+	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
+	kv.KVEventsReplayQueueSize = c.BufferSteps
+	return nil
+}
+
+// deprecatedKVEventsKeys returns the settings kv-events-config replaces that the
+// command line or the config file sets, in either layout of the file.
+func deprecatedKVEventsKeys(rawYAML map[string]any) []string {
+	kvcache, _ := rawYAML["kvcache"].(map[string]any)
+	var keys []string
+	for _, key := range []string{"zmq-endpoint", "zmq-topic", "kv-events-replay-endpoint", "kv-events-replay-queue-size"} {
+		_, flat := rawYAML[key]
+		_, nested := kvcache[key]
+		if flat || nested || common.GetParamValueFromArgs(key) != nil {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // BindFlags registers the vLLM-specific CLI flags on f and builds the config
 // groups whose wire format this engine owns. The YAML is read before the flags
 // that bind to it are registered, so each flag's pflag default reflects the
@@ -82,6 +142,14 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	// os.Args.
 	loraModuleNames := common.GetParamValueFromArgs("lora-modules")
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned too, so that it is applied before the
+	// flags it maps onto are registered and an explicit one still overrides it.
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
+
+	if keys := deprecatedKVEventsKeys(rawYAML); keys != nil {
+		cfg.Warnings = append(cfg.Warnings, "Deprecated settings in use: "+strings.Join(keys, ", ")+
+			". Use "+common.KVEventsConfigParam+" instead.")
+	}
 
 	if err := unmarshalYAMLGroups(cfg, rawYAML); err != nil {
 		return err
@@ -90,6 +158,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		return err
 	}
 	delete(rawYAML, "enable-reasoning-parser")
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, newKVEventsConfig()); err != nil {
+		return err
+	}
 
 	registerFlags(f, cfg)
 
@@ -199,6 +270,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.Var(&dummyMultiString, "fake-metrics", "A set of metrics to report to Prometheus instead of the real metrics")
 	f.Lookup("fake-metrics").NoOptDefVal = dummy
 	f.Lookup("fake-metrics").DefValue = ""
+	f.StringVar(&dummyString, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as vLLM's --kv-events-config: endpoint, topic, replay_endpoint "+
+			"and buffer_steps set zmq-endpoint, zmq-topic, kv-events-replay-endpoint and kv-events-replay-queue-size")
 }
 
 // unmarshalYAMLGroups builds the config groups whose YAML wire format this

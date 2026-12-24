@@ -65,6 +65,9 @@ func main() {
 		logger.V(logging.WARN).Info("It is not ready for production use, see docs/engine-backends.md.")
 		logger.V(logging.WARN).Info("================================================================")
 	}
+	for _, warning := range config.Warnings {
+		logger.V(logging.WARN).Info(warning)
+	}
 
 	if err := config.Show(logger); err != nil {
 		logger.Error(err, "failed to show configuration")
