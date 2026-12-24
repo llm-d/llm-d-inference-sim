@@ -463,7 +463,7 @@ Structure of requests/responses
             - ignore_eos
         - features
             - mm_hashes
-            - mm_placeholders (in encoder-only mode, the `length` of a region is the size of its item in the encoder cache)
+            - mm_placeholders (in encoder-only mode, the `length` of a region is the size of its item in the encoder cache; an item without a region has the size of the [simulated tokenizer](#render-endpoints)'s run for its modality)
         - content_parts (the request's media; mutually exclusive with `features`, rejected with `400 Bad Request` when both are set)
             - type (`image_url`, `audio_url`, or `video_url`)
             - url

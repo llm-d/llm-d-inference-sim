@@ -24,10 +24,9 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
-// encoderCache simulates vLLM's cache of multimodal encoder outputs, shared by
-// all running requests. vLLM evicts the entry released longest ago, and it
-// releases an entry in the step that uses it, so the least recently used entry
-// goes first here and no references are counted.
+// encoderCache is a least-recently-used cache of encoded multimodal items,
+// shared by all running requests. It counts no references: an entry can be
+// evicted while a request still waits for its encode.
 type encoderCache struct {
 	mu sync.Mutex
 	// capacity and used are in encoder embeddings

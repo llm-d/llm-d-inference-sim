@@ -140,10 +140,9 @@ var _ = Describe("Encoder cache", withEngine(vllmEngine, func() {
 		Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 	})
 
-	It("has no effect outside encoder-only mode", func() {
-		client, err := startServerWithArgs(context.TODO(), args("--encoder-cache-size", "1024"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(send(client, chatPath, chat(1, "http://a"))).To(BeNumerically("<", encodeTime/2))
+	It("is rejected outside encoder-only mode", func() {
+		_, err := startServerWithArgs(context.TODO(), args("--encoder-cache-size", "1024"))
+		Expect(err).To(MatchError(ContainSubstring("the encoder cache is supported only in --mm-encoder-only mode")))
 	})
 
 	It("counts the encode time as prefill time", func() {

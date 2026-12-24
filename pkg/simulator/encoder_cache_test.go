@@ -221,8 +221,8 @@ var _ = Describe("encoder cache in request processing", func() {
 		Expect(sim.Context.encoderCache.entries).To(BeEmpty())
 	})
 
-	It("is not used outside encoder-only mode", func() {
-		sim := newHandleRequestTestSim(context.Background(), 4, "--encoder-cache-size", "64", "--encode-time-per-token", "10ms")
+	It("adds no encode time outside encoder-only mode", func() {
+		sim := newHandleRequestTestSim(context.Background(), 4, "--encode-time-per-token", "10ms")
 		Expect(sim.Context.encoderCache).To(BeNil())
 		Expect(process(sim, context.Background(), newRequest("http://a"))).To(BeNumerically("<", encodeTime/2))
 	})
