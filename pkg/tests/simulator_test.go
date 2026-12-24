@@ -617,17 +617,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			requestsDone := make(chan struct{})
-			go func() {
-				defer close(requestsDone)
-				defer GinkgoRecover()
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndChatParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -635,8 +633,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(5))
 			Expect(removedCount).To(Equal(0))
-			// The server stops when the spec ends, which would fail a running request.
-			Eventually(requestsDone, 10*time.Second).Should(BeClosed())
+			requests.Wait()
 		})
 
 		It("completions", func() {
@@ -653,17 +650,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			requestsDone := make(chan struct{})
-			go func() {
-				defer close(requestsDone)
-				defer GinkgoRecover()
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndCompletionParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -671,8 +666,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(2))
 			Expect(removedCount).To(Equal(0))
-			// The server stops when the spec ends, which would fail a running request.
-			Eventually(requestsDone, 10*time.Second).Should(BeClosed())
+			requests.Wait()
 		})
 
 		It("passive", func() {
@@ -696,17 +690,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			//nolint
 			defer sub.Close()
 
-			requestsDone := make(chan struct{})
-			go func() {
-				defer close(requestsDone)
-				defer GinkgoRecover()
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndChatParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -714,8 +706,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(5))
 			Expect(removedCount).To(Equal(0))
-			// The server stops when the spec ends, which would fail a running request.
-			Eventually(requestsDone, 10*time.Second).Should(BeClosed())
+			requests.Wait()
 		})
 
 		// extendedPrompt shares all blocks of longPrompt and adds enough text to push past the next block boundary.
@@ -743,10 +734,8 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 				Expect(err).NotTo(HaveOccurred())
 
-				requestsDone := make(chan struct{})
-				go func() {
-					defer close(requestsDone)
-					defer GinkgoRecover()
+				var requests backgroundRequests
+				requests.Go(sub, func() {
 					time.Sleep(200 * time.Millisecond)
 
 					// First request — all blocks new, no cached prefix
@@ -760,7 +749,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 					resp2, err := openaiclient2.Completions.New(ctx, params2)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(resp2.Choices).ShouldNot(BeEmpty())
-				}()
+				})
 
 				// First event: all blocks new -> parent must be EmptyBlockHash (0)
 				msg1, err := sub.Recv()
@@ -776,8 +765,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				events2, _, _ := kvcache.ParseKVEvent(msg2.Frames, topic, 1)
 				Expect(events2).NotTo(BeEmpty())
 				Expect(events2[0].ParentHash).To(Equal(lastHashFromFirst))
-				// The server stops when the spec ends, which would fail a running request.
-				Eventually(requestsDone, 10*time.Second).Should(BeClosed())
+				requests.Wait()
 			},
 			Entry("array format (legacy)", "false"),
 			Entry("map format (vLLM PR #42892)", "true"),

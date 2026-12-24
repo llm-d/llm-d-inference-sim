@@ -270,6 +270,8 @@ var _ = Describe("Data Parallel", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(clients).To(HaveLen(3))
 
+		subs := []zmq4.Socket{sub0, sub1, sub2}
+		var requests backgroundRequests
 		// Send one request to each rank concurrently.
 		for rank, httpClient := range clients {
 			c := openai.NewClient(
@@ -277,7 +279,7 @@ var _ = Describe("Data Parallel", func() {
 				option.WithHTTPClient(httpClient),
 				option.WithMaxRetries(0))
 
-			go func() {
+			requests.Go(subs[rank], func() {
 				time.Sleep(200 * time.Millisecond)
 				resp, err := c.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 					Messages: []openai.ChatCompletionMessageParamUnion{
@@ -287,14 +289,14 @@ var _ = Describe("Data Parallel", func() {
 				})
 				Expect(err).NotTo(HaveOccurred(), "rank %d request failed", rank)
 				Expect(resp.Choices).ShouldNot(BeEmpty(), "rank %d got empty choices", rank)
-			}()
+			})
 		}
 
 		// Assert that each rank published at least one store event on its own
 		// per-rank topic, and that the DataParallelRank embedded in the batch
 		// matches the rank index.
 		rankTopics := []string{topic0, topic1, topic2}
-		for expectedRank, sub := range []zmq4.Socket{sub0, sub1, sub2} {
+		for expectedRank, sub := range subs {
 			msg, err := sub.Recv()
 			Expect(err).NotTo(HaveOccurred())
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, rankTopics[expectedRank], 0)
@@ -303,6 +305,7 @@ var _ = Describe("Data Parallel", func() {
 			Expect(kvcache.ParseKVBatchRank(msg.Frames)).To(Equal(expectedRank),
 				"DataParallelRank mismatch for rank %d", expectedRank)
 		}
+		requests.Wait()
 	})
 })
 
