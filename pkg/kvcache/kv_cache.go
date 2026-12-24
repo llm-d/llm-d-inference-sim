@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -180,10 +181,11 @@ func (h *KVCacheHelper) OnTokenGenerated(req api.Request, outputTokens []uint32)
 
 	h.logger.V(logging.TRACE).Info("KV cache - appending new block", "request-id", req.GetRequestID())
 
-	allTokens := make([]uint32, 0, len(prompt)+len(outputTokens))
-	allTokens = append(allTokens, prompt...)
-	allTokens = append(allTokens, outputTokens...)
-	newTokens := allTokens[numCached*h.blockSize : (numCached+numNewBlocks)*h.blockSize]
+	// The cache keeps these tokens, so copy only the new blocks.
+	start, end := numCached*h.blockSize, (numCached+numNewBlocks)*h.blockSize
+	newTokens := slices.Concat(
+		prompt[min(start, len(prompt)):min(end, len(prompt))],
+		outputTokens[max(start-len(prompt), 0):max(end-len(prompt), 0)])
 
 	var extraFeatures []*kvblock.BlockExtraFeatures
 	mmFeatures := req.MMFeatures()

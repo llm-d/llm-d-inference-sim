@@ -19,7 +19,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -127,4 +129,89 @@ var _ = Describe("Generated blocks", func() {
 		_, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
 		Expect(exists).To(BeFalse())
 	})
+	It("stores the blocks missed while the cache was full, as copies of their tokens", func() {
+		const blockSize = 4
+		helper, err := NewKVCacheHelper(context.Background(), &common.Configuration{
+			IP: localhost, Model: common.TestModelName,
+			KVCache: common.KVCacheConfig{KVCacheSize: 4, TokenBlockSize: blockSize, EventBatchSize: 1},
+		}, logr.Discard(), nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		start := func(id string, tokens []uint32) (*api.ChatCompletionsRequest, int) {
+			var req api.ChatCompletionsRequest
+			req.SetDisplayedModel("model-a")
+			req.SetRequestID(id)
+			req.SetTokenizedPrompt(&api.Tokenized{Tokens: tokens})
+			stats, _, err := helper.OnRequestStart(&req, 0)
+			Expect(err).NotTo(HaveOccurred())
+			return &req, stats.CachedPromptTokens
+		}
+
+		tokens := []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+		prompt, output := slices.Clone(tokens[:6]), slices.Clone(tokens[6:])
+		req, _ := start("generating", prompt)
+		other, _ := start("other", []uint32{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})
+		generate := func(n int) []blockKey {
+			Expect(helper.OnTokenGenerated(req, output[:n])).To(Succeed())
+			return helper.blockCache.requestToBlocks[req.GetRequestID()]
+		}
+
+		// The other request leaves no room for the two blocks completed by now.
+		Expect(generate(6)).To(HaveLen(1))
+		Expect(helper.OnRequestEnd(other.GetRequestID())).To(Succeed())
+		// Stores both, the first of which begins with the end of the prompt.
+		Expect(generate(7)).To(HaveLen(3))
+		blocks := generate(10)
+		Expect(blocks).To(HaveLen(4))
+
+		// The prompt's own full block shares the prompt's memory, so leave that part as is.
+		clear(prompt[blockSize:])
+		clear(output)
+		for i, key := range blocks {
+			Expect(helper.blockCache.blockToTokens[key]).To(Equal(tokens[i*blockSize : (i+1)*blockSize]))
+		}
+		Expect(helper.OnRequestEnd(req.GetRequestID())).To(Succeed())
+		_, cached := start("next", tokens)
+		Expect(cached).To(Equal(len(tokens)))
+	})
+	It("allocates for the new blocks only, not for the prefix before them", func() {
+		result := testing.Benchmark(BenchmarkGeneratedBlocks)
+		// Allow bookkeeping overhead, but not a copy of the whole prefix for each block.
+		Expect(result.AllocedBytesPerOp()).To(BeNumerically("<", 8*result.Bytes))
+	})
 })
+
+// BenchmarkGeneratedBlocks measures a request whose output fills 64 new blocks
+// after a cached prompt of 64 blocks. Each iteration evicts the blocks that the
+// previous one generated.
+func BenchmarkGeneratedBlocks(b *testing.B) {
+	const blocks, blockSize = 64, 128
+	helper, err := NewKVCacheHelper(context.Background(), &common.Configuration{
+		IP: localhost, Model: common.TestModelName,
+		KVCache: common.KVCacheConfig{KVCacheSize: 2 * blocks, TokenBlockSize: blockSize},
+	}, logr.Discard(), nil, nil, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	// Nothing consumes the events here, and writes to a full channel would be measured too.
+	helper.blockCache.eventChan.Channel = nil
+	prompt, output := make([]uint32, blocks*blockSize), make([]uint32, blocks*blockSize)
+	var req api.ChatCompletionsRequest
+	req.SetTokenizedPrompt(&api.Tokenized{Tokens: prompt})
+	b.SetBytes(int64(4 * (len(prompt) + len(output))))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		output[0] = uint32(i) // changes the hash of every generated block
+		if _, _, err := helper.OnRequestStart(&req, 0); err != nil {
+			b.Fatal(err)
+		}
+		for end := blockSize; end <= len(output); end += blockSize {
+			if err := helper.OnTokenGenerated(&req, output[:end]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := helper.OnRequestEnd(req.GetRequestID()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
