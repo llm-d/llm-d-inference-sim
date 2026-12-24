@@ -51,6 +51,11 @@ var _ = Describe("ValidateConfig", func() {
 		Expect(New().ValidateConfig(config)).To(MatchError(ContainSubstring("page size must be at least 1")))
 	})
 
+	It("should reject a page size below 1 with the KV cache disabled", func() {
+		config.KVCache.TokenBlockSize = 0
+		Expect(New().ValidateConfig(config)).To(MatchError(ContainSubstring("page size must be at least 1")))
+	})
+
 	DescribeTable("should require a context length that leaves room for an input",
 		func(contextLen int, valid bool) {
 			config.MaxModelLen = contextLen
