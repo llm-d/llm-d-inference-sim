@@ -116,7 +116,8 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		return
 	}
 
-	if generated, completed := s.simulateResponseProcessing(respCtx); !completed {
+	generated, completed := s.simulateResponseProcessing(respCtx)
+	if !completed {
 		s.Context.logger.V(logging.DEBUG).Info("Aborted request, its response is no longer read",
 			"id", req.GetRequestID())
 		reportFailed(metrics.RequestFailed{
@@ -134,12 +135,15 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	responseMaxLen, _ := api.ResponseMaxLen(req, s.Context.Config().MaxModelLen)
 	maxTokens := int64(responseMaxLen)
+	// The first token of each tool call after the first has no event of its own.
+	reported := generated - max(len(respCtx.ToolCalls())-1, 0)
 	common.WriteToChannel(s.Context.metricsBus.RequestSucceeded,
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
 			DoRemotePrefill:    respCtx.DoRemotePrefill(),
 			GenerationTokens:   respCtx.UsageData().CompletionTokens,
+			UnreportedTokens:   max(respCtx.UsageData().CompletionTokens-reported, 0),
 			GenTokensPerChoice: []int{respCtx.UsageData().CompletionTokens},
 			MaxTokens:          &maxTokens,
 			FinishReason:       finishReason,
