@@ -151,7 +151,7 @@ func (c *Communication) failStream(failureType string, route api.ErrorRoute, w *
 	respBuilder responseBuilder, abort context.CancelFunc, shutdown <-chan struct{}) error {
 	switch failureType {
 	case common.StreamFailureTypeErrorEvent:
-		// The frame vLLM streams for a request that ends with an internal error.
+		// The error frame of a request that ends with an internal error (500).
 		err := api.NewError("Internal server error", fasthttp.StatusInternalServerError, nil)
 		c.sendStreamErrorAndDone(route, w, respBuilder, &err)
 		return nil
