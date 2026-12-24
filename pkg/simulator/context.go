@@ -524,11 +524,19 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
+	generationTokens := 1
+	if endpoint.RespIsEmpty(respCtx) {
+		generationTokens = 0
+	}
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
-			PrefillDuration:  ttft.Seconds(),
-			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
-			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
+			PromptTokens:       params.PromptTokens,
+			CachedPromptTokens: params.CachedPromptTokens,
+			DoRemotePrefill:    params.DoRemotePrefill,
+			GenerationTokens:   generationTokens,
+			PrefillDuration:    ttft.Seconds(),
+			TimeToFirstToken:   time.Since(reqCtx.StartProcessingTime()).Seconds(),
+			IsStreaming:        respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
 }
@@ -582,6 +590,7 @@ func sleepUnlessDone(d time.Duration, done <-chan struct{}) bool {
 // CreateModelsResponse creates and returns ModelResponse for the current state, returned array of models contains the base model + LoRA adapters if exist
 func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 	modelsResp := api.ModelsResponse{Object: "list", Data: []api.ModelsResponseModelInfo{}}
+	maxModelLen := s.Config().MaxModelLen
 
 	// Advertise every public model alias
 	for _, alias := range s.Config().ServedModelNames {
@@ -592,7 +601,7 @@ func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 			OwnedBy:     s.Config().EngineName,
 			Root:        s.Config().Model,
 			Parent:      nil,
-			MaxModelLen: s.Config().MaxModelLen,
+			MaxModelLen: &maxModelLen,
 		})
 	}
 
@@ -600,13 +609,12 @@ func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 	parent := s.Config().ServedModelNames[0]
 	for _, lora := range s.getLoras() {
 		modelsResp.Data = append(modelsResp.Data, api.ModelsResponseModelInfo{
-			ID:          lora,
-			Object:      api.ObjectModel,
-			Created:     time.Now().Unix(),
-			OwnedBy:     s.Config().EngineName,
-			Root:        s.getLoraPath(lora),
-			Parent:      &parent,
-			MaxModelLen: s.Config().MaxModelLen,
+			ID:      lora,
+			Object:  api.ObjectModel,
+			Created: time.Now().Unix(),
+			OwnedBy: s.Config().EngineName,
+			Root:    s.getLoraPath(lora),
+			Parent:  &parent,
 		})
 	}
 

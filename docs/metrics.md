@@ -14,13 +14,13 @@ Currently supported are the following metrics:
 | vllm:num_requests_waiting | Prometheus metric for the number of queued requests |
 | vllm:request_params_max_tokens | Histogram of the max_tokens request parameter | 
 | vllm:request_prompt_tokens | Number of prefill tokens processed |
-| vllm:prompt_tokens_total	 | Total number of prompt tokens processed |
+| vllm:prompt_tokens_total	 | Total number of prompt tokens processed. Like the two metrics below, updated when the prefill of a request ends |
 | vllm:prompt_tokens_by_source_total | Number of prompt tokens by `source`: `local_cache_hit` for the tokens found in the prefix cache; the rest are `external_kv_transfer` for a request with `do_remote_prefill`, and `local_compute` otherwise |
 | vllm:prompt_tokens_cached_total | Number of prompt tokens that were not computed: `local_cache_hit` plus `external_kv_transfer` |
 | vllm:num_preemptions_total | Cumulative number of preemptions. 0 unless fake metrics set it, since the simulator does not preempt requests |
 | vllm:request_success_total | Count of successfully processed requests by `finished_reason`. A request that ended in tool calls counts as `stop`, the reason vLLM's engine finished it with |
 | vllm:request_generation_tokens | Number of generation tokens processed |
-| vllm:generation_tokens_total	 | Total number of generated tokens. |
+| vllm:generation_tokens_total	 | Total number of generated tokens, updated with each token |
 | vllm:request_max_num_generation_tokens | Maximum number of requested generation tokens. Currently same as `vllm:request_generation_tokens` since always only one choice is returned |
 | vllm:e2e_request_latency_seconds | Histogram of end to end request latency in seconds |
 | vllm:request_inference_time_seconds | Histogram of time spent in RUNNING phase for request |
@@ -40,13 +40,13 @@ Currently supported are the following metrics:
 
 As in vLLM, `vllm:request_queue_time_seconds` is observed together with `vllm:e2e_request_latency_seconds` for every finished request, with 0 for a request that a free worker took right away, so the two counts match.
 
-A request is aborted when its response is no longer read: for a streamed HTTP response, at the first failed write to the client, for example after the client disconnected; for a gRPC `Generate` call, when the call is cancelled; and for the other sub-requests of a request (n > 1, a prompt array in `/v1/completions`, or several Decision API questions) when one of them fails. A non-streamed HTTP request runs to completion even if its client disconnects.
+A request is aborted when its response is no longer read: for a streamed HTTP response, at the first failed write to the client, for example after the client disconnected; for a gRPC `Generate` call, when the call is cancelled; and for the other sub-requests of a request (n > 1, a prompt array in `/v1/completions`, or several Decision API questions) when one of them fails. A [mid-stream failure](configuration.md#failure-injection) of type `disconnect`, `error_event` or `stall` aborts a request once a choice has streamed its tokens, while one of type `abort` ends the request as finished, counted in `vllm:request_success_total` with `finished_reason="abort"`. A non-streamed HTTP request runs to completion even if its client disconnects.
 
 A request aborted before a worker starts it is dropped when a worker picks it up. It never enters `vllm:num_requests_running` or the KV cache; if it was queued, it stays in `vllm:num_requests_waiting` until then. None of its latencies are observed.
 
 A request rejected when a worker tokenizes its prompt, for example a prompt over `--max-model-len` or a `min_tokens` above the output token limit, gets its error response but otherwise counts the same way: it never enters `vllm:num_requests_running`, and none of its latencies are observed.
 
-Once a running request is aborted, it stops at once, also during its time-to-first-token, inter-token or image wait: it generates no further tokens, leaves `vllm:num_requests_running` and releases its KV cache blocks. It is counted like a failed request: `vllm:e2e_request_latency_seconds`, `vllm:request_inference_time_seconds` and the queue, prefill, time-to-first-token and inter-token latencies recorded before the abort are observed, while `vllm:request_success_total`, `vllm:prompt_tokens_total`, `vllm:prompt_tokens_by_source_total`, `vllm:prompt_tokens_cached_total`, `vllm:generation_tokens_total`, `vllm:request_prompt_tokens`, `vllm:request_generation_tokens`, `vllm:request_params_max_tokens` and `vllm:request_max_num_generation_tokens` are not updated (`vllm:request_decode_time_seconds` and `vllm:request_time_per_output_token_seconds` are observed only when it is aborted during the image wait).
+Once a running request is aborted, it stops at once, also during its time-to-first-token, inter-token or image wait: it generates no further tokens, leaves `vllm:num_requests_running` and releases its KV cache blocks. It is counted like a failed request: `vllm:e2e_request_latency_seconds`, `vllm:request_inference_time_seconds` and the queue, prefill, time-to-first-token and inter-token latencies recorded before the abort are observed, and the token counters keep the prompt, once its prefill ended, and the tokens generated before the abort, while `vllm:request_success_total`, `vllm:request_prompt_tokens`, `vllm:request_generation_tokens`, `vllm:request_params_max_tokens` and `vllm:request_max_num_generation_tokens` are not updated (`vllm:request_decode_time_seconds` and `vllm:request_time_per_output_token_seconds` are observed only when it is aborted during the image wait).
 
 ## SGLang
 

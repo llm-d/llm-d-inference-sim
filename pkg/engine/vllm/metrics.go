@@ -306,12 +306,44 @@ func (m *vllmMetricsAdapter) OnPrefillStarted(_ metrics.PrefillStarted) {
 // prefill step ended
 // - update prefill time histogram
 // - update TTFT histogram
+// - update the prompt token counters and count the first generated token
 func (m *vllmMetricsAdapter) OnPrefillEnded(ev metrics.PrefillEnded) {
 	if m.fake.Load() != nil {
 		return
 	}
 	common.WriteToChannel(m.reqPrefillTimeChan, metrics.Observation(ev.PrefillDuration), m.logger)
 	common.WriteToChannel(m.ttftChan, metrics.Observation(ev.TimeToFirstToken), m.logger)
+	m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
+	m.countGenerationTokens(ev.GenerationTokens)
+}
+
+// countPromptTokens adds a prompt to the prompt-token counters.
+func (m *vllmMetricsAdapter) countPromptTokens(prompt, cachedPrompt int, doRemotePrefill bool) {
+	promptTokens := float64(prompt)
+	common.WriteToChannel(m.promptTokensTotalChan, metrics.CounterUpdate{Add: &promptTokens}, m.logger)
+
+	// As in vLLM, a remote prefill transfers the prompt tokens that the prefix
+	// cache does not hold, so none are computed locally.
+	uncachedSource := promptSourceLocalCompute
+	if doRemotePrefill {
+		uncachedSource = promptSourceExternalKVTransfer
+	}
+	bySource := map[string]float64{}
+	if cacheHit := float64(cachedPrompt); cacheHit > 0 {
+		bySource[promptSourceLocalCacheHit] = cacheHit
+	}
+	if uncached := float64(prompt - cachedPrompt); uncached > 0 {
+		bySource[uncachedSource] = uncached
+	}
+	common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Add: bySource}, m.logger)
+	if cached := bySource[promptSourceLocalCacheHit] + bySource[promptSourceExternalKVTransfer]; cached > 0 {
+		common.WriteToChannel(m.promptTokensCachedTotalChan, metrics.CounterUpdate{Add: &cached}, m.logger)
+	}
+}
+
+func (m *vllmMetricsAdapter) countGenerationTokens(n int) {
+	tokens := float64(n)
+	common.WriteToChannel(m.generationTokensTotalChan, metrics.CounterUpdate{Add: &tokens}, m.logger)
 }
 
 func (m *vllmMetricsAdapter) OnDecodeStarted(_ metrics.DecodeStarted) {
@@ -319,12 +351,13 @@ func (m *vllmMetricsAdapter) OnDecodeStarted(_ metrics.DecodeStarted) {
 }
 
 // token generated
-// - update tpot and itl histograms
+// - update tpot and itl histograms and count the token
 func (m *vllmMetricsAdapter) OnTokenGenerated(ev metrics.TokenGenerated) {
 	if m.fake.Load() != nil {
 		return
 	}
 	common.WriteToChannel(m.perTokenLatencyChan, metrics.Observation(ev.InterTokenLatency), m.logger)
+	m.countGenerationTokens(1)
 }
 
 // decode ended
@@ -359,31 +392,13 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	}
 	common.WriteToChannel(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason}, m.logger)
 
-	// request finished successfully, update number of prompt and generated tokens
-	// both total and histogram metrics
+	// request finished successfully, observe its number of prompt and generated tokens
 	common.WriteToChannel(m.requestPromptTokensChan, metrics.Observation(float64(ev.PromptTokens)), m.logger)
 	common.WriteToChannel(m.requestGenerationTokensChan, metrics.Observation(float64(ev.GenerationTokens)), m.logger)
-	promptTokens := float64(ev.PromptTokens)
-	generationTokens := float64(ev.GenerationTokens)
-	common.WriteToChannel(m.promptTokensTotalChan, metrics.CounterUpdate{Add: &promptTokens}, m.logger)
-	common.WriteToChannel(m.generationTokensTotalChan, metrics.CounterUpdate{Add: &generationTokens}, m.logger)
-
-	// As in vLLM, a remote prefill transfers the prompt tokens that the prefix
-	// cache does not hold, so none are computed locally.
-	uncachedSource := promptSourceLocalCompute
-	if ev.DoRemotePrefill {
-		uncachedSource = promptSourceExternalKVTransfer
-	}
-	bySource := map[string]float64{}
-	if cacheHit := float64(ev.CachedPromptTokens); cacheHit > 0 {
-		bySource[promptSourceLocalCacheHit] = cacheHit
-	}
-	if uncached := float64(ev.PromptTokens - ev.CachedPromptTokens); uncached > 0 {
-		bySource[uncachedSource] = uncached
-	}
-	common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Add: bySource}, m.logger)
-	if cached := bySource[promptSourceLocalCacheHit] + bySource[promptSourceExternalKVTransfer]; cached > 0 {
-		common.WriteToChannel(m.promptTokensCachedTotalChan, metrics.CounterUpdate{Add: &cached}, m.logger)
+	m.countGenerationTokens(ev.UnreportedTokens)
+	if ev.FinishReason == common.CacheThresholdFinishReason {
+		// The request ended without a prefill, which counts the prompt otherwise.
+		m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
 	}
 
 	// if max_tokens is set, update the request_params_max_tokens histogram
@@ -472,7 +487,7 @@ func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 	m.maxNumGenerationTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.requestParamsMaxTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.promptTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
-	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
+	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfTokens, ctx.Done())
 	m.requestSuccessTotalChan = common.NewChannel[requestSuccessCounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheHitsTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheQueriesTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())

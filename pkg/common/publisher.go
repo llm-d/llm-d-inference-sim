@@ -32,6 +32,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
+// EndpointBinds reports whether a publisher on endpoint binds rather than
+// dials: it binds when endpoint contains "*" or "::", and on ipc:// and
+// inproc:// addresses, and dials any other address, 0.0.0.0 included.
+func EndpointBinds(endpoint string) bool {
+	return strings.Contains(endpoint, "*") || strings.Contains(endpoint, "::") ||
+		strings.HasPrefix(endpoint, "inproc://") || strings.HasPrefix(endpoint, "ipc://")
+}
+
 // ParseEndpointPort splits a ZMQ endpoint string (e.g. "tcp://127.0.0.1:5557")
 // into the prefix up to and including the last colon, and the trailing port
 // number. ok is false if there is no trailing ":<port>".
@@ -96,9 +104,7 @@ func NewPublisher(ctx context.Context, endpoint string) (*Publisher, error) {
 		zmq4.WithDialerRetry(time.Second),
 	)
 
-	// Bind if wildcard present, otherwise dial (mirrors vLLM)
-	if strings.Contains(endpoint, "*") || strings.Contains(endpoint, "::") ||
-		strings.HasPrefix(endpoint, "inproc://") || strings.HasPrefix(endpoint, "ipc://") {
+	if EndpointBinds(endpoint) {
 		log.FromContext(ctx).Info("ZMQ publisher binding", "endpoint", endpoint)
 		if err := socket.Listen(endpoint); err != nil {
 			return nil, fmt.Errorf("failed to bind ZMQ publisher: %w", err)

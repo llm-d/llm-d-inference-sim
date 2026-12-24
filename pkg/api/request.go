@@ -136,6 +136,10 @@ type Request interface {
 	CacheThresholdFinishReason() bool
 	// SetCacheThresholdFinishReason sets cacheThresholdFinishReason
 	SetCacheThresholdFinishReason(bool)
+	// AcceptsStreamFailure reports whether a mid-stream failure can be injected
+	// into the request when it is streamed. Only true for chat and text
+	// completions.
+	AcceptsStreamFailure() bool
 	// SetSendImage records whether an image will be emitted with this response.
 	// Only meaningful for chat completions in omni mode; no-op for all other request types.
 	SetSendImage(bool)
@@ -154,6 +158,25 @@ type Request interface {
 	// it. Call it before Unmarshal, which reads the field only when it is used.
 	// Requests that do not read the field ignore it.
 	SetUsesForwardedPromptTokenIDs(bool)
+	// SetStreamFailure records the mid-stream failure injected into this
+	// request. Only meaningful for chat and text completions; no-op for all
+	// other request types.
+	SetStreamFailure(*StreamFailure)
+	// StreamFailure returns the mid-stream failure injected into this request,
+	// or nil when there is none.
+	StreamFailure() *StreamFailure
+}
+
+// StreamFailure is a failure injected into a streamed response once a choice
+// has streamed AfterTokens tokens.
+type StreamFailure struct {
+	// Type is the failure type, one of common.ValidStreamFailureTypes.
+	Type string
+	// AfterTokens is the number of tokens a choice streams before it fails.
+	AfterTokens int
+	// HeaderValue is the X-Stream-Failure value the failure came from, empty
+	// for a failure drawn from the configuration.
+	HeaderValue string
 }
 
 // baseRequest contains base completions request related information
@@ -205,6 +228,8 @@ type baseCompletionsRequest struct {
 	// cacheThresholdFinishReason is a boolean value extracted from the request's HTTP header,
 	//  when true, forces a cache_threshold finish reason
 	cacheThresholdFinishReason bool
+	// streamFailure is the mid-stream failure injected into this request, or nil.
+	streamFailure *StreamFailure
 	// N is the number of completion choices to generate for each prompt.
 	// Optional and defaults to 1.
 	N *int `json:"n,omitempty"`
@@ -410,6 +435,16 @@ func (b *baseRequest) CacheThresholdFinishReason() bool {
 func (b *baseRequest) SetCacheThresholdFinishReason(value bool) {
 }
 
+// AcceptsStreamFailure returns false: a mid-stream failure is not injected
+// into this request
+func (b *baseRequest) AcceptsStreamFailure() bool {
+	return false
+}
+
+func (b *baseRequest) SetStreamFailure(*StreamFailure) {}
+
+func (b *baseRequest) StreamFailure() *StreamFailure { return nil }
+
 // TokenizedPrompt returns the tokenized prompt
 func (b *baseRequest) TokenizedPrompt() *Tokenized {
 	return b.tokenizedPrompt
@@ -482,6 +517,20 @@ func (b *baseCompletionsRequest) CacheThresholdFinishReason() bool {
 // SetCacheThresholdFinishReason sets cacheThresholdFinishReason
 func (b *baseCompletionsRequest) SetCacheThresholdFinishReason(value bool) {
 	b.cacheThresholdFinishReason = value
+}
+
+// AcceptsStreamFailure returns true: a streamed chat or text completion can
+// fail mid-stream
+func (b *baseCompletionsRequest) AcceptsStreamFailure() bool {
+	return true
+}
+
+func (b *baseCompletionsRequest) SetStreamFailure(failure *StreamFailure) {
+	b.streamFailure = failure
+}
+
+func (b *baseCompletionsRequest) StreamFailure() *StreamFailure {
+	return b.streamFailure
 }
 
 // ChatCompletionsRequest defines structure of /chat/completions request

@@ -200,6 +200,20 @@ func TestStopSignalWhileServingExitsZero(t *testing.T) {
 	}
 }
 
+func TestDeprecatedSettingIsWarnedAboutOnce(t *testing.T) {
+	port := freePort(t)
+	s := startSimulator(t, fmt.Sprintf("--port=%d", port), "--zmq-topic=t")
+	waitReady(t, s, port)
+	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	s.exitCode(t)
+	const warning = "Deprecated settings in use: zmq-topic. Use kv-events-config instead."
+	if out := s.out.String(); strings.Count(out, warning) != 1 {
+		t.Fatalf("want one warning about zmq-topic\n%s", out)
+	}
+}
+
 func TestRunRanksKeepsAFailureThatPrecedesTheStop(t *testing.T) {
 	ctx, signal := context.WithCancel(context.Background())
 	draining, release := make(chan struct{}), make(chan struct{})

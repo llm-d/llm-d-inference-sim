@@ -128,4 +128,58 @@ var _ = Describe("Failures", func() {
 			}
 		})
 	})
+
+	Describe("getStreamFailure", func() {
+		It("should inject nothing, and draw nothing, at rate 0", func() {
+			random := common.NewRandom(7, 0)
+			Expect(getStreamFailure(&common.Configuration{StreamFailureAfterTokens: 1}, random)).To(BeNil())
+			Expect(random.RandomInt(0, 1000)).To(Equal(common.NewRandom(7, 0).RandomInt(0, 1000)))
+		})
+
+		It("should draw from all types when none are configured", func() {
+			config := &common.Configuration{StreamFailureInjectionRate: 100, StreamFailureAfterTokens: 3}
+			random := common.NewRandom(7, 0)
+			seen := map[string]bool{}
+			for range 200 {
+				failure := getStreamFailure(config, random)
+				Expect(failure).NotTo(BeNil())
+				Expect(failure.AfterTokens).To(Equal(3))
+				seen[failure.Type] = true
+			}
+			Expect(seen).To(HaveLen(len(common.ValidStreamFailureTypes)))
+		})
+
+		It("should draw only the configured types and a token count in the configured range", func() {
+			config := &common.Configuration{
+				StreamFailureInjectionRate:  100,
+				StreamFailureTypes:          []string{common.StreamFailureTypeStall},
+				StreamFailureAfterTokens:    2,
+				StreamFailureAfterTokensMax: 5,
+			}
+			random := common.NewRandom(7, 0)
+			counts := map[int]bool{}
+			for range 200 {
+				failure := getStreamFailure(config, random)
+				Expect(failure.Type).To(Equal(common.StreamFailureTypeStall))
+				Expect(failure.AfterTokens).To(BeNumerically(">=", 2))
+				Expect(failure.AfterTokens).To(BeNumerically("<=", 5))
+				counts[failure.AfterTokens] = true
+			}
+			Expect(counts).To(HaveLen(4))
+		})
+
+		It("should draw the same failures for the same seed", func() {
+			config := &common.Configuration{StreamFailureInjectionRate: 50, StreamFailureAfterTokens: 1,
+				StreamFailureAfterTokensMax: 10}
+			draw := func() []*api.StreamFailure {
+				random := common.NewRandom(100, 0)
+				failures := make([]*api.StreamFailure, 0, 20)
+				for range 20 {
+					failures = append(failures, getStreamFailure(config, random))
+				}
+				return failures
+			}
+			Expect(draw()).To(Equal(draw()))
+		})
+	})
 })
