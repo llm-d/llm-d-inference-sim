@@ -98,8 +98,9 @@ func NewPublisher(ctx context.Context, endpoint string) (*Publisher, error) {
 	socket := zmq4.NewPub(ctx,
 		// -1 means try forever
 		zmq4.WithDialerMaxRetries(-1),
-		// reconnect if server restarts
-		zmq4.WithAutomaticReconnect(true),
+		// reconnect if server restarts; dial mode only, because a bound socket would
+		// dial its own endpoint on every lost connection and can deadlock
+		zmq4.WithAutomaticReconnect(!EndpointBinds(endpoint)),
 		// wait 1s between attempts
 		zmq4.WithDialerRetry(time.Second),
 	)

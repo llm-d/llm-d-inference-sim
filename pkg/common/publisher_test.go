@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"net"
 	"sync/atomic"
 
 	"time"
@@ -269,6 +270,47 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+	})
+
+	It("should serve a new subscriber after a connection closes before the handshake", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		freePort, err := FreeTCPPort()
+		Expect(err).NotTo(HaveOccurred())
+		endpoint := fmt.Sprintf("tcp://*:%d", freePort)
+
+		pub, err := NewPublisher(ctx, endpoint)
+		Expect(err).NotTo(HaveOccurred())
+		// nolint
+		defer pub.Close()
+
+		// like a TCP probe, connect and close without a ZMTP greeting
+		probe, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", freePort))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(probe.Close()).To(Succeed())
+
+		sub := NewSub(ctx)
+		// nolint
+		defer sub.Close()
+
+		connected := make(chan error, 1)
+		go func() { connected <- sub.Dial(endpoint) }()
+		Eventually(connected, 5*time.Second).Should(Receive(BeNil()))
+		Expect(sub.SetOption(zmq4.OptionSubscribe, topic)).To(Succeed())
+
+		received := make(chan zmq4.Msg, 1)
+		go func() {
+			if msg, err := sub.Recv(); err == nil {
+				received <- msg
+			}
+		}()
+		// an event published before the subscription arrives is dropped
+		Eventually(func(g Gomega) {
+			_, _, err := pub.PublishEvent(ctx, topic, data)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(received).To(Receive())
+		}, 5*time.Second, 50*time.Millisecond).Should(Succeed())
 	})
 
 	It("should connect to zmq listener after delay", func() {
