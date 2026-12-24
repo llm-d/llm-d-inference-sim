@@ -960,3 +960,141 @@ var _ = Describe("Text completions logprobs text_offset", func() {
 		Entry("streaming", true),
 	)
 })
+
+type usageTestReqCtx struct {
+	endpoint.RequestContext
+	req endpoint.Request
+}
+
+func (r usageTestReqCtx) Request() endpoint.Request { return r.req }
+
+type usageTestRespCtx struct {
+	cachedPromptRespCtx
+	reqCtx endpoint.RequestContext
+}
+
+func (r *usageTestRespCtx) RequestContext() endpoint.RequestContext { return r.reqCtx }
+func (r *usageTestRespCtx) SendUsageData() bool                     { return true }
+func (r *usageTestRespCtx) CreationTime() int64                     { return 1 }
+func (r *usageTestRespCtx) TopLogprobs() *int                       { return nil }
+func (r *usageTestRespCtx) ReturnTokenIDs() bool                    { return false }
+
+var _ = Describe("Array prompt cached token usage aggregation", func() {
+	makeChoiceCtx := func(reqID string, promptTokens, completionTokens int, cached *int) *usageTestRespCtx {
+		req := &endpoint.TextCompletionsRequest{}
+		req.SetRequestID(reqID)
+		u := api.Usage{
+			PromptTokens:     promptTokens,
+			CompletionTokens: completionTokens,
+			TotalTokens:      promptTokens + completionTokens,
+		}
+		if cached != nil {
+			u.PromptTokensDetails = &api.PromptTokensDetails{CachedTokens: *cached}
+		}
+		return &usageTestRespCtx{
+			cachedPromptRespCtx: cachedPromptRespCtx{usage: u},
+			reqCtx:              usageTestReqCtx{req: req},
+		}
+	}
+
+	intPtr := func(v int) *int { return &v }
+
+	DescribeTable("aggregates cached_tokens once per unique prompt across JSON and SSE",
+		func(prompts []struct {
+			id           string
+			promptTokens int
+			cached       *int
+		}, n int, wantPrompt, wantCompletion int, wantCached *int) {
+			contexts := make([]endpoint.ResponseContext, 0, n*len(prompts))
+			tokens := make([]api.Tokenized, 0, n*len(prompts))
+			var firstDetails *api.PromptTokensDetails
+			firstOrigCached := -1
+			for _, p := range prompts {
+				for range n {
+					rc := makeChoiceCtx(p.id, p.promptTokens, 2, p.cached)
+					if firstDetails == nil && rc.usage.PromptTokensDetails != nil {
+						firstDetails = rc.usage.PromptTokensDetails
+						firstOrigCached = firstDetails.CachedTokens
+					}
+					contexts = append(contexts, rc)
+					tokens = append(tokens, api.Tokenized{Strings: []string{"a", "b"}})
+				}
+			}
+
+			builder := &textComplHTTPRespBuilder{transport: fakeTransport{}}
+			fullResp := builder.createResponse(contexts, tokens).(*api.TextCompletionsResponse)
+			sseChunk := builder.createUsageChunk(contexts).(*jsonDataChunk)
+			sseResp := sseChunk.data.(*api.TextCompletionsResponse)
+
+			for _, usage := range []*api.Usage{fullResp.Usage, sseResp.Usage} {
+				Expect(usage).NotTo(BeNil())
+				Expect(usage.PromptTokens).To(Equal(wantPrompt))
+				Expect(usage.CompletionTokens).To(Equal(wantCompletion))
+				Expect(usage.TotalTokens).To(Equal(wantPrompt + wantCompletion))
+				if wantCached == nil {
+					Expect(usage.PromptTokensDetails).To(BeNil())
+				} else {
+					Expect(usage.PromptTokensDetails).NotTo(BeNil())
+					Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(*wantCached))
+				}
+			}
+			if firstDetails != nil {
+				Expect(firstDetails.CachedTokens).To(Equal(firstOrigCached), "must not mutate choice UsageData")
+			}
+		},
+		Entry("cold then warm prompt",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(0)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("warm then cold prompt",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+				{id: "req-a", promptTokens: 24, cached: intPtr(0)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("two warm prompts",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(8)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(24)),
+		Entry("two warm prompts with n=2 counts each prompt once",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(8)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 2, 48, 8, intPtr(24)),
+		Entry("nil then warm prompt details",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: nil},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("all nil prompt details preserves nil",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: nil},
+				{id: "req-b", promptTokens: 24, cached: nil},
+			}, 1, 48, 4, nil),
+	)
+})

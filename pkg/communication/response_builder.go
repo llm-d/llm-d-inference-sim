@@ -134,8 +134,11 @@ func aggregateUsage(respCtxPerChoice []endpoint.ResponseContext) *api.Usage {
 		if !seenIDs[id] {
 			seenIDs[id] = true
 			agg.PromptTokens += u.PromptTokens
-			if u.PromptTokensDetails != nil && agg.PromptTokensDetails == nil {
-				agg.PromptTokensDetails = u.PromptTokensDetails
+			if details := u.PromptTokensDetails; details != nil {
+				if agg.PromptTokensDetails == nil {
+					agg.PromptTokensDetails = &api.PromptTokensDetails{}
+				}
+				agg.PromptTokensDetails.CachedTokens += details.CachedTokens
 			}
 		}
 	}
