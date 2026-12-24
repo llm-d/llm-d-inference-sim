@@ -39,11 +39,12 @@ var matchedStopNull = json.RawMessage("null")
 const objectError = "error"
 
 // BindHTTP registers the sglang-specific HTTP routes on r, on top of the common
-// routes comm's own HTTP server already registers. sglang's native routes
-// (/generate, /get_model_info, /get_server_info, /flush_cache, /ready) are not
+// routes comm's own HTTP server already registers. sglang's other native routes
+// (/get_model_info, /get_server_info, /flush_cache, /ready) are not
 // simulated. Readiness is therefore probed at the core's /health/ready,
 // not at sglang's /ready.
 func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communication) {
+	r.POST(communication.SGLangGenerateRoute, handleGenerate(comm))
 	handle := comm.DecisionHandler(newSystemOneProtocol, writeSystemOneParseError)
 	r.POST("/v1/systemone", func(ctx *fasthttp.RequestCtx) {
 		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
@@ -102,11 +103,11 @@ const (
 	unavailableStreamErrorType = "SERVICE_UNAVAILABLE"
 )
 
-// ErrorBody frames err the way sglang does on a route of this family. Each of the
-// three is framed by its own helper upstream, and no two agree: the OpenAI-shaped
-// routes put the error's fields at the top level, the Responses API nests them
-// under an "error" key and spells every type the same way, and the Messages API
-// answers in the Anthropic envelope.
+// ErrorBody frames err the way sglang does on a route of this family. No two
+// families agree: the OpenAI-shaped routes put the error's fields at the top
+// level, the Responses API nests them under an "error" key and spells every type
+// the same way, the Messages API answers in the Anthropic envelope, and
+// /generate is framed by generateErrorBody.
 func (Engine) ErrorBody(err api.Error, route api.ErrorRoute) any {
 	switch route {
 	case api.ErrorRouteMessages:
@@ -114,6 +115,8 @@ func (Engine) ErrorBody(err api.Error, route api.ErrorRoute) any {
 	case api.ErrorRouteResponses:
 		err.Type = responsesErrorType
 		return wrappedErrorBody[api.Error]{Error: err}
+	case api.ErrorRouteGenerate:
+		return generateErrorBody(err)
 	default:
 		if err.Code == fasthttp.StatusServiceUnavailable {
 			err.Type = unavailableErrorType
@@ -132,6 +135,8 @@ func (Engine) StreamErrorBody(err api.Error, route api.ErrorRoute) any {
 		return messagesErrorBody(err)
 	case api.ErrorRouteResponses:
 		return wrappedErrorBody[api.Error]{Error: err}
+	case api.ErrorRouteGenerate:
+		return generateStreamErrorBody(err)
 	default:
 		if err.Code == fasthttp.StatusServiceUnavailable {
 			err.Type = unavailableStreamErrorType
@@ -193,8 +198,12 @@ func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }
 
 // StreamErrorInBand is true for a 503 on the chat and text completion routes:
 // sglang answers a streaming request its scheduler aborted with a 200 whose
-// only frame is the error.
+// only frame is the error. /generate also answers a request it rejects for its
+// content that way.
 func (Engine) StreamErrorInBand(err api.Error, route api.ErrorRoute) bool {
+	if route == api.ErrorRouteGenerate {
+		return err.Code == fasthttp.StatusBadRequest || err.Code == fasthttp.StatusServiceUnavailable
+	}
 	return route == api.ErrorRouteDefault && err.Code == fasthttp.StatusServiceUnavailable
 }
 
@@ -238,10 +247,18 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 // data-parallel rank of each series under.
 func (Engine) DataParallelRankLabel() string { return "dp_rank" }
 
-// DataParallelRankRoutes lists the routes on which sglang reads the rank
-// header.
+// DataParallelRankRoutes lists the routes on which sglang reads a rank.
 func (Engine) DataParallelRankRoutes() []string {
-	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses"}
+	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", communication.SGLangGenerateRoute}
+}
+
+// DataParallelRank reads the rank header on the OpenAI routes. /generate does
+// not read that header.
+func (Engine) DataParallelRank(route string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error) {
+	if route == communication.SGLangGenerateRoute {
+		return generateDataParallelRank(req, cfg), nil
+	}
+	return communication.RankFromHeader(req, cfg.DPSize)
 }
 
 // ChatReasoningUsage is true: sglang puts the reasoning-token count in every

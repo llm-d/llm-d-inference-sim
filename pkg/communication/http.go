@@ -73,6 +73,10 @@ const (
 	messagesRenderRoute = messagesRoute + "/render"
 )
 
+// SGLangGenerateRoute is SGLang's native generation route, which frames its
+// errors its own way.
+const SGLangGenerateRoute = "/generate"
+
 // chatCompletionsRoute is the only route whose responses carry a reasoning
 // prefix, so it is also the only one that reads X-Reasoning-Percentage.
 const chatCompletionsRoute = "/v1/chat/completions"
@@ -196,6 +200,19 @@ func (c *Communication) HandleMessages(ctx *fasthttp.RequestCtx) {
 // HandleGenerate http handler for /inference/v1/generate
 func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 	c.handleHTTP(&endpoint.GenerateRequest{}, &generateHTTPRespBuilder{}, ctx)
+}
+
+// HandleSGLangGenerate http handler for SGLang's native /generate. rankOverride,
+// when not nil, replaces the routed_dp_rank of the body.
+func (c *Communication) HandleSGLangGenerate(ctx *fasthttp.RequestCtx, rankOverride *int) {
+	cfg := c.runtime.Config()
+	req := &endpoint.SGLangGenerateRequest{Ranks: 1, RankOverride: rankOverride}
+	respBuilder := &sglangGenerateHTTPRespBuilder{}
+	if cfg.DPSinglePort && cfg.DPSize > 1 {
+		req.Ranks = cfg.DPSize
+		respBuilder.dpRank = &cfg.Rank
+	}
+	c.handleHTTP(req, respBuilder, ctx)
 }
 
 // DecisionHandler shares request execution while the engine owns the response format.
@@ -472,6 +489,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
+		if route := errorRoute(path); !errInjected && req.IsStream() &&
+			c.transport.StreamErrorInBand(*err, route) {
+			c.sendErrorStream(ctx, route, respBuilder, err)
+			return
+		}
 		c.sendError(ctx, err, errInjected)
 		return
 	}
@@ -575,6 +597,16 @@ func (c *Communication) sendStreamErrorAndDone(route api.ErrorRoute, w *bufio.Wr
 	}
 }
 
+// sendErrorStream answers a streaming request that failed before it was queued
+// with a stream of the error alone.
+func (c *Communication) sendErrorStream(ctx *fasthttp.RequestCtx, route api.ErrorRoute, respBuilder responseBuilder,
+	err *api.Error) {
+	c.logger.Error(nil, err.Message)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	c.sendStreamErrorAndDone(route, bufio.NewWriter(ctx.Response.BodyWriter()), respBuilder, err)
+}
+
 // errorBody returns the body of an error response to the request in ctx. The
 // Messages and Responses APIs each frame an error their own way whatever the
 // engine, so the route selects the family and the engine fills it in.
@@ -595,6 +627,8 @@ func errorRoute(path string) api.ErrorRoute {
 		return api.ErrorRouteMessages
 	case strings.HasPrefix(path, responsesRoute):
 		return api.ErrorRouteResponses
+	case path == SGLangGenerateRoute:
+		return api.ErrorRouteGenerate
 	default:
 		return api.ErrorRouteDefault
 	}

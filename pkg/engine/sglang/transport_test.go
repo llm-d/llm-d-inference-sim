@@ -54,6 +54,9 @@ var _ = Describe("error bodies", func() {
 		// The Anthropic envelope, which has no field for the param or the status.
 		Entry("the Messages API", api.ErrorRouteMessages, badRequest,
 			`{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`),
+		Entry("/generate", api.ErrorRouteGenerate, badRequest, `{"error":{"message":"bad request"}}`),
+		Entry("/generate, on a 503", api.ErrorRouteGenerate, unavailable,
+			`{"object":"error","message":"queue is full","type":"503","param":null,"code":503}`),
 	)
 
 	DescribeTable("should frame a streaming frame",
@@ -72,6 +75,12 @@ var _ = Describe("error bodies", func() {
 			`{"error":{"message":"bad request","type":"BadRequestError","param":null,"code":400}}`),
 		Entry("the Messages API", api.ErrorRouteMessages, badRequest,
 			`{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`),
+		Entry("/generate", api.ErrorRouteGenerate, badRequest,
+			`{"error":{"message":"bad request","type":"invalid_request_error","code":400,"retryable":false}}`),
+		// The scheduler's abort is an output event, not an error frame.
+		Entry("/generate, on a 503", api.ErrorRouteGenerate, unavailable,
+			`{"text":"","output_ids":[],"meta_info":{"finish_reason":`+
+				`{"type":"abort","message":"queue is full","status_code":503,"err_type":null}}}`),
 	)
 
 	// On /v1/messages the type is drawn from Anthropic's own vocabulary rather
@@ -117,6 +126,9 @@ var _ = Describe("full waiting queue", func() {
 		Entry("a 503 on the Messages API", 503, api.ErrorRouteMessages, false),
 		Entry("a 400 on an OpenAI-shaped route", 400, api.ErrorRouteDefault, false),
 		Entry("a 500 on an OpenAI-shaped route", 500, api.ErrorRouteDefault, false),
+		Entry("a 503 on /generate", 503, api.ErrorRouteGenerate, true),
+		Entry("a 400 on /generate", 400, api.ErrorRouteGenerate, true),
+		Entry("a 500 on /generate", 500, api.ErrorRouteGenerate, false),
 	)
 })
 

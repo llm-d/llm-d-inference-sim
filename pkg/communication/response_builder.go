@@ -1239,6 +1239,73 @@ func (*generateHTTPRespBuilder) sendFinishReasonWithTokens() bool { return true 
 
 var _ responseBuilder = (*generateHTTPRespBuilder)(nil)
 
+// sglangGenerateHTTPRespBuilder implements responseBuilder for SGLang's native /generate.
+type sglangGenerateHTTPRespBuilder struct {
+	baseRespBuilder
+	// dpRank is the serving rank, nil without data parallelism
+	dpRank *int
+	// streamed is the output streamed so far, which every event repeats
+	streamed api.Tokenized
+}
+
+func (b *sglangGenerateHTTPRespBuilder) output(respCtx endpoint.ResponseContext, tokens *api.Tokenized,
+	finishReason *string) *api.SGLangGenerateResponse {
+	outputIDs := tokens.Tokens
+	if outputIDs == nil {
+		outputIDs = []uint32{}
+	}
+	return &api.SGLangGenerateResponse{
+		Text:      strings.Join(tokens.Strings, ""),
+		OutputIDs: outputIDs,
+		MetaInfo: api.SGLangGenerateMetaInfo{
+			ID:               respCtx.RequestID(),
+			FinishReason:     sglangFinishReason(finishReason, tokens.Length()),
+			PromptTokens:     respCtx.UsageData().PromptTokens,
+			CompletionTokens: tokens.Length(),
+			CachedTokens:     respCtx.NumberCachedPromptTokens(),
+			DPRank:           b.dpRank,
+		},
+	}
+}
+
+// sglangFinishReason returns finishReason as the object SGLang reports for an
+// output of length tokens, or nil for an output that has not finished.
+func sglangFinishReason(finishReason *string, length int) any {
+	switch {
+	case finishReason == nil:
+		return nil
+	case *finishReason == common.LengthFinishReason:
+		return api.SGLangFinishLength{Type: *finishReason, Length: length}
+	default:
+		return api.SGLangFinishStop{Type: *finishReason}
+	}
+}
+
+func (b *sglangGenerateHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
+	tokens []api.Tokenized) any {
+	return b.output(respCtxPerChoice[0], &tokens[0], respCtxPerChoice[0].FinishReason())
+}
+
+func (*sglangGenerateHTTPRespBuilder) createUsageChunk([]endpoint.ResponseContext) sseChunk {
+	return nil
+}
+
+func (b *sglangGenerateHTTPRespBuilder) createChunk(respCtx endpoint.ResponseContext, tokens *api.Tokenized,
+	_ *api.ToolCall, _ string, finishReason *string, _ int) sseChunk {
+	if tokens != nil {
+		b.streamed.Append(*tokens)
+	}
+	return &jsonDataChunk{data: b.output(respCtx, &b.streamed, finishReason)}
+}
+
+func (*sglangGenerateHTTPRespBuilder) createLastChunk(endpoint.ResponseContext, string, int) sseChunk {
+	return nil
+}
+
+func (*sglangGenerateHTTPRespBuilder) sendFinishReasonWithTokens() bool { return true }
+
+var _ responseBuilder = (*sglangGenerateHTTPRespBuilder)(nil)
+
 // messagesHTTPRespBuilder implements responseBuilder for /v1/messages (Anthropic Messages API).
 type messagesHTTPRespBuilder struct {
 	baseRespBuilder

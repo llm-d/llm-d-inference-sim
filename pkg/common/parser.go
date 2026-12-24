@@ -297,7 +297,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.DPSize, "data-parallel-size", config.DPSize, "Number of ranks to run")
 	f.IntVar(&config.Rank, "data-parallel-rank", config.Rank, "The rank when running each rank in a process. If set, data-parallel-size is ignored")
-	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, picking each request's rank from its x-data-parallel-rank header")
+	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, sending each request to the rank it names")
 
 	f.StringVar(&config.Dataset.DatasetPath, "dataset-path", config.Dataset.DatasetPath, "Local path to the sqlite db file for response generation from a dataset")
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")

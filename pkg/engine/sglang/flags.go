@@ -87,7 +87,7 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, and the fake-metrics flags. LoRA is not among them: its
+// defaults to off, the request header overrides, and the fake-metrics flags. LoRA is not among them: its
 // flags are spelled per engine, so this engine registers none until it has its
 // own.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
@@ -117,6 +117,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"Number of tokens in a KV-cache page, the block size of the simulated KV cache")
 	common.AddToggle(f, &cfg.EnableMetrics,
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
+
+	f.BoolVar(&cfg.EnableRequestHeaderOverrides, headerOverridesFlag, cfg.EnableRequestHeaderOverrides,
+		"Let the x-override-routed-dp-rank header replace routed_dp_rank on /generate")
 
 	if fakeMetricsStrings != nil {
 		if len(fakeMetricsStrings) == 0 {
@@ -198,7 +201,7 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 }
 
 // claimYAMLKeys reads this engine's own flat config-file keys out of a config
-// file's raw tree: the two toggles whose flags BindFlags registers, page-size,
+// file's raw tree: the three booleans whose flags BindFlags registers, page-size,
 // and the fake-metrics block. rawYAML is nil when no --config file was given;
 // indexing and deleting a nil map are both no-ops.
 //
@@ -210,6 +213,10 @@ func claimYAMLKeys(cfg *common.Configuration, rawYAML map[string]any) error {
 		return err
 	}
 	if err := claimBool(rawYAML, "enable-metrics", &cfg.EnableMetrics); err != nil {
+		return err
+	}
+
+	if err := claimBool(rawYAML, headerOverridesFlag, &cfg.EnableRequestHeaderOverrides); err != nil {
 		return err
 	}
 

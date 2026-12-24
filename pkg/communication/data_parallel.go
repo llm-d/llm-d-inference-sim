@@ -33,18 +33,34 @@ import (
 
 const (
 	// DataParallelRankHeader names the rank that serves a request when
-	// several ranks share one port, as vLLM and sglang read it.
+	// several ranks share one port, as vLLM and sglang's OpenAI routes read it.
 	DataParallelRankHeader = "x-data-parallel-rank"
 	// ServedDataParallelRankHeader carries the rank that served an inference response
 	// when several ranks share one port.
 	ServedDataParallelRankHeader = "x-inference-dp-rank"
 )
 
+// RankFromHeader returns the rank that DataParallelRankHeader names, one of
+// ranks, or nil without the header.
+func RankFromHeader(req *fasthttp.Request, ranks int) (*int, *api.Error) {
+	value := req.Header.Peek(DataParallelRankHeader)
+	if len(value) == 0 {
+		return nil, nil
+	}
+	rank, err := strconv.Atoi(string(value))
+	if err != nil || rank < 0 || rank >= ranks {
+		apiErr := api.NewError(fmt.Sprintf("%s %q is not a data-parallel rank in 0..%d",
+			DataParallelRankHeader, value, ranks-1), fasthttp.StatusBadRequest, nil)
+		return nil, &apiErr
+	}
+	return &rank, nil
+}
+
 // rankDispatcher sends a request on one of the engine's rank routes to the
-// rank its DataParallelRankHeader names, or to the ranks in turn without the
-// header. Every other request goes to rank 0, whose handlers apply state
-// changes to every rank. /metrics returns the series of every rank, each
-// labelled with its rank.
+// rank the engine reads from it, or to the ranks in turn when it names none.
+// Every other request goes to rank 0, whose handlers apply state changes to
+// every rank. /metrics returns the series of every rank, each labelled with its
+// rank.
 func (c *Communication) rankDispatcher(transport Transport) fasthttp.RequestHandler {
 	rankRoutes := make(map[string]bool)
 	for _, route := range transport.DataParallelRankRoutes() {
@@ -69,23 +85,20 @@ func (c *Communication) rankDispatcher(transport Transport) fasthttp.RequestHand
 			metrics(ctx)
 			return
 		}
-		if !ctx.IsPost() || !rankRoutes[string(ctx.Path())] {
+		route := string(ctx.Path())
+		if !ctx.IsPost() || !rankRoutes[route] {
 			handlers[0](ctx)
 			return
 		}
-		value := ctx.Request.Header.Peek(DataParallelRankHeader)
-		if len(value) == 0 {
+		rank, err := transport.DataParallelRank(route, &ctx.Request, c.runtime.Config())
+		switch {
+		case err != nil:
+			c.sendError(ctx, err, false)
+		case rank == nil:
 			handlers[(next.Add(1)-1)%uint64(len(handlers))](ctx)
-			return
+		default:
+			handlers[*rank](ctx)
 		}
-		rank, err := strconv.Atoi(string(value))
-		if err != nil || rank < 0 || rank >= len(handlers) {
-			errToSend := api.NewError(fmt.Sprintf("%s %q is not a data-parallel rank in 0..%d",
-				DataParallelRankHeader, value, len(handlers)-1), fasthttp.StatusBadRequest, nil)
-			c.sendError(ctx, &errToSend, false)
-			return
-		}
-		handlers[rank](ctx)
 	}
 }
 

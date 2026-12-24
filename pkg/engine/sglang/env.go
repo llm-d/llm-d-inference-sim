@@ -16,10 +16,42 @@ limitations under the License.
 
 package sglang
 
-import "github.com/llm-d/llm-d-inference-sim/pkg/common"
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+)
+
+const (
+	// headerOverridesEnv is read when the headerOverridesFlag flag is not
+	// passed; see configuration precedence in the docs.
+	headerOverridesEnv  = "SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES"
+	headerOverridesFlag = "enable-request-header-overrides"
+)
 
 // ApplyEnv applies this engine's own environment-variable settings to cfg.
-// Called after the flags have been parsed and before validation. This engine
-// reads no environment variables of its own; the ones the simulator core reads
-// are applied by the caller.
-func (Engine) ApplyEnv(*common.Configuration, func(flag string) bool) {}
+// Called after the flags have been parsed and before validation. An invalid
+// value is reported by ValidateConfig.
+func (Engine) ApplyEnv(cfg *common.Configuration, changed func(flag string) bool) {
+	if enabled, set, err := headerOverridesFromEnv(); err == nil && set && !changed(headerOverridesFlag) {
+		cfg.EnableRequestHeaderOverrides = enabled
+	}
+}
+
+// headerOverridesFromEnv parses headerOverridesEnv the way sglang parses a
+// boolean variable, which takes an empty value as unset.
+func headerOverridesFromEnv() (enabled, set bool, err error) {
+	value := os.Getenv(headerOverridesEnv)
+	switch strings.ToLower(value) {
+	case "":
+		return false, false, nil
+	case "true", "1", "yes", "y", "on":
+		return true, true, nil
+	case "false", "0", "no", "n", "off":
+		return false, true, nil
+	default:
+		return false, false, fmt.Errorf("invalid value for %s: %q is not a valid boolean value", headerOverridesEnv, value)
+	}
+}
