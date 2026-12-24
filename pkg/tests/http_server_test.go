@@ -1086,23 +1086,24 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		//nolint
 		defer sub.Close()
 
+		var requests backgroundRequests
 		// Send a request, check that a kv event BlockStored was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err := sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(0))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep and check that AllBlocksCleared event was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		_, _, allCleared := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(1))
@@ -1111,7 +1112,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		resp, err := client.Post("http://localhost/wake_up", "", nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -1122,22 +1123,22 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that in sleep mode the kv cache was disabled.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(2))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep again and wait for AllBlocksCleared
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
@@ -1154,7 +1155,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		// Now wake up the cache
 		resp, err = client.Post("http://localhost/wake_up?tags=kv_cache", "", nil)
@@ -1166,14 +1167,15 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that the kv cache was disabled after waking up with weights.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(4))
 		Expect(storedCount).To(Equal(1))
+		requests.Wait()
 	})
 
 	It("Should stay asleep until every tag is woken up", func() {
