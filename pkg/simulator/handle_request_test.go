@@ -311,6 +311,24 @@ var _ = Describe("simulateResponseProcessing", func() {
 		Expect(bus.PrefillEnded.Channel).To(BeEmpty())
 	})
 
+	It("reports the prompt tokens of a remote prefill when prefill starts", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		local := newTextCompletionsRequestWithChoices("local", 1)
+		remote := newTextCompletionsRequestWithChoices("remote", 1)
+		remote.KVParams = &api.KVTransferParams{DoRemotePrefill: true}
+		for _, step := range []struct {
+			req    *endpoint.TextCompletionsParsedRequest
+			tokens int
+		}{{local, 0}, {remote, 1}} {
+			_, _, completed := startProcessing(sim, context.Background(), step.req)
+			Eventually(completed).Should(Receive())
+			var started metrics.PrefillStarted
+			Expect(bus.PrefillStarted.Channel).To(Receive(&started))
+			Expect(started.RemotePrefillTokens).To(Equal(step.tokens), step.req.RequestID)
+		}
+	})
+
 	It("does not start prefill for a response abandoned after request validation", func() {
 		sim := newHandleRequestTestSim(context.Background(), 1)
 		bus := useUnreadMetricsBus(sim)

@@ -954,6 +954,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "fake metrics prefix-cache-hits cannot exceed prefix-cache-queries",
 		},
 		{
+			name: "invalid fake metrics: external-prefix-cache-hits without external-prefix-cache-queries",
+			args: []string{"cmd", "--fake-metrics", "{\"external-prefix-cache-hits\":100}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics external-prefix-cache-hits and external-prefix-cache-queries must be specified together",
+		},
+		{
 			name: "invalid fake metrics: negative prompt-tokens-by-source",
 			args: []string{"cmd", "--fake-metrics", "{\"prompt-tokens-by-source\":{\"local_compute\":-1}}",
 				"--config", "../../../manifests/vllm-config.yaml"},
@@ -1869,7 +1875,7 @@ fake-metrics:
 		Expect(fakeMetrics.TotalGenerationTokens).To(HaveValue(BeEquivalentTo(567)))
 	})
 
-	It("reads the prompt token source and preemption counters from a config file", func() {
+	It("reads the prompt token source, preemption and external prefix cache counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
 model: test-model
 fake-metrics:
@@ -1877,6 +1883,8 @@ fake-metrics:
     local_cache_hit: 300
   prompt-tokens-cached: 400
   num-preemptions: 2
+  external-prefix-cache-hits: 100
+  external-prefix-cache-queries: 150
 `)})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -1886,5 +1894,7 @@ fake-metrics:
 			"local_compute": 0, "local_cache_hit": 300, "external_kv_transfer": 0}))
 		Expect(fakeMetrics.PromptTokensCached).To(HaveValue(BeEquivalentTo(400)))
 		Expect(fakeMetrics.NumPreemptions).To(HaveValue(BeEquivalentTo(2)))
+		Expect(fakeMetrics.ExternalPrefixCacheHits).To(HaveValue(BeEquivalentTo(100)))
+		Expect(fakeMetrics.ExternalPrefixCacheQueries).To(HaveValue(BeEquivalentTo(150)))
 	})
 })

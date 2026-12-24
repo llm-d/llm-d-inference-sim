@@ -246,9 +246,13 @@ type RequestDequeued struct{}
 type RequestRunning struct {
 }
 
-// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds.
+// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds
+// (QueueTime) and vLLM's external_prefix_cache counters (RemotePrefillTokens).
 type PrefillStarted struct {
 	QueueTime float64 // seconds in the waiting queue, zero for a directly dispatched request
+	// RemotePrefillTokens is the number of prompt tokens transferred from a
+	// remote prefill instance, zero without a remote prefill.
+	RemotePrefillTokens int
 }
 
 // PrefillEnded fires after the simulated prefill delay. Drives
