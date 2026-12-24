@@ -83,7 +83,10 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		ev.IsStreaming = req.IsStream()
 		common.WriteToChannel(s.Context.metricsBus.RequestFailed, ev, s.Context.logger)
 	}
+	queueTime := reqCtx.QueueTime()
 	respCtx, err := reqCtx.HandleRequest()
+	// a wait for KV-cache blocks inside HandleRequest is queue time, not inference time
+	startTime = startTime.Add(time.Duration((reqCtx.QueueTime() - queueTime) * float64(time.Second)))
 	if err != nil && !reqCtx.Started() {
 		// Rejected before it ran, e.g. a prompt over the context window: vLLM rejects it
 		// before the engine, so it is neither running nor observed as failed.

@@ -227,6 +227,8 @@ When the cache is full and a new block must be stored, the simulator evicts one 
 
 Unused blocks are evicted in least-recently-freed order across all models, matching vLLM's single free-block queue. When a request releases several blocks together, its deepest block is evicted first to preserve shared prefixes.
 
+A request starts once its prompt's blocks are stored. When the blocks of the running requests leave no room for them, the request waits until running requests end and free enough blocks, as vLLM keeps it in its waiting queue, and waiting requests start in arrival order. A waiting request counts in `vllm:num_requests_waiting`, and the wait is part of its queue time. A request whose prompt needs more blocks than the whole cache fails with HTTP 500. A request aborted while it waits leaves without running.
+
 ## LoRA awareness
 
 Block keys incorporate the model name, so a prompt cached under the base model is distinct from the same prompt cached under a LoRA adapter. Loading or unloading an adapter does not change its blocks' eviction priority.

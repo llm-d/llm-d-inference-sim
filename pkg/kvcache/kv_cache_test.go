@@ -273,7 +273,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			actions: []testAction{
 				newStartAction(req1),
 				newStartAction(req2),
-				newInvalidTestAction(actionStartRequest, req3, capacityError),
+				newInvalidTestAction(actionStartRequest, req3, ErrNoFreeBlocks.Error()),
 			},
 			expectedRemovedBlocks: 0,
 			expectedStoredBlocks:  4,
@@ -593,7 +593,7 @@ var _ = Describe("KV cache", Ordered, func() {
 						_, err := blockCache.startRequest(&req, hashes, tokens)
 						if err != nil {
 							// some operations may fail due to cache being full, which is expected
-							Expect(err.Error()).To(Equal(capacityError))
+							Expect(err).To(MatchError(ErrNoFreeBlocks))
 							continue
 						}
 
@@ -636,6 +636,37 @@ var _ = Describe("KV cache", Ordered, func() {
 			shouldUseAllCache: true,
 		}),
 	)
+
+	It("tells a request that fits once blocks are freed from one larger than the cache", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		config := common.Configuration{
+			IP:      localhost,
+			Port:    1234,
+			Model:   "model",
+			KVCache: common.KVCacheConfig{KVCacheSize: 3},
+		}
+		blockCache, err := newBlockCache(ctx, &config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		running := testRequest{id: "running", blockHashes: []uint64{1, 2}, tokens: [][]uint32{{1}, {2}}}
+		waiting := testRequest{id: "waiting", blockHashes: []uint64{3, 4}, tokens: [][]uint32{{3}, {4}}}
+		tooLarge := testRequest{id: "too-large", blockHashes: []uint64{5, 6, 7, 8}, tokens: [][]uint32{{5}, {6}, {7}, {8}}}
+
+		_, err = blockCache.startRequest(&running, running.blockHashes, running.tokens)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = blockCache.startRequest(&waiting, waiting.blockHashes, waiting.tokens)
+		Expect(err).To(MatchError(ErrNoFreeBlocks))
+		_, err = blockCache.startRequest(&tooLarge, tooLarge.blockHashes, tooLarge.tokens)
+		Expect(err).To(MatchError(capacityError))
+
+		Expect(blockCache.finishRequest(running.id)).To(Succeed())
+		_, err = blockCache.startRequest(&waiting, waiting.blockHashes, waiting.tokens)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = blockCache.startRequest(&tooLarge, tooLarge.blockHashes, tooLarge.tokens)
+		Expect(err).To(MatchError(capacityError))
+	})
 
 	Context("model-aware blocks", func() {
 		const loraModel = "loraX"
