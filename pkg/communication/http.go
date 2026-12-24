@@ -460,6 +460,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
+	if text, ok := req.(*endpoint.TextCompletionsParsedRequest); ok && text.IsEchoOnly() && !c.transport.AcceptsEchoOnly() {
+		errToSend := api.NewError(common.InvalidMaxTokensErrMsg, fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
 		c.sendError(ctx, err, errInjected)
