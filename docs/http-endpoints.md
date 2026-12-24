@@ -213,7 +213,7 @@ Structure of requests/responses
             - owned_by
             - root
             - parent
-            - max_model_len
+            - max_model_len (null for a LoRA adapter)
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
