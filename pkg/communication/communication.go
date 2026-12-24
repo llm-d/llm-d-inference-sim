@@ -128,6 +128,8 @@ type Transport interface {
 	// not streamed keeps a call to the function tool_choice names when the token
 	// limit cuts its arguments short, rather than parsing them and returning no call.
 	KeepsCutNamedToolCall() bool
+	// AcceptsEchoOnly reports whether text completions allow echo with max_tokens set to zero.
+	AcceptsEchoOnly() bool
 	// EmptyModelNotFound reports whether a request to a route of the given
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.
