@@ -511,8 +511,6 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if responseAbandoned(reqCtx) {
 		return false
 	}
-	common.WriteToChannel(s.metricsBus.PrefillStarted,
-		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	// time to first token delay
 	params := TTFTParams{
 		PromptTokens:       respCtx.UsageData().PromptTokens,
@@ -520,6 +518,11 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		DoRemotePrefill:    respCtx.DoRemotePrefill(),
 		RunningReqs:        s.nRunningReqs.Load(),
 	}
+	started := metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}
+	if params.DoRemotePrefill {
+		started.RemotePrefillTokens = params.PromptTokens - params.CachedPromptTokens
+	}
+	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
 	ttft := s.latencyCalc().GetTimeToFirstToken(&params)
 	if !sleepUnlessDone(ttft, done) {
 		return false

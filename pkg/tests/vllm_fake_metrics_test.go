@@ -370,6 +370,8 @@ var _ = Describe("Fake metrics", Ordered, withEngine(vllmEngine, func() {
 				`{` +
 					`"prompt-tokens-by-source":{"local_compute":700,"local_cache_hit":300},` +
 					`"prompt-tokens-cached":300,` +
+					`"external-prefix-cache-hits":100,` +
+					`"external-prefix-cache-queries":150,` +
 					`"num-preemptions":3` +
 					`}`,
 			}
@@ -388,6 +390,8 @@ var _ = Describe("Fake metrics", Ordered, withEngine(vllmEngine, func() {
 				// A source the configuration leaves out is reported as 0
 				g.Expect(metricsData).To(ContainSubstring(promptTokensBySourceLine("external_kv_transfer", 0)))
 				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMPromptTokensCachedTotalMetricName, 300)))
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMExternalPrefixCacheHitsTotalMetricName, 100)))
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMExternalPrefixCacheQueriesTotalMetricName, 150)))
 				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMNumPreemptionsTotalMetricName, 3)))
 			})
 		})
@@ -407,6 +411,8 @@ var _ = Describe("Fake metrics", Ordered, withEngine(vllmEngine, func() {
 			consistentlyMetrics(client, func(g Gomega, metricsData string) {
 				g.Expect(metricsData).NotTo(ContainSubstring(vllm.VLLMPromptTokensBySourceTotalMetricName))
 				g.Expect(metricsData).NotTo(ContainSubstring(vllm.VLLMPromptTokensCachedTotalMetricName))
+				g.Expect(metricsData).NotTo(ContainSubstring(vllm.VLLMExternalPrefixCacheHitsTotalMetricName))
+				g.Expect(metricsData).NotTo(ContainSubstring(vllm.VLLMExternalPrefixCacheQueriesTotalMetricName))
 				g.Expect(metricsData).NotTo(ContainSubstring(vllm.VLLMNumPreemptionsTotalMetricName))
 			})
 

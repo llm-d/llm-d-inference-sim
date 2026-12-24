@@ -36,6 +36,8 @@ Currently supported are the following metrics:
 | vllm:cache_config_info | Information of the LLMEngine CacheConfig |
 | vllm:prefix_cache_hits_total | Prefix cache hits, in terms of number of cached tokens |
 | vllm:prefix_cache_queries_total | Prefix cache queries, in terms of number of queried tokens |
+| vllm:external_prefix_cache_hits_total | Prompt tokens transferred from a remote prefill instance |
+| vllm:external_prefix_cache_queries_total | Prompt tokens requested from a remote prefill instance. It supplies all of them, so the value equals the hits |
 | process_* | Standard process metrics such as `process_start_time_seconds`, as vLLM exports them |
 
 As in vLLM, `vllm:request_queue_time_seconds` is observed together with `vllm:e2e_request_latency_seconds` for every finished request, with 0 for a request that a free worker took right away, so the two counts match.

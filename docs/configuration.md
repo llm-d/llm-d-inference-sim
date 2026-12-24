@@ -285,6 +285,8 @@ Command-line flag names are as listed below. In a YAML config file, these settin
     - `total-generation-tokens` - initial value for the `vllm:generation_tokens_total` counter (total number of generated tokens).
     - `prefix-cache-hits` - initial value for the `vllm:prefix_cache_hits_total` counter (in tokens).
     - `prefix-cache-queries` - initial value for the `vllm:prefix_cache_queries_total` counter (in tokens).
+    - `external-prefix-cache-hits` - initial value for the `vllm:external_prefix_cache_hits_total` counter (in tokens).
+    - `external-prefix-cache-queries` - initial value for the `vllm:external_prefix_cache_queries_total` counter (in tokens).
     - `prompt-tokens-by-source` - number of prompt tokens per source for the `vllm:prompt_tokens_by_source_total` counter, key: source (`local_compute`, `local_cache_hit`, `external_kv_transfer`). A source left out is reported as 0.
     - `prompt-tokens-cached` - initial value for the `vllm:prompt_tokens_cached_total` counter (in tokens).
     - `num-preemptions` - initial value for the `vllm:num_preemptions_total` counter.

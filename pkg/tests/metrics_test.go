@@ -972,7 +972,9 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 				computed := findIntMetric(metricsLines, sourcePrefix("local_compute"))
 				cacheHit := findIntMetric(metricsLines, sourcePrefix("local_cache_hit"))
 				transferred := findIntMetric(metricsLines, sourcePrefix("external_kv_transfer"))
-				for _, value := range []*int{promptTokens, hits, cached, preemptions, computed, cacheHit, transferred} {
+				externalHits := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMExternalPrefixCacheHitsTotalMetricName))
+				externalQueries := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMExternalPrefixCacheQueriesTotalMetricName))
+				for _, value := range []*int{promptTokens, hits, cached, preemptions, computed, cacheHit, transferred, externalHits, externalQueries} {
 					g.Expect(value).NotTo(BeNil())
 				}
 
@@ -982,6 +984,8 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 				g.Expect(*transferred).To(BeNumerically(">", 0))
 				g.Expect(*computed + *cacheHit + *transferred).To(Equal(*promptTokens))
 				g.Expect(*cached).To(Equal(*cacheHit + *transferred))
+				g.Expect(*externalHits).To(Equal(*transferred))
+				g.Expect(*externalQueries).To(Equal(*transferred))
 				g.Expect(*preemptions).To(BeZero())
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})

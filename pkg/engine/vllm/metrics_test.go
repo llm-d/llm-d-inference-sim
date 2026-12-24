@@ -98,10 +98,16 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 			Expect(testutil.ToFloat64(adapter.cacheConfig.WithLabelValues("16", "auto", "0", "128"))).To(Equal(float64(1)))
 		})
 
-		It("exports the preemption and prompt token source counters at zero before the first request", func() {
+		It("exports the preemption, external prefix cache and prompt token source counters at zero before the first request", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
 			expected := fmt.Sprintf(`
+# HELP vllm:external_prefix_cache_hits_total External prefix cache hits from KV connector cross-instance cache sharing, in terms of number of cached tokens.
+# TYPE vllm:external_prefix_cache_hits_total counter
+vllm:external_prefix_cache_hits_total{model_name=%[1]q} 0
+# HELP vllm:external_prefix_cache_queries_total External prefix cache queries from KV connector cross-instance cache sharing, in terms of number of queried tokens.
+# TYPE vllm:external_prefix_cache_queries_total counter
+vllm:external_prefix_cache_queries_total{model_name=%[1]q} 0
 # HELP vllm:num_preemptions_total Cumulative number of preemption from the engine.
 # TYPE vllm:num_preemptions_total counter
 vllm:num_preemptions_total{model_name=%[1]q} 0
@@ -115,6 +121,7 @@ vllm:prompt_tokens_by_source_total{model_name=%[1]q,source="local_compute"} 0
 vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 `, common.TestModelName)
 			Expect(testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected),
+				VLLMExternalPrefixCacheHitsTotalMetricName, VLLMExternalPrefixCacheQueriesTotalMetricName,
 				VLLMNumPreemptionsTotalMetricName, VLLMPromptTokensBySourceTotalMetricName,
 				VLLMPromptTokensCachedTotalMetricName)).To(Succeed())
 		})
@@ -293,6 +300,18 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
 					VLLMPromptTokensBySourceTotalMetricName, VLLMPromptTokensCachedTotalMetricName)
 			}).Should(Succeed())
 			Eventually(metrics.CounterValue(adapter.promptTokensTotal, common.TestModelName)).Should(Equal(float64(150)))
+		})
+
+		It("counts the tokens of a remote prefill as external prefix cache queries and hits", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+			hits := metrics.CounterValue(adapter.externalPrefixCacheHitsTotal, common.TestModelName)
+			queries := metrics.CounterValue(adapter.externalPrefixCacheQueriesTotal, common.TestModelName)
+
+			adapter.OnPrefillStarted(metrics.PrefillStarted{RemotePrefillTokens: 40})
+			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
+			adapter.OnPrefillStarted(metrics.PrefillStarted{RemotePrefillTokens: 10})
+			Eventually(hits).Should(Equal(float64(50)))
+			Eventually(queries).Should(Equal(float64(50)))
 		})
 
 		It("accumulates prefix-cache counters", func() {
