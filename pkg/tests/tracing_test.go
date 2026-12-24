@@ -179,6 +179,25 @@ var _ = Describe("Request tracing", withEngine(vllmEngine, func() {
 				common.TestModelName), 2),
 	)
 
+	It("should export the span of a request ID that is not valid UTF-8, and those next to it", func() {
+		collector := startTraceCollector()
+		sim, _, client, err := startServerHandle(context.TODO(), "", tracedArgs(collector.address),
+			map[string]string{"OTEL_BSP_SCHEDULE_DELAY": "3600000"})
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, id := range []string{"valid", "\xff-invalid"} {
+			postTraced(client, "/v1/chat/completions", chatBody(""), map[string]string{communication.RequestIDHeader: id})
+		}
+
+		// Both spans are in the batch that is exported on shutdown.
+		sim.Stop()
+		ids := make([]any, 0, 2)
+		for _, span := range collector.received() {
+			ids = append(ids, spanAttributes(span)["gen_ai.request.id"])
+		}
+		Expect(ids).To(ConsistOf("valid", "\uFFFD-invalid"))
+	})
+
 	It("should split the end-to-end latency into queue, prefill and decode", func() {
 		collector := startTraceCollector()
 		client, err := startServerWithArgsAndEnv(context.TODO(), "",
