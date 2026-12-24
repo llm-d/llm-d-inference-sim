@@ -184,6 +184,9 @@ func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {
 	return route == api.ErrorRouteResponses
 }
 
+// ReadsRequestIDHeader is false: sglang does not read X-Request-Id.
+func (Engine) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
+
 // QueueFullStatus is 503, the status sglang's scheduler aborts a request with
 // when --max-queued-requests is reached.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }

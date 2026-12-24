@@ -24,6 +24,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 )
@@ -116,7 +117,8 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		return
 	}
 
-	if generated, completed := s.simulateResponseProcessing(respCtx); !completed {
+	generated, completed := s.simulateResponseProcessing(respCtx)
+	if !completed {
 		s.Context.logger.V(logging.DEBUG).Info("Aborted request, its response is no longer read",
 			"id", req.GetRequestID())
 		reportFailed(metrics.RequestFailed{
@@ -134,20 +136,39 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	responseMaxLen, _ := api.ResponseMaxLen(req, s.Context.Config().MaxModelLen)
 	maxTokens := int64(responseMaxLen)
+	endTime := time.Now()
+	e2eLatency := endTime.Sub(reqCtx.StartProcessingTime()).Seconds()
+	inferenceTime := endTime.Sub(startTime).Seconds()
+	// The first token of each tool call after the first has no event of its own.
+	reported := generated - max(len(respCtx.ToolCalls())-1, 0)
 	common.WriteToChannel(s.Context.metricsBus.RequestSucceeded,
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
 			DoRemotePrefill:    respCtx.DoRemotePrefill(),
 			GenerationTokens:   respCtx.UsageData().CompletionTokens,
+			UnreportedTokens:   max(respCtx.UsageData().CompletionTokens-reported, 0),
 			GenTokensPerChoice: []int{respCtx.UsageData().CompletionTokens},
 			MaxTokens:          &maxTokens,
 			FinishReason:       finishReason,
-			E2ELatency:         time.Since(reqCtx.StartProcessingTime()).Seconds(),
-			InferenceTime:      time.Since(startTime).Seconds(),
+			E2ELatency:         e2eLatency,
+			InferenceTime:      inferenceTime,
 			QueueTime:          reqCtx.QueueTime(),
 			IsStreaming:        req.IsStream(),
 		}, s.Context.logger)
+	if s.Context.requestTracer != nil {
+		s.Context.requestTracer.TraceRequest(&tracing.FinishedRequest{
+			ID:               respCtx.RequestID(),
+			TraceContext:     req.TraceContext(),
+			Arrival:          reqCtx.StartProcessingTime(),
+			PromptTokens:     respCtx.UsageData().PromptTokens,
+			CompletionTokens: respCtx.UsageData().CompletionTokens,
+			QueueTime:        reqCtx.QueueTime(),
+			TimeToFirstToken: reqCtx.TimeToFirstToken(),
+			InferenceTime:    inferenceTime,
+			E2ELatency:       e2eLatency,
+		})
+	}
 }
 
 // responseAbandoned reports whether reqCtx's response channel is done.

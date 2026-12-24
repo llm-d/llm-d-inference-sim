@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -132,6 +133,9 @@ type Transport interface {
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.
 	EmptyModelNotFound(route api.ErrorRoute) bool
+	// ReadsRequestIDHeader reports whether a request to a route of the given
+	// family takes its ID from X-Request-Id without --enable-request-id-headers.
+	ReadsRequestIDHeader(route api.ErrorRoute) bool
 	// StreamErrorInBand reports whether a streaming request to a route of the
 	// given family that fails with err before producing any content gets a 200
 	// response carrying the error as a frame, rather than err's own status.
@@ -270,9 +274,12 @@ func (c *Communication) Start(ctx context.Context, transport Transport) error {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// Concurrent, since each rank may wait for an unreachable trace collector.
+		var wg sync.WaitGroup
 		for _, rank := range served {
-			rank.processor.Stop()
+			wg.Go(rank.processor.Stop)
 		}
+		wg.Wait()
 
 		// Shut down HTTP first: grpcServer.Stop() closes grpcL which causes cmux to stop
 		// routing to httpL, making the HTTP server's Serve() return and set s.ln = nil.

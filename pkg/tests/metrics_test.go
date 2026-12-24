@@ -19,6 +19,7 @@ package tests
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -28,7 +29,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine/vllm"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	. "github.com/onsi/ginkgo/v2"
@@ -151,6 +154,88 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMKVCacheUsageMetricName, 0)))
 		})
 	})
+
+	It("should count tokens while a streamed request runs and keep them once it is aborted", func() {
+		ctx := context.TODO()
+		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+			"--inter-token-latency", "50ms"}
+
+		client, err := startServerWithArgs(ctx, args)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Generating all 200 tokens takes 10s, far longer than eventuallyMetrics waits.
+		reqBody := fmt.Sprintf(`{"model":%q,"prompt":%q,"stream":true,"max_tokens":200,"ignore_eos":true}`,
+			common.TestModelName, testUserMessage)
+		resp, err := client.Post("http://localhost/v1/completions", "application/json", strings.NewReader(reqBody))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = resp.Body.Close() })
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+		promptTokens := getCountMetricLine(common.TestModelName, vllm.VLLMPromptTokensTotalMetricName, float64(userMsgTokens))
+		generationTokensPrefix := getCountMetricPrefix(common.TestModelName, vllm.VLLMGenerationTokensTotalMetricName)
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, 1)))
+			g.Expect(metricsData).To(ContainSubstring(promptTokens))
+			generationTokens := findIntMetric(strings.Split(metricsData, "\n"), generationTokensPrefix)
+			g.Expect(generationTokens).NotTo(BeNil())
+			g.Expect(*generationTokens).To(BeNumerically(">", 1))
+		})
+
+		Expect(resp.Body.Close()).To(Succeed())
+
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, 0)))
+			g.Expect(metricsData).To(ContainSubstring(promptTokens))
+			generationTokens := findIntMetric(strings.Split(metricsData, "\n"), generationTokensPrefix)
+			g.Expect(generationTokens).NotTo(BeNil())
+			g.Expect(*generationTokens).To(And(BeNumerically(">", 1), BeNumerically("<", 200)))
+		})
+	})
+
+	DescribeTable("should count the tokens of the response usage once",
+		func(path, body string, choices int, headers map[string]string) {
+			ctx := context.TODO()
+			client, err := startServerWithArgs(ctx, []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+				"--tool-call-extra-call-probability", "100"})
+			Expect(err).NotTo(HaveOccurred())
+
+			req, err := http.NewRequest(http.MethodPost, "http://localhost"+path,
+				strings.NewReader(fmt.Sprintf(`{"model":%q,%s}`, common.TestModelName, body)))
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set("Content-Type", "application/json")
+			for name, value := range headers {
+				req.Header.Set(name, value)
+			}
+			resp, err := client.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var result struct {
+				Usage api.Usage `json:"usage"`
+			}
+			Expect(json.NewDecoder(resp.Body).Decode(&result)).To(Succeed())
+			Expect(result.Usage.PromptTokens).To(BeNumerically(">", 0))
+
+			eventuallyThenConsistentlyMetrics(client, func(g Gomega, metricsData string) {
+				// each choice counts the prompt, which the usage has once
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName,
+					vllm.VLLMPromptTokensTotalMetricName, float64(result.Usage.PromptTokens*choices))))
+				g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName,
+					vllm.VLLMGenerationTokensTotalMetricName, float64(result.Usage.CompletionTokens))))
+			})
+		},
+		Entry("one choice", "/v1/completions", `"prompt":"hello there","max_tokens":7,"ignore_eos":true`, 1, nil),
+		Entry("a single token", "/v1/completions", `"prompt":"hello there","max_tokens":1`, 1, nil),
+		Entry("several choices", "/v1/completions", `"prompt":"hello there","max_tokens":7,"ignore_eos":true,"n":3`, 3, nil),
+		Entry("a remote prefill", "/v1/completions",
+			`"prompt":"hello there","max_tokens":7,"ignore_eos":true,"kv_transfer_params":{"do_remote_prefill":true}`, 1, nil),
+		Entry("several tool calls", "/v1/chat/completions",
+			`"messages":[{"role":"user","content":"hello"}],"tool_choice":"required","tools":[`+
+				`{"type":"function","function":{"name":"get_time","parameters":{"type":"object","properties":{}}}},`+
+				`{"type":"function","function":{"name":"get_date","parameters":{"type":"object","properties":{}}}}]`, 1, nil),
+		Entry("a response cut by the cache threshold", "/v1/completions", `"prompt":"hello there"`, 1,
+			map[string]string{communication.CacheThresholdFinishReasonHeader: "true"}),
+	)
 
 	It("should not expose lora_requests_info when no LoRA modules are configured", func() {
 		ctx := context.TODO()
@@ -972,7 +1057,9 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 				computed := findIntMetric(metricsLines, sourcePrefix("local_compute"))
 				cacheHit := findIntMetric(metricsLines, sourcePrefix("local_cache_hit"))
 				transferred := findIntMetric(metricsLines, sourcePrefix("external_kv_transfer"))
-				for _, value := range []*int{promptTokens, hits, cached, preemptions, computed, cacheHit, transferred} {
+				externalHits := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMExternalPrefixCacheHitsTotalMetricName))
+				externalQueries := findIntMetric(metricsLines, getCountMetricPrefix(common.QwenModelName, vllm.VLLMExternalPrefixCacheQueriesTotalMetricName))
+				for _, value := range []*int{promptTokens, hits, cached, preemptions, computed, cacheHit, transferred, externalHits, externalQueries} {
 					g.Expect(value).NotTo(BeNil())
 				}
 
@@ -982,6 +1069,8 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 				g.Expect(*transferred).To(BeNumerically(">", 0))
 				g.Expect(*computed + *cacheHit + *transferred).To(Equal(*promptTokens))
 				g.Expect(*cached).To(Equal(*cacheHit + *transferred))
+				g.Expect(*externalHits).To(Equal(*transferred))
+				g.Expect(*externalQueries).To(Equal(*transferred))
 				g.Expect(*preemptions).To(BeZero())
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})

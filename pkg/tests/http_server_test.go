@@ -520,6 +520,35 @@ var _ = Describe("Server", forEachEngine(func() {
 					Expect(resp["id"]).To(Equal("cmpl-body-test-998"))
 				},
 			),
+			Entry("uses request ID in response body ID field without the response header on vLLM only",
+				false,
+				"/v1/chat/completions",
+				`{"messages": [{"role": "user", "content": "Hello"}], "model": "`+common.TestModelName+`", "max_tokens": 20}`,
+				"body-test-997",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					if currentEngine == vllmEngine {
+						Expect(resp["id"]).To(Equal("chatcmpl-body-test-997"))
+					} else {
+						Expect(resp["id"]).NotTo(Equal("chatcmpl-body-test-997"))
+					}
+				},
+			),
+			Entry("generates the responses API ID when the header is disabled",
+				false,
+				"/v1/responses",
+				`{"input": "Hello", "model": "`+common.TestModelName+`"}`,
+				"body-test-996",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					Expect(resp["id"]).To(HavePrefix("resp_"))
+					Expect(resp["id"]).NotTo(Equal("resp_body-test-996"))
+				},
+			),
 		)
 	})
 
@@ -1057,23 +1086,24 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		//nolint
 		defer sub.Close()
 
+		var requests backgroundRequests
 		// Send a request, check that a kv event BlockStored was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err := sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(0))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep and check that AllBlocksCleared event was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		_, _, allCleared := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(1))
@@ -1082,7 +1112,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		resp, err := client.Post("http://localhost/wake_up", "", nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -1093,22 +1123,22 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that in sleep mode the kv cache was disabled.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(2))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep again and wait for AllBlocksCleared
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
@@ -1125,7 +1155,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		// Now wake up the cache
 		resp, err = client.Post("http://localhost/wake_up?tags=kv_cache", "", nil)
@@ -1137,14 +1167,15 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that the kv cache was disabled after waking up with weights.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(4))
 		Expect(storedCount).To(Equal(1))
+		requests.Wait()
 	})
 
 	It("Should stay asleep until every tag is woken up", func() {
@@ -1351,8 +1382,7 @@ func TestDecisionAPI(t *testing.T) {
 		resp, _, result := postDecisionRequest(t, client, "/v1/systemone", body,
 			map[string]string{communication.RequestIDHeader: "header-id"})
 		g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		g.Expect(result["id"]).To(HavePrefix("decision-"))
-		g.Expect(result["id"]).NotTo(BeElementOf("decision-", "decision-body-id", "decision-header-id"))
+		g.Expect(result["id"]).To(Equal("decision-header-id"))
 		g.Expect(resp.Header).NotTo(HaveKey(communication.RequestIDHeader))
 	})
 

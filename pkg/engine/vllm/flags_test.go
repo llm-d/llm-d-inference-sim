@@ -57,6 +57,11 @@ func defaultConfig() *common.Configuration {
 	return c
 }
 
+// deprecatedWarning is the startup warning about the given settings.
+func deprecatedWarning(keys string) []string {
+	return []string{"Deprecated settings in use: " + keys + ". Use kv-events-config instead."}
+}
+
 func createConfigWithModel(model string, servedModelNames []string) *common.Configuration {
 	c := defaultConfig()
 	// KV cache is disabled by default, and a disabled cache reports its
@@ -316,6 +321,7 @@ var _ = Describe("Simulator configuration", func() {
 			common.ToolsFinishReason:          0,
 			common.RemoteDecodeFinishReason:   0,
 			common.CacheThresholdFinishReason: 0,
+			common.AbortFinishReason:          0,
 		},
 	}
 	test = testCase{
@@ -399,6 +405,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache = defaultConfig().KVCache
 	c.KVCache.EnableKVCache = true
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5558"
+	c.Warnings = deprecatedWarning("kv-events-replay-endpoint")
 	test = testCase{
 		name: "kv-events-replay-endpoint via CLI",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--enable-kvcache",
@@ -423,6 +430,7 @@ var _ = Describe("Simulator configuration", func() {
 	c = createConfigWithModel(common.TestModelName, nil)
 	c.Lora.MaxCPULoras = 1
 	c.Seed = 100
+	c.Warnings = deprecatedWarning("zmq-endpoint")
 	test = testCase{
 		name: "kv-cache flags without --enable-kvcache report an all-zero KVCache block",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100",
@@ -454,6 +462,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache.EnableKVCache = true
 	c.KVCache.ZMQEndpoint = "tcp://127.0.0.1:5557"
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5600"
+	c.Warnings = deprecatedWarning("zmq-endpoint, kv-events-replay-endpoint")
 	test = testCase{
 		name: "zmq-endpoint and kv-events-replay-endpoint ports don't collide with data-parallel-size",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--data-parallel-size", "3",
@@ -477,6 +486,7 @@ var _ = Describe("Simulator configuration", func() {
 	c.KVCache.EnableKVCache = true
 	c.KVCache.ZMQEndpoint = "tcp://127.0.0.1:5557"
 	c.KVCache.KVEventsReplayEndpoint = "tcp://*:5600"
+	c.Warnings = deprecatedWarning("zmq-endpoint, kv-events-replay-endpoint")
 	test = testCase{
 		name: "zmq-endpoint and kv-events-replay-endpoint ports don't collide when data-parallel-rank is set",
 		args: []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--data-parallel-size", "3",
@@ -679,6 +689,28 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--model", common.TestModelName, "--failure-injection-rate", "50",
 				"--failure-types", "invalid_type"},
 			expectedError: "invalid failure type",
+		},
+		{
+			name:          "invalid stream failure injection rate > 100",
+			args:          []string{"cmd", "--model", common.TestModelName, "--stream-failure-injection-rate", "101"},
+			expectedError: "stream failure injection rate should be between 0 and 100",
+		},
+		{
+			name: "invalid stream failure type",
+			args: []string{"cmd", "--model", common.TestModelName, "--stream-failure-injection-rate", "50",
+				"--stream-failure-types", "rate_limit"},
+			expectedError: "invalid stream failure type 'rate_limit', valid types are: abort, disconnect, error_event, stall",
+		},
+		{
+			name:          "invalid stream failure after tokens < 1",
+			args:          []string{"cmd", "--model", common.TestModelName, "--stream-failure-after-tokens", "0"},
+			expectedError: "stream failure after tokens should be at least 1",
+		},
+		{
+			name: "invalid stream failure after tokens max below the minimum",
+			args: []string{"cmd", "--model", common.TestModelName, "--stream-failure-after-tokens", "5",
+				"--stream-failure-after-tokens-max", "3"},
+			expectedError: "stream failure after tokens max should be 0 or at least stream failure after tokens",
 		},
 		{
 			name: "invalid fake metrics: negative running requests",
@@ -963,6 +995,12 @@ var _ = Describe("Simulator configuration", func() {
 			args: []string{"cmd", "--fake-metrics", "{\"prefix-cache-hits\":100,\"prefix-cache-queries\":50}",
 				"--config", "../../../manifests/vllm-config.yaml"},
 			expectedError: "fake metrics prefix-cache-hits cannot exceed prefix-cache-queries",
+		},
+		{
+			name: "invalid fake metrics: external-prefix-cache-hits without external-prefix-cache-queries",
+			args: []string{"cmd", "--fake-metrics", "{\"external-prefix-cache-hits\":100}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics external-prefix-cache-hits and external-prefix-cache-queries must be specified together",
 		},
 		{
 			name: "invalid fake metrics: negative prompt-tokens-by-source",
@@ -1259,6 +1297,98 @@ kvcache:
 `), "--zmq-topic", "from-flag"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.KVCache.ZMQTopic).To(Equal("from-flag"))
+	})
+
+	It("takes the publisher settings from --kv-events-config as vLLM does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5570", ` +
+				`"topic": "kv@static", "replay_endpoint": "tcp://*:5580", "buffer_steps": 64}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
+		Expect(config.KVCache.KVEventsReplayEndpoint).To(Equal("tcp://*:5580"))
+		Expect(config.KVCache.KVEventsReplayQueueSize).To(Equal(64))
+		Expect(config.Warnings).To(BeEmpty())
+
+		config, err = createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
+			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "enable_kv_cache_events defaults to false")
+	})
+
+	It("reads kv-events-config from a config file and lets an explicit zmq-endpoint override it", func() {
+		path := writeConfig(`
+model: test-model
+kvcache:
+  enable-kvcache: true
+  zmq-endpoint: tcp://127.0.0.1:5590
+kv-events-config:
+  enable_kv_cache_events: true
+  endpoint: tcp://*:5570
+`)
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--zmq-endpoint", "tcp://127.0.0.1:5591"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://127.0.0.1:5591"))
+	})
+
+	DescribeTable("warns once about the settings kv-events-config replaces",
+		func(body string, flags []string, keys string) {
+			args := append([]string{"cmd", "--config", writeConfig("model: test-model\n" + body)}, flags...)
+			config, err := createSimConfig(args)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.Warnings).To(Equal(deprecatedWarning(keys)))
+		},
+		Entry("flags", "", []string{"--zmq-topic=t", "--zmq-endpoint", "tcp://*:5557"}, "zmq-endpoint, zmq-topic"),
+		Entry("keys in the kvcache block", "kvcache:\n  kv-events-replay-endpoint: tcp://*:5558\n  kv-events-replay-queue-size: 5\n",
+			nil, "kv-events-replay-endpoint, kv-events-replay-queue-size"),
+		Entry("a top-level key and a flag", "zmq-endpoint: tcp://*:5557\n", []string{"--zmq-topic", "t"}, "zmq-endpoint, zmq-topic"),
+	)
+
+	kvEventsOff := common.KVCacheConfig{ZMQTopic: "old", KVEventsReplayQueueSize: 1024}
+	DescribeTable("maps vLLM's KV-events config onto the publisher settings",
+		func(value string, expected common.KVCacheConfig) {
+			// Set to values no default matches, so each entry shows what it changed.
+			kv := common.KVCacheConfig{ZMQEndpoint: "tcp://127.0.0.1:5557", ZMQTopic: "old",
+				KVEventsReplayEndpoint: "tcp://*:6000", KVEventsReplayQueueSize: 1024}
+			Expect(common.ApplyKVEventsConfig(&kv, []string{value}, nil, newKVEventsConfig())).To(Succeed())
+			Expect(kv).To(Equal(expected))
+		},
+		Entry("events on and the defaults", `{"enable_kv_cache_events": true}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://*:5557", KVEventsReplayQueueSize: 10000}),
+		Entry("every field", `{"enable_kv_cache_events": true, "publisher": "zmq", `+
+			`"endpoint": "tcp://zmq-listener-service:5557", "topic": "kv@10.0.0.1:8000@m", `+
+			`"replay_endpoint": "tcp://*:5558", "buffer_steps": 50, "hwm": 1000, "max_queue_size": 1000}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://zmq-listener-service:5557", ZMQTopic: "kv@10.0.0.1:8000@m",
+				KVEventsReplayEndpoint: "tcp://*:5558", KVEventsReplayQueueSize: 50}),
+		Entry("events off by default", `{"endpoint": "tcp://*:5557"}`, kvEventsOff),
+		Entry("events on and the null publisher", `{"enable_kv_cache_events": true, "publisher": "null"}`, kvEventsOff),
+	)
+
+	DescribeTable("rejects an invalid --kv-events-config",
+		func(value string, expected string) {
+			_, err := createSimConfig([]string{"cmd", "--model", "test-model", "--kv-events-config", value})
+			Expect(err).To(MatchError(ContainSubstring(expected)))
+		},
+		Entry("SGLang's bind", `{"enable_kv_cache_events": true, "bind": true}`, `unknown field "bind"`),
+		Entry("an unknown publisher", `{"publisher": "kafka"}`, "publisher must be"),
+		Entry("a zero buffer_steps", `{"enable_kv_cache_events": true, "buffer_steps": 0}`, "buffer_steps must be at least 1"),
+		Entry("an empty endpoint", `{"enable_kv_cache_events": true, "endpoint": ""}`, "endpoint must not be empty"),
+	)
+
+	It("applies the last of repeated --kv-events-config flags, as vLLM does", func() {
+		enable := `{"enable_kv_cache_events": true, "endpoint": "tcp://*:5570"}`
+		for _, flags := range [][]string{
+			{"--kv-events-config", `{"publisher": "null"}`, "--kv-events-config", enable},
+			{`--kv-events-config={"publisher": "null"}`, "--kv-events-config=" + enable},
+		} {
+			config, err := createSimConfig(append([]string{"cmd", "--model", "test-model", "--enable-kvcache"}, flags...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		}
 	})
 
 	It("defaults kv-event flush interval, delay, and drop rate to current behavior", func() {
@@ -1676,6 +1806,39 @@ var _ = Describe("Setting names", func() {
 	})
 })
 
+var _ = Describe("stream failure settings", func() {
+	It("defaults to no mid-stream failures after 1 token", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(0))
+		Expect(config.StreamFailureTypes).To(BeEmpty())
+		Expect(config.StreamFailureAfterTokens).To(Equal(1))
+		Expect(config.StreamFailureAfterTokensMax).To(Equal(0))
+	})
+
+	It("reads the flags, keeping the two type lists apart", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--stream-failure-injection-rate", "40", "--stream-failure-types", "abort", "stall",
+			"--failure-types", "rate_limit", "--stream-failure-after-tokens", "3", "--stream-failure-after-tokens-max", "7"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(40))
+		Expect(config.StreamFailureTypes).To(Equal([]string{common.StreamFailureTypeAbort, common.StreamFailureTypeStall}))
+		Expect(config.FailureTypes).To(Equal([]string{common.FailureTypeRateLimit}))
+		Expect(config.StreamFailureAfterTokens).To(Equal(3))
+		Expect(config.StreamFailureAfterTokensMax).To(Equal(7))
+	})
+
+	It("reads the settings from a config file", func() {
+		path := writeConfig("model: " + common.TestModelName + "\nstream-failure-injection-rate: 20\n" +
+			"stream-failure-types: [disconnect]\nstream-failure-after-tokens: 2\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.StreamFailureInjectionRate).To(Equal(20))
+		Expect(config.StreamFailureTypes).To(Equal([]string{common.StreamFailureTypeDisconnect}))
+		Expect(config.StreamFailureAfterTokens).To(Equal(2))
+	})
+})
+
 var _ = Describe("reasoning parser setting", func() {
 	It("defaults off and accepts the vLLM flag", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
@@ -1724,6 +1887,30 @@ var _ = Describe("prompt token ids setting", func() {
 	})
 })
 
+var _ = Describe("OTLP traces endpoint setting", func() {
+	It("defaults to empty and accepts the vLLM flags", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(BeEmpty())
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName,
+			"--otlp-traces-endpoint", "http://otel-collector:4317", "--collect-detailed-traces", "all"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://otel-collector:4317"))
+	})
+
+	It("allows the flag to override the YAML value", func() {
+		path := writeConfig("model: " + common.TestModelName + "\notlp-traces-endpoint: http://from-yaml:4317\n")
+		config, err := createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://from-yaml:4317"))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--otlp-traces-endpoint", "http://from-flag:4317"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.OTLPTracesEndpoint).To(Equal("http://from-flag:4317"))
+	})
+})
+
 var _ = Describe("fake metrics YAML", func() {
 	It("reads the total token counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
@@ -1740,7 +1927,7 @@ fake-metrics:
 		Expect(fakeMetrics.TotalGenerationTokens).To(HaveValue(BeEquivalentTo(567)))
 	})
 
-	It("reads the prompt token source and preemption counters from a config file", func() {
+	It("reads the prompt token source, preemption and external prefix cache counters from a config file", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(`
 model: test-model
 fake-metrics:
@@ -1748,6 +1935,8 @@ fake-metrics:
     local_cache_hit: 300
   prompt-tokens-cached: 400
   num-preemptions: 2
+  external-prefix-cache-hits: 100
+  external-prefix-cache-queries: 150
 `)})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -1757,5 +1946,7 @@ fake-metrics:
 			"local_compute": 0, "local_cache_hit": 300, "external_kv_transfer": 0}))
 		Expect(fakeMetrics.PromptTokensCached).To(HaveValue(BeEquivalentTo(400)))
 		Expect(fakeMetrics.NumPreemptions).To(HaveValue(BeEquivalentTo(2)))
+		Expect(fakeMetrics.ExternalPrefixCacheHits).To(HaveValue(BeEquivalentTo(100)))
+		Expect(fakeMetrics.ExternalPrefixCacheQueries).To(HaveValue(BeEquivalentTo(150)))
 	})
 })

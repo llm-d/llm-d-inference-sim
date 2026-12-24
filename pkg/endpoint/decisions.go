@@ -63,6 +63,7 @@ func (d *DecisionRequest) Split() []Request {
 	for i := range out {
 		cp := *d
 		cp.SetRequestID(fmt.Sprintf("%s-%d", requestID, i))
+		cp.ResponseID = d.GetRequestID()
 		cp.questionIndex = i
 		out[i] = &cp
 	}

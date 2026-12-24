@@ -134,6 +134,7 @@ Structure of requests/responses
           - include_usage
         - ignore_eos
         - logprobs
+        - echo (string prompts only)
         - cache_hit_threshold
         - return_token_ids
         - kv_transfer_params
@@ -212,7 +213,7 @@ Structure of requests/responses
             - owned_by
             - root
             - parent
-            - max_model_len
+            - max_model_len (null for a LoRA adapter)
 - `/v1/embeddings`
     - **request**
         - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
@@ -663,6 +664,7 @@ The `finish_reason` field in choices may be one of:
 - `length` — generation stopped because the `max_tokens` / `max_completion_tokens` limit was reached.
 - `tool_calls` — generation produced tool calls (chat completions only).
 - `remote_decode` — used when `kv_transfer_params.do_remote_decode` is set; signals that decode is to be performed on a remote pod.
+- `abort` — a [mid-stream failure](configuration.md#failure-injection) of type `abort` ended the streamed choice.
 - `cache_threshold` — the request's effective KV-cache hit rate fell below `cache_hit_threshold` (or the global `global-cache-hit-threshold`), or the `X-Cache-Threshold-Finish-Reason: true` header was set. See [KV Cache Guide](kv-cache.md).
 
 ### `/v1/completions` prompt forms
@@ -680,6 +682,8 @@ Notes:
 
 - An empty top-level array (`[]`), an empty string element (`""`), or an empty token-id element (`[]` inside the outer array) are rejected with `400 Bad Request`.
 - For pre-tokenized prompts, `prompt_tokens` in the usage equals the number of input ids — the tokenizer is never invoked on the prompt.
+- For array prompts, `usage.prompt_tokens_details.cached_tokens` is summed across all sub-requests (counted once per prompt when `n > 1`). Note that this differs from vLLM, which reports a single prompt's `cached_tokens` for an array request (the first prompt in streaming mode, the last otherwise), while SGLang sums across prompts like the simulator.
+- With `echo: true`, a string prompt is prepended to the text of each choice, and the usage is unchanged. A token-id prompt is not echoed, and `logprobs` do not cover the echoed prompt. `text_offset` is relative to the generated text, not to the returned text that starts with the prompt.
 - In `--mode echo`, a token-id prompt is replayed back to the client as the comma-separated decimal of the ids (e.g. `[1,2,3]` → `"1,2,3"`); a string prompt is replayed verbatim.
 
 For full details on the expected API behavior and specification, please refer to the [vLLM OpenAI Compatibility Documentation](https://docs.vllm.ai/en/stable/getting_started/quickstart.html#openai-completions-api-with-vllm).

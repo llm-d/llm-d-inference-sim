@@ -33,6 +33,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -50,6 +51,10 @@ type stubEngine struct {
 // NewKVEventEncoder is never called: these tests leave the KV cache disabled,
 // and the simulator only builds an encoder when it is enabled.
 func (stubEngine) NewKVEventEncoder(_ common.Configuration) (kvcache.EventEncoder, error) {
+	return nil, nil
+}
+
+func (stubEngine) NewRequestTracer(common.Configuration) (tracing.RequestTracer, error) {
 	return nil, nil
 }
 
@@ -171,7 +176,7 @@ var _ = Describe("sendStream missing-choice guard", func() {
 		httpCtx.SetStatusCode(fasthttp.StatusOK)
 		httpCtx.SetContentType("text/event-stream")
 
-		c.sendStream(httpCtx, filtered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, func() {})
+		c.sendStream(httpCtx, filtered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil, func() {})
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -226,7 +231,7 @@ var _ = Describe("sendStream client disconnect", func() {
 		httpCtx.SetContentType("text/event-stream")
 
 		aborted := make(chan struct{})
-		c.sendStream(httpCtx, buffered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first,
+		c.sendStream(httpCtx, buffered, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil,
 			func() { close(aborted) })
 
 		// The goroutine is blocked writing the first chunk into the pipe, since
@@ -280,7 +285,7 @@ var _ = Describe("sendStream sub-request error", func() {
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
 		aborted := make(chan struct{})
-		c.sendStream(httpCtx, pending, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first,
+		c.sendStream(httpCtx, pending, &textComplHTTPRespBuilder{transport: c.transport}, numChoices, first, nil,
 			func() { close(aborted) })
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
@@ -325,7 +330,7 @@ var _ = Describe("handleStream first-response error", func() {
 		c := &Communication{logger: klog.Background(), transport: transport}
 		httpCtx := &fasthttp.RequestCtx{}
 		httpCtx.Request.SetRequestURI("/v1/messages")
-		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, func() {})
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, nil, func() {})
 
 		Expect(transport.asked).To(Equal(1))
 		Expect(transport.code).To(Equal(fasthttp.StatusServiceUnavailable))
@@ -342,7 +347,7 @@ var _ = Describe("handleStream first-response error", func() {
 		httpCtx := newCompletionsRequestCtx("")
 		aborted := make(chan struct{})
 		var abortOnce sync.Once
-		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+		handedOff := c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1, nil,
 			func() { abortOnce.Do(func() { close(aborted) }) })
 
 		// The other sub-requests are stopped before the client reads anything.
@@ -358,6 +363,27 @@ var _ = Describe("handleStream first-response error", func() {
 		Expect(frames[0]).To(ContainSubstring("waiting requests queue is full"))
 		Expect(frames[1]).To(Equal("data: [DONE]"))
 	})
+
+	DescribeTable("gives back the X-Stream-Failure value of the failed request",
+		func(inBand bool, value string) {
+			transport := &streamErrorRecorder{inBand: inBand}
+			c := &Communication{logger: klog.Background(), transport: transport}
+			req := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(req, value)).To(BeNil())
+			httpCtx := newCompletionsRequestCtx("")
+			if c.handleStream(httpCtx, failed(), &textComplHTTPRespBuilder{transport: transport}, 1,
+				req.StreamFailure(), func() {}) {
+				_, err := io.ReadAll(httpCtx.Response.BodyStream())
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			retry := &api.ChatCompletionsRequest{}
+			Expect(applyStreamFailureHeader(retry, value)).To(BeNil())
+			Expect(retry.StreamFailure()).NotTo(BeNil())
+		},
+		Entry("with an error status", false, "abort;after=2;id=unit-first-error-status"),
+		Entry("with an error frame", true, "abort;after=2;id=unit-first-error-frame"),
+	)
 })
 
 // The choices of one request can end with different finish reasons: under a
@@ -396,7 +422,7 @@ var _ = Describe("sendStream cache_threshold choice", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, merged, &textComplHTTPRespBuilder{transport: c.transport}, 2, first, func() {})
+		c.sendStream(httpCtx, merged, &textComplHTTPRespBuilder{transport: c.transport}, 2, first, nil, func() {})
 
 		body, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -436,7 +462,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 
 			c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 			httpCtx := &fasthttp.RequestCtx{}
-			c.sendStream(httpCtx, merged, builder, 2, first, func() {})
+			c.sendStream(httpCtx, merged, builder, 2, first, nil, func() {})
 
 			out, err := io.ReadAll(httpCtx.Response.BodyStream())
 			Expect(err).NotTo(HaveOccurred())
@@ -483,7 +509,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, merged, &chatComplHTTPRespBuilder{transport: fakeTransport{}}, 2, first, func() {})
+		c.sendStream(httpCtx, merged, &chatComplHTTPRespBuilder{transport: fakeTransport{}}, 2, first, nil, func() {})
 
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -515,7 +541,7 @@ var _ = Describe("sendStream finish_reason per choice", func() {
 			var out []byte
 			if stream {
 				first := <-respChan.Channel
-				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, nil, func() {})
 				var err error
 				out, err = io.ReadAll(httpCtx.Response.BodyStream())
 				Expect(err).NotTo(HaveOccurred())
@@ -565,7 +591,7 @@ var _ = Describe("sendStream responses events", func() {
 
 		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
 		httpCtx := &fasthttp.RequestCtx{}
-		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, nil, func() {})
 
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
@@ -683,7 +709,7 @@ var _ = Describe("Responses response envelopes", func() {
 		}
 
 		first := <-respChan.Channel
-		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, func() {})
+		c.sendStream(httpCtx, *respChan, &responsesHTTPRespBuilder{}, 1, first, nil, func() {})
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
 		var lastType string
@@ -936,7 +962,7 @@ var _ = Describe("Text completions logprobs text_offset", func() {
 				offsets = resp.Choices[0].Logprobs.TextOffset
 			} else {
 				first := <-respChan.Channel
-				c.sendStream(httpCtx, *respChan, builder, numChoices, first, func() {})
+				c.sendStream(httpCtx, *respChan, builder, numChoices, first, nil, func() {})
 				body, err := io.ReadAll(httpCtx.Response.BodyStream())
 				Expect(err).NotTo(HaveOccurred())
 				for _, line := range strings.Split(string(body), "\n") {
@@ -958,5 +984,143 @@ var _ = Describe("Text completions logprobs text_offset", func() {
 		},
 		Entry("non-streaming", false),
 		Entry("streaming", true),
+	)
+})
+
+type usageTestReqCtx struct {
+	endpoint.RequestContext
+	req endpoint.Request
+}
+
+func (r usageTestReqCtx) Request() endpoint.Request { return r.req }
+
+type usageTestRespCtx struct {
+	cachedPromptRespCtx
+	reqCtx endpoint.RequestContext
+}
+
+func (r *usageTestRespCtx) RequestContext() endpoint.RequestContext { return r.reqCtx }
+func (r *usageTestRespCtx) SendUsageData() bool                     { return true }
+func (r *usageTestRespCtx) CreationTime() int64                     { return 1 }
+func (r *usageTestRespCtx) TopLogprobs() *int                       { return nil }
+func (r *usageTestRespCtx) ReturnTokenIDs() bool                    { return false }
+
+var _ = Describe("Array prompt cached token usage aggregation", func() {
+	makeChoiceCtx := func(reqID string, promptTokens, completionTokens int, cached *int) *usageTestRespCtx {
+		req := &endpoint.TextCompletionsRequest{}
+		req.SetRequestID(reqID)
+		u := api.Usage{
+			PromptTokens:     promptTokens,
+			CompletionTokens: completionTokens,
+			TotalTokens:      promptTokens + completionTokens,
+		}
+		if cached != nil {
+			u.PromptTokensDetails = &api.PromptTokensDetails{CachedTokens: *cached}
+		}
+		return &usageTestRespCtx{
+			cachedPromptRespCtx: cachedPromptRespCtx{usage: u},
+			reqCtx:              usageTestReqCtx{req: req},
+		}
+	}
+
+	intPtr := func(v int) *int { return &v }
+
+	DescribeTable("aggregates cached_tokens once per unique prompt across JSON and SSE",
+		func(prompts []struct {
+			id           string
+			promptTokens int
+			cached       *int
+		}, n int, wantPrompt, wantCompletion int, wantCached *int) {
+			contexts := make([]endpoint.ResponseContext, 0, n*len(prompts))
+			tokens := make([]api.Tokenized, 0, n*len(prompts))
+			var firstDetails *api.PromptTokensDetails
+			firstOrigCached := -1
+			for _, p := range prompts {
+				for range n {
+					rc := makeChoiceCtx(p.id, p.promptTokens, 2, p.cached)
+					if firstDetails == nil && rc.usage.PromptTokensDetails != nil {
+						firstDetails = rc.usage.PromptTokensDetails
+						firstOrigCached = firstDetails.CachedTokens
+					}
+					contexts = append(contexts, rc)
+					tokens = append(tokens, api.Tokenized{Strings: []string{"a", "b"}})
+				}
+			}
+
+			builder := &textComplHTTPRespBuilder{transport: fakeTransport{}}
+			fullResp := builder.createResponse(contexts, tokens).(*api.TextCompletionsResponse)
+			sseChunk := builder.createUsageChunk(contexts).(*jsonDataChunk)
+			sseResp := sseChunk.data.(*api.TextCompletionsResponse)
+
+			for _, usage := range []*api.Usage{fullResp.Usage, sseResp.Usage} {
+				Expect(usage).NotTo(BeNil())
+				Expect(usage.PromptTokens).To(Equal(wantPrompt))
+				Expect(usage.CompletionTokens).To(Equal(wantCompletion))
+				Expect(usage.TotalTokens).To(Equal(wantPrompt + wantCompletion))
+				if wantCached == nil {
+					Expect(usage.PromptTokensDetails).To(BeNil())
+				} else {
+					Expect(usage.PromptTokensDetails).NotTo(BeNil())
+					Expect(usage.PromptTokensDetails.CachedTokens).To(Equal(*wantCached))
+				}
+			}
+			if firstDetails != nil {
+				Expect(firstDetails.CachedTokens).To(Equal(firstOrigCached), "must not mutate choice UsageData")
+			}
+		},
+		Entry("cold then warm prompt",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(0)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("warm then cold prompt",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+				{id: "req-a", promptTokens: 24, cached: intPtr(0)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("two warm prompts",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(8)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(24)),
+		Entry("two warm prompts with n=2 counts each prompt once",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: intPtr(8)},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 2, 48, 8, intPtr(24)),
+		Entry("nil then warm prompt details",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: nil},
+				{id: "req-b", promptTokens: 24, cached: intPtr(16)},
+			}, 1, 48, 4, intPtr(16)),
+		Entry("all nil prompt details preserves nil",
+			[]struct {
+				id           string
+				promptTokens int
+				cached       *int
+			}{
+				{id: "req-a", promptTokens: 24, cached: nil},
+				{id: "req-b", promptTokens: 24, cached: nil},
+			}, 1, 48, 4, nil),
 	)
 })

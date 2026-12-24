@@ -25,6 +25,7 @@ package sglang
 
 import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
 
@@ -41,6 +42,11 @@ func (Engine) Name() string { return "sglang" }
 // POST /admin/config when the process was started without --fake-metrics.
 func (Engine) NewFakeMetrics() common.FakeMetrics {
 	return &SGLangFakeMetrics{}
+}
+
+// NewRequestTracer returns no tracer: sglang's request spans are not simulated.
+func (Engine) NewRequestTracer(common.Configuration) (tracing.RequestTracer, error) {
+	return nil, nil
 }
 
 // NewRequestValidator leaves strict validation disabled for the experimental backend.

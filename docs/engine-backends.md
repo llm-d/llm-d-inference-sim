@@ -27,8 +27,13 @@ service, and no LoRA adapters. Because the settings behind those features are en
 configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
 not exist.
 
-Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. The other
-KV-cache settings have no SGLang flag yet and keep their defaults.
+Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. Its publisher
+takes `--kv-events-config` (or a `kv-events-config` config file key) with SGLang's fields and defaults: events
+go out only with `"publisher": "zmq"`, `format` can only be `default`, and `bind`, if set, must match what the
+endpoint does. As in vLLM mode, the simulator binds when the endpoint contains `*` or `::`, or starts with
+`ipc://` or `inproc://`, and dials otherwise. SGLang also binds on `0.0.0.0`; here `tcp://0.0.0.0:5557` dials,
+so use `tcp://*:5557` to bind. See [`kv-events-config`](configuration.md#kv-cache) for the fields. Without it the
+publisher keeps vLLM mode's defaults. The other KV-cache settings have no SGLang flag yet and keep their defaults.
 
 It does not serve the render endpoints (`/v1/completions/render`, `/v1/chat/completions/render`,
 `/v1/responses/render`, `/v1/messages/render`) or the derender endpoints (`/v1/completions/derender`,
@@ -65,6 +70,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateChatChoice`, `DecorateChatChunkChoice`, `DecorateTextChoice` | Fields a completion choice carries beyond the OpenAI-compatible core (SGLang adds `matched_stop`, and keeps `index` on non-streamed tool calls, which vLLM leaves out) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatToolCallsFinishReason` | The `finish_reason` of a chat-completion choice that ends in tool calls (vLLM: `stop` when `tool_choice` names the function, `tool_calls` otherwise; SGLang: always `tool_calls`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `KeepsCutNamedToolCall` | Whether a chat completion or `/v1/responses` response that is not streamed keeps a call to the function `tool_choice` names when the token limit cuts its arguments (vLLM: yes, with the arguments generated so far; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
+| `ReadsRequestIDHeader` | Whether a request takes its ID from `X-Request-Id` without `--enable-request-id-headers` (vLLM: yes, except on `/v1/responses`; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatReasoningUsage` | Whether a chat-completion usage carries the reasoning-token count on its own (SGLang: always; vLLM: only with `--enable-reasoning-parser`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatReturnTokenIDs` | Whether a chat completion carries the prompt and output token ids when the request sets `return_token_ids` (vLLM: yes. SGLang: no; SGLang places them per choice as `prompt_token_ids` and `response_token_ids`, and only without streaming, which is not modeled, so the field has no effect on SGLang chat. Text completions carry the ids on every engine) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ForwardedPromptTokenIDs` | Whether, under the configuration, a chat completion that carries `kv_transfer_params.prompt_token_ids` uses them as its prompt instead of rendering its messages (vLLM: only with `--enable-prompt-token-ids`, and not in the cases listed under the endpoint in [http-endpoints.md](http-endpoints.md); SGLang: no, its chat completions have no `kv_transfer_params`) | [transport.go](../pkg/engine/vllm/transport.go) |
@@ -72,6 +78,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateTokenizeResponse` | Fields a `/tokenize` response carries beyond `count`, `tokens` and `max_model_len` (vLLM adds `token_strs` when `return_token_strs` is set; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateMessagesDeltaUsage` | Fields the usage of a streamed `/v1/messages` `message_delta` event carries beyond `output_tokens` (vLLM adds the input fields of the full usage; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `NewMetricsAdapter` | Prometheus metric names, labels, and the fake-metrics schema | [metrics.go](../pkg/engine/vllm/metrics.go), [fakemetrics.go](../pkg/engine/vllm/fakemetrics.go), [sglang/fakemetrics.go](../pkg/engine/sglang/fakemetrics.go) |
+| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: none) | [tracing.go](../pkg/engine/vllm/tracing.go) |
 | `NewKVEventEncoder` | The wire format of a single KV-cache event | [kvevents.go](../pkg/engine/vllm/kvevents.go) |
 | `EmbeddingInputLimit` | The engine's own `/v1/embeddings` parameters, how many tokens of each input are embedded, and the rejection of an input (vLLM applies `truncate_prompt_tokens` and then rejects an input longer than the context window; SGLang rejects an input over its input length limit) | [embeddings.go](../pkg/engine/vllm/embeddings.go), [sglang/embeddings.go](../pkg/engine/sglang/embeddings.go) |
 
@@ -132,8 +139,8 @@ The order matters because each step's output is the next step's input. `main` re
       variable can act as a fallback for an unset flag rather than an override of a set one.
    8. `Configuration.validate` checks the common fields, then `ValidateConfig` checks the engine's.
 2. `simulator.Start` builds each rank's `SimContext`, which calls `NewMetricsAdapter` to wire the metrics
-   bus and, when the KV cache is enabled and multi-modal encoder-only mode is not, `NewKVEventEncoder` to
-   wire the block cache.
+   bus and `NewRequestTracer` to get the engine's tracer, if it is enabled. When the KV cache is enabled
+   and multi-modal encoder-only mode is not, it also calls `NewKVEventEncoder` to wire the block cache.
 3. `Communication.Start` calls `NewRequestValidator` when strict validation is enabled. It consults
    `BindGRPC`, unless multi-modal encoder-only mode is enabled, and opens a gRPC listener only if it
    returns true. It then calls `BindHTTP` while building the HTTP router.

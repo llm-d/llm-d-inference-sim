@@ -158,3 +158,15 @@ var _ = Describe("chat return_token_ids", func() {
 		Expect(New().ChatReturnTokenIDs()).To(BeTrue())
 	})
 })
+
+// vLLM takes the ID of a Responses API request from its body alone.
+var _ = Describe("request ID header", func() {
+	DescribeTable("should be read without --enable-request-id-headers",
+		func(route api.ErrorRoute, expected bool) {
+			Expect(New().ReadsRequestIDHeader(route)).To(Equal(expected))
+		},
+		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, true),
+		Entry("the Messages API", api.ErrorRouteMessages, true),
+		Entry("the Responses API", api.ErrorRouteResponses, false),
+	)
+})

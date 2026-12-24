@@ -377,7 +377,7 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(metrics.GaugeValue(adapter.kvAvailableTokens)).Should(Equal(float64(kvCapacityTokens) * 0.75))
 		})
 
-		It("accumulates cached tokens and a cumulative hit rate", func() {
+		It("accumulates cached tokens and reports the last lookup's hit rate", func() {
 			adapter, _ := newTestAdapter()
 
 			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 100, CachedPromptTokens: 40})
@@ -385,7 +385,7 @@ var _ = Describe("Metrics adapter", func() {
 
 			Eventually(metrics.CounterValue(adapter.cachedTokensTotal, common.TestModelName, cacheSourceTotal)).
 				Should(Equal(float64(50)))
-			Eventually(metrics.GaugeValue(adapter.cacheHitRate)).Should(Equal(0.25))
+			Eventually(metrics.GaugeValue(adapter.cacheHitRate)).Should(Equal(0.1))
 		})
 	})
 

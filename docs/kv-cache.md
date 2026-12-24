@@ -291,6 +291,8 @@ When KV cache is enabled, the response `usage` object includes cached token info
 
 The hit rate at any point is `prefix_cache_hits_total / prefix_cache_queries_total`.
 
+A request with `do_remote_prefill` gets the prompt tokens that are not in this cache from the prefill instance. Those tokens count in `vllm:external_prefix_cache_queries_total` and `vllm:external_prefix_cache_hits_total`.
+
 ## Sleep mode integration
 
 When [sleep mode](http-endpoints.md) is enabled (`--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`), the KV cache is integrated with the `/sleep` and `/wake_up` endpoints:

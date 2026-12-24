@@ -213,7 +213,7 @@ var _ = Describe("Tool calls cut at the token limit", func() {
 		}
 
 		first := <-respChan.Channel
-		c.sendStream(httpCtx, *respChan, builder, 1, first, func() {})
+		c.sendStream(httpCtx, *respChan, builder, 1, first, nil, func() {})
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
 		var items []any

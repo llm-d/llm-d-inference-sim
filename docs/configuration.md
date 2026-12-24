@@ -132,6 +132,16 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 ### Failure injection
 - `failure-injection-rate`: probability (0-100) of injecting failures, optional, default is 0
 - `failure-types`: list of specific failure types to inject (rate_limit, invalid_api_key, context_length, server_error, invalid_request, model_not_found), optional, if empty all types are used
+- `stream-failure-injection-rate`: probability (0-100) that a streamed `/v1/chat/completions` or `/v1/completions` request fails mid-stream, optional, default is 0. The failure injection above is checked first, so a request it fails is not also failed mid-stream
+- `stream-failure-types`: list of mid-stream failure types to inject, optional, if empty all types are used:
+  - `disconnect`: the connection is dropped, without `data: [DONE]`
+  - `error_event`: the stream ends with an error frame, then `data: [DONE]`. The error is `Internal server error` with code 500, the frame vLLM streams for a request that ends with an internal error
+  - `abort`: the choice ends with finish reason `abort`, as in vLLM when a request is aborted, followed by the usage chunk, if requested, and `data: [DONE]`
+  - `stall`: nothing more is sent, and the connection stays open until the server shuts down. The simulator cannot see the client leave meanwhile
+- `stream-failure-after-tokens`: number of tokens a choice streams before it fails, optional, default is 1. A choice that ends with fewer tokens is not failed
+- `stream-failure-after-tokens-max`: if not 0, the number of tokens is drawn for each request from `stream-failure-after-tokens` to this value, optional, default is 0
+
+A single request can be failed mid-stream with the `X-Stream-Failure` request header; see [request headers](api.md#request-headers). The metrics count an `abort` as a finished request and the other types as failed ones; see [metrics](metrics.md).
 
 ### Data parallel
 - `data-parallel-size`: number of ranks to run in Data Parallel deployment, from 1 to 8, default is 1. Ports are assigned sequentially: rank 0 uses the configured `port`, rank 1 uses `port+1`, etc. When `--zmq-endpoint` is also set, each rank's ZMQ endpoint port is offset by the same amount — rank 0 publishes to the configured endpoint, rank 1 to `endpoint_port+1`, etc. Each rank also embeds its index in the `data_parallel_rank` field of every published event batch.
@@ -252,6 +262,9 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 - `use-vllm-map-event-format`: when `true`, encodes KV cache events as msgpack maps with named fields, matching the format introduced in vLLM PR #42892. When `false` (the default), events are encoded as positional msgpack arrays (legacy format). Use `true` when the event consumer is the llm-d `VLLMAdapter` parsing the new named-field schema.
 - `kv-events-replay-endpoint`: ZMQ ROUTER address to bind for receiving KV events replay requests. Empty (default) disables the replay listener. Example: `tcp://*:5558`. A client that stops draining its socket without closing the connection stalls replay for every other connected client too, not just its own — see [KV events replay](kv-cache.md#kv-events-replay).
 - `kv-events-replay-queue-size`: the max number of event batches held in the replay queue; oldest dropped when full. Defaults to 1024.
+- `kv-events-config`: the KV-event publisher settings as one JSON object, as vLLM takes them in its own `--kv-events-config`. `endpoint`, `topic`, `replay_endpoint` and `buffer_steps` set `zmq-endpoint`, `zmq-topic`, `kv-events-replay-endpoint` and `kv-events-replay-queue-size`; a field left out takes vLLM's default (`tcp://*:5557`, an empty topic, no replay endpoint, `10000`), and an empty `topic` keeps the default topic described above. Events are published only when `enable_kv_cache_events` is `true`; `publisher` then defaults to `zmq`, and `"publisher": "null"` publishes nothing. `hwm` and `max_queue_size` are accepted and have no effect; any other field is rejected. In a YAML config file, `kv-events-config` is a top-level key whose value is the JSON string or the same fields as a mapping; it replaces the file's values of the four settings, and an explicit flag for one of them still overrides it. Example: `--kv-events-config '{"enable_kv_cache_events": true, "endpoint": "tcp://*:5557", "topic": "kv@10.0.0.1:8000@my-model"}'`. The SGLang engine takes SGLang's fields instead; see [SGLang support](engine-backends.md#sglang-support-experimental).
+
+> **Deprecated:** `zmq-endpoint`, `zmq-topic`, `kv-events-replay-endpoint` and `kv-events-replay-queue-size` are kept for backward compatibility; use `kv-events-config` instead. Setting any of them logs a warning at startup.
 
 #### Fake metrics
 - `fake-metrics`: represents a predefined set of metrics to be sent to Prometheus as a substitute for the real metrics. When specified, only these fake metrics will be reported — real metrics and fake metrics will never be reported together. The set may include values for:
@@ -290,6 +303,8 @@ Command-line flag names are as listed below. In a YAML config file, these settin
     - `total-generation-tokens` - initial value for the `vllm:generation_tokens_total` counter (total number of generated tokens).
     - `prefix-cache-hits` - initial value for the `vllm:prefix_cache_hits_total` counter (in tokens).
     - `prefix-cache-queries` - initial value for the `vllm:prefix_cache_queries_total` counter (in tokens).
+    - `external-prefix-cache-hits` - initial value for the `vllm:external_prefix_cache_hits_total` counter (in tokens).
+    - `external-prefix-cache-queries` - initial value for the `vllm:external_prefix_cache_queries_total` counter (in tokens).
     - `prompt-tokens-by-source` - number of prompt tokens per source for the `vllm:prompt_tokens_by_source_total` counter, key: source (`local_compute`, `local_cache_hit`, `external_kv_transfer`). A source left out is reported as 0.
     - `prompt-tokens-cached` - initial value for the `vllm:prompt_tokens_cached_total` counter (in tokens).
     - `num-preemptions` - initial value for the `vllm:num_preemptions_total` counter.
@@ -300,12 +315,17 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 
 Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total`, `prompt-tokens-by-source`, `loras`, or an SGLang metric split by `is_streaming`, the new value replaces the old one as a whole: label values not included in it are removed from both `/metrics` and `GET /admin/config`, except that `request-success-total` reports the finish reasons it always carries as 0, and `prompt-tokens-by-source` its three sources. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
 
+#### Request tracing
+
+- `otlp-traces-endpoint`: OTLP/gRPC endpoint to export a trace span of each finished request to, for example `http://localhost:4317`, optional, empty by default, which disables tracing. See the [Request Tracing Guide](tracing.md).
+
 #### Ignored parameters
 The following command line parameters are ignored by the simulator:
 - `mm-processor-kwargs` - arguments to be forwarded to the model's processor for multi-modal data, ignored
 - `ec-transfer-config` - configuration for distributed EC cache transfer, ignored
 - `enforce-eager`, `no-enforce-eager` - controls whether PyTorch eager mode is always enforced, ignored
 - `enable-prefix-caching`, `no-enable-prefix-caching` - enable or disable prefix caching, ignored, behaves as enable-prefix-caching=true
+- `collect-detailed-traces` - modules to collect detailed traces for, ignored
 - `tensor-parallel-size` - number of tensor parallel replicas, ignored
 
 ### SGLang
@@ -434,3 +454,4 @@ behavior. Strict validation applies only to the two completion endpoints.
 
 - `PYTHONHASHSEED`: when **`--hash-seed` is not passed on the command line**, a non-empty value supplies the hash seed and overrides `hash-seed` from the YAML file (if any) and the default. If you pass `--hash-seed`, it always wins. Matches common Python hash randomization behavior.
 - `VLLM_SERVER_DEV_MODE`: when set to `1`, enables vLLM development mode. Currently used as an additional gate for the `/sleep` endpoint: even with `--enable-sleep-mode`, `/sleep` is a no-op unless `VLLM_SERVER_DEV_MODE=1` is set in the simulator's environment.
+- `OTEL_*`: the OpenTelemetry settings of [request tracing](tracing.md#environment-variables).

@@ -373,6 +373,35 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			Expect(chunksWithFinishReason).To(BeNumerically(">", 0), "Should have at least one chunk with finish reason")
 		})
 
+		DescribeTable("opens and closes an empty stream below the cache hit threshold",
+			func(path, input string, want []string) {
+				threshold := 0.5
+				client := setupKVCacheServer(true, &threshold, common.TestModelName)
+				body := fmt.Sprintf(`{"model":%q,"stream":true,%s}`, common.TestModelName, input)
+				resp := postJSON(client, path, body)
+				defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+
+				var events []string
+				scanner := bufio.NewScanner(resp.Body)
+				for scanner.Scan() {
+					if event, ok := strings.CutPrefix(scanner.Text(), "event: "); ok {
+						events = append(events, event)
+					}
+				}
+				Expect(scanner.Err()).NotTo(HaveOccurred())
+				Expect(events).To(Equal(want))
+			},
+			Entry("messages", "/v1/messages", `"max_tokens":20,"messages":[{"role":"user","content":"hello world"}]`, []string{
+				api.MessagesEventMessageStart, api.MessagesEventContentBlockStart, api.MessagesEventPing,
+				api.MessagesEventContentBlockStop, api.MessagesEventMessageDelta, api.MessagesEventMessageStop,
+			}),
+			Entry("responses", "/v1/responses", `"input":"hello world"`, []string{
+				api.ResponsesEventCreated, api.ResponsesEventInProgress, api.ResponsesEventOutputItemAdded,
+				api.ResponsesEventContentPartAdded, api.ResponsesEventTextDone, api.ResponsesEventContentPartDone,
+				api.ResponsesEventOutputItemDone, api.ResponsesEventCompleted,
+			}),
+		)
+
 		DescribeTable("Should return cache_threshold for every choice when the hit rate is below the threshold",
 			func(stream bool) {
 				globalThreshold := 0.5
@@ -588,14 +617,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			go func() {
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndChatParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -603,6 +633,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(5))
 			Expect(removedCount).To(Equal(0))
+			requests.Wait()
 		})
 
 		It("completions", func() {
@@ -619,14 +650,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 			Expect(err).NotTo(HaveOccurred())
 
-			go func() {
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndCompletionParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -634,6 +666,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(2))
 			Expect(removedCount).To(Equal(0))
+			requests.Wait()
 		})
 
 		It("passive", func() {
@@ -657,14 +690,15 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			//nolint
 			defer sub.Close()
 
-			go func() {
+			var requests backgroundRequests
+			requests.Go(sub, func() {
 				time.Sleep(200 * time.Millisecond)
 
 				openaiclient, params := getOpenAIClientAndChatParams(client, model, longPrompt, false)
 				resp, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resp.Choices).ShouldNot(BeEmpty())
-			}()
+			})
 
 			// read one event
 			msg, err := sub.Recv()
@@ -672,6 +706,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			storedCount, removedCount, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, 0)
 			Expect(storedCount).To(Equal(5))
 			Expect(removedCount).To(Equal(0))
+			requests.Wait()
 		})
 
 		// extendedPrompt shares all blocks of longPrompt and adds enough text to push past the next block boundary.
@@ -699,7 +734,8 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				client, err := startServerWithArgsAndEnv(ctx, mode, args, map[string]string{"POD_IP": "localhost"})
 				Expect(err).NotTo(HaveOccurred())
 
-				go func() {
+				var requests backgroundRequests
+				requests.Go(sub, func() {
 					time.Sleep(200 * time.Millisecond)
 
 					// First request — all blocks new, no cached prefix
@@ -713,7 +749,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 					resp2, err := openaiclient2.Completions.New(ctx, params2)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(resp2.Choices).ShouldNot(BeEmpty())
-				}()
+				})
 
 				// First event: all blocks new -> parent must be EmptyBlockHash (0)
 				msg1, err := sub.Recv()
@@ -729,6 +765,7 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 				events2, _, _ := kvcache.ParseKVEvent(msg2.Frames, topic, 1)
 				Expect(events2).NotTo(BeEmpty())
 				Expect(events2[0].ParentHash).To(Equal(lastHashFromFirst))
+				requests.Wait()
 			},
 			Entry("array format (legacy)", "false"),
 			Entry("map format (vLLM PR #42892)", "true"),
