@@ -78,6 +78,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateTokenizeResponse` | Fields a `/tokenize` response carries beyond `count`, `tokens` and `max_model_len` (vLLM adds `token_strs` when `return_token_strs` is set; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateMessagesDeltaUsage` | Fields the usage of a streamed `/v1/messages` `message_delta` event carries beyond `output_tokens` (vLLM adds the input fields of the full usage; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `NewMetricsAdapter` | Prometheus metric names, labels, and the fake-metrics schema | [metrics.go](../pkg/engine/vllm/metrics.go), [fakemetrics.go](../pkg/engine/vllm/fakemetrics.go), [sglang/fakemetrics.go](../pkg/engine/sglang/fakemetrics.go) |
+| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: none) | [tracing.go](../pkg/engine/vllm/tracing.go) |
 | `NewKVEventEncoder` | The wire format of a single KV-cache event | [kvevents.go](../pkg/engine/vllm/kvevents.go) |
 | `EmbeddingInputLimit` | The engine's own `/v1/embeddings` parameters, how many tokens of each input are embedded, and the rejection of an input (vLLM applies `truncate_prompt_tokens` and then rejects an input longer than the context window; SGLang rejects an input over its input length limit) | [embeddings.go](../pkg/engine/vllm/embeddings.go), [sglang/embeddings.go](../pkg/engine/sglang/embeddings.go) |
 
@@ -138,8 +139,8 @@ The order matters because each step's output is the next step's input. `main` re
       variable can act as a fallback for an unset flag rather than an override of a set one.
    8. `Configuration.validate` checks the common fields, then `ValidateConfig` checks the engine's.
 2. `simulator.Start` builds each rank's `SimContext`, which calls `NewMetricsAdapter` to wire the metrics
-   bus and, when the KV cache is enabled and multi-modal encoder-only mode is not, `NewKVEventEncoder` to
-   wire the block cache.
+   bus and `NewRequestTracer` to get the engine's tracer, if it is enabled. When the KV cache is enabled
+   and multi-modal encoder-only mode is not, it also calls `NewKVEventEncoder` to wire the block cache.
 3. `Communication.Start` calls `NewRequestValidator` when strict validation is enabled. It consults
    `BindGRPC`, unless multi-modal encoder-only mode is enabled, and opens a gRPC listener only if it
    returns true. It then calls `BindHTTP` while building the HTTP router.

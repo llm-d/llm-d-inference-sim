@@ -241,6 +241,7 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.Float64Var(&cfg.KVCache.KVEventDropRate, "kv-event-drop-rate", cfg.KVCache.KVEventDropRate, "Probability [0, 1] of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by --seed)")
 
 	common.AddToggle(f, &cfg.EnableSleepMode, "enable-sleep-mode", "Enable sleep mode", "Disable sleep mode")
+	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint, "OTLP/gRPC endpoint to export request trace spans to (empty disables)")
 
 	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
 		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
@@ -260,6 +261,7 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 		"enforce-eager", "Always use eager-mode PyTorch, ignored", "Don't always use eager-mode PyTorch, ignored")
 	common.AddToggle(f, &dummyBool,
 		"enable-prefix-caching", "Enable prefix caching, ignored", "Disable prefix caching, ignored")
+	f.StringVar(&dummyString, "collect-detailed-traces", "", "Modules to collect detailed traces for, ignored")
 	f.IntVar(&dummyInt, "tensor-parallel-size", 0, "Number of tensor parallel replicas, ignored")
 
 	// Declared only so they appear in --help; BindFlags pre-scans their values.
@@ -337,8 +339,8 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 	// Settings with no group of their own, whose flags this engine registers
 	// and whose behavior it implements: sleep mode needs this engine's dev-mode
 	// env var and its /sleep routes, the encoder-only mode is vLLM's spelling
-	// for skipping the language component, and forwarded prompt ids are a
-	// vLLM kv_transfer_params field.
+	// for skipping the language component, forwarded prompt ids are a vLLM
+	// kv_transfer_params field, and the exported trace span is vLLM's.
 	if err := claimBool(rawYAML, "enable-sleep-mode", &cfg.EnableSleepMode); err != nil {
 		return err
 	}
@@ -348,6 +350,10 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 	if err := claimBool(rawYAML, "enable-prompt-token-ids", &cfg.EnablePromptTokenIDs); err != nil {
 		return err
 	}
+	if err := common.UnmarshalYAMLKey(rawYAML, "otlp-traces-endpoint", &cfg.OTLPTracesEndpoint); err != nil {
+		return err
+	}
+	delete(rawYAML, "otlp-traces-endpoint")
 
 	return nil
 }

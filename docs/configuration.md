@@ -308,12 +308,17 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 
 Fake metric values can also be updated at runtime via [`POST /admin/config`](api.md#adminconfig) with a `fake-metrics` field — the body is a partial update, so only the specified metrics are changed and metrics omitted from the request remain unchanged. Absent fields and fields explicitly set to `null` are equivalent and leave the existing value alone; to clear a slice- or map-valued metric send `[]` or `{}` respectively. For a labeled metric that is specified in the update, such as `request-success-total`, `prompt-tokens-by-source`, `loras`, or an SGLang metric split by `is_streaming`, the new value replaces the old one as a whole: label values not included in it are removed from both `/metrics` and `GET /admin/config`, except that `request-success-total` reports the finish reasons it always carries as 0, and `prompt-tokens-by-source` its three sources. Scalar metrics cannot be cleared via partial update. A fixed numeric update replaces a generator function for the specified scalar metric. If the simulator was started without `--fake-metrics`, the first non-null `fake-metrics` update also enables fake mode for that process (useful for per-pod load shaping when replicas share one Deployment); omitted gauges may keep their last real values until a later update sets them.
 
+#### Request tracing
+
+- `otlp-traces-endpoint`: OTLP/gRPC endpoint to export a trace span of each finished request to, for example `http://localhost:4317`, optional, empty by default, which disables tracing. See the [Request Tracing Guide](tracing.md).
+
 #### Ignored parameters
 The following command line parameters are ignored by the simulator:
 - `mm-processor-kwargs` - arguments to be forwarded to the model's processor for multi-modal data, ignored
 - `ec-transfer-config` - configuration for distributed EC cache transfer, ignored
 - `enforce-eager`, `no-enforce-eager` - controls whether PyTorch eager mode is always enforced, ignored
 - `enable-prefix-caching`, `no-enable-prefix-caching` - enable or disable prefix caching, ignored, behaves as enable-prefix-caching=true
+- `collect-detailed-traces` - modules to collect detailed traces for, ignored
 - `tensor-parallel-size` - number of tensor parallel replicas, ignored
 
 ### SGLang
@@ -442,3 +447,4 @@ behavior. Strict validation applies only to the two completion endpoints.
 
 - `PYTHONHASHSEED`: when **`--hash-seed` is not passed on the command line**, a non-empty value supplies the hash seed and overrides `hash-seed` from the YAML file (if any) and the default. If you pass `--hash-seed`, it always wins. Matches common Python hash randomization behavior.
 - `VLLM_SERVER_DEV_MODE`: when set to `1`, enables vLLM development mode. Currently used as an additional gate for the `/sleep` endpoint: even with `--enable-sleep-mode`, `/sleep` is a no-op unless `VLLM_SERVER_DEV_MODE=1` is set in the simulator's environment.
+- `OTEL_*`: the OpenTelemetry settings of [request tracing](tracing.md#environment-variables).

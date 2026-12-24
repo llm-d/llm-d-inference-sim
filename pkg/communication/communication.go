@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -273,9 +274,12 @@ func (c *Communication) Start(ctx context.Context, transport Transport) error {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// Concurrent, since each rank may wait for an unreachable trace collector.
+		var wg sync.WaitGroup
 		for _, rank := range served {
-			rank.processor.Stop()
+			wg.Go(rank.processor.Stop)
 		}
+		wg.Wait()
 
 		// Shut down HTTP first: grpcServer.Stop() closes grpcL which causes cmux to stop
 		// routing to httpL, making the HTTP server's Serve() return and set s.ln = nil.

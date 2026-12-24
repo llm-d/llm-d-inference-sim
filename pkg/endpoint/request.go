@@ -105,6 +105,12 @@ type RequestContext interface {
 	// QueueTime returns the seconds the request spent in the waiting queue, 0
 	// for a request a free worker took right away.
 	QueueTime() float64
+	// SetTimeToFirstToken records the seconds from StartProcessingTime to the
+	// first token.
+	SetTimeToFirstToken(seconds float64)
+	// TimeToFirstToken returns the seconds from StartProcessingTime to the first
+	// token, 0 for a request that has not produced one.
+	TimeToFirstToken() float64
 	ResponseChannel() common.Channel[*ResponseInfo]
 	tokenizedPromptForEcho() (*api.Tokenized, error)
 	encode() ([]uint32, []string, *api.RenderMMFeatures, error)
@@ -123,6 +129,7 @@ type baseRequestContext struct {
 	started         bool
 	queued          bool
 	queueTime       float64
+	ttft            float64
 	// kvCacheKey tells this context apart in the KV cache from others with the
 	// same request ID, which clients choose and may repeat.
 	kvCacheKey string
@@ -180,6 +187,14 @@ func (b *baseRequestContext) SetQueueTime(seconds float64) {
 
 func (b *baseRequestContext) QueueTime() float64 {
 	return b.queueTime
+}
+
+func (b *baseRequestContext) SetTimeToFirstToken(seconds float64) {
+	b.ttft = seconds
+}
+
+func (b *baseRequestContext) TimeToFirstToken() float64 {
+	return b.ttft
 }
 
 // start records the request as started, once it passed the checks that reject
