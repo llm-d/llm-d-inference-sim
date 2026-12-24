@@ -656,6 +656,18 @@ When the turn is a tool call (`tools` present and `tool_choice` is not `none`, a
 
 A response that stops at the `max_output_tokens` limit has status `incomplete` and `incomplete_details.reason` `max_output_tokens`, and its stream ends with `response.incomplete` instead of `response.completed`. The output item the limit cut also has status `incomplete`.
 
+## Unmatched routes
+
+When the router finds no route for a request and does not redirect it, an unknown path returns `404` with `{"detail":"Not Found"}`, and a known path called with a method it does not serve returns `405` with `{"detail":"Method Not Allowed"}`. Both are `application/json`, the FastAPI default body that vLLM 0.34.0 returns. SGLang mode returns the same bodies; they have not been checked against SGLang.
+
+Differences from vLLM that remain:
+
+- The `405` `Allow` header ends with `OPTIONS`. vLLM lists only the route's methods.
+- `OPTIONS` on a registered path returns `200` with that `Allow` header and an empty body. vLLM returns `405`, and with the default `--allowed-origins` it answers a CORS preflight (`Origin` plus `Access-Control-Request-Method`) with `400` "Disallowed CORS origin". The simulator has no CORS handling.
+- A path that differs from a route registered for the request's method only by a trailing slash or by letter case is redirected before the handlers above run: `301` for `GET`, `307` for other methods. vLLM redirects a trailing-slash mismatch with `307` and matches paths case-sensitively, so a case mismatch is a `404` there.
+- A path that differs only by a trailing slash from a route registered for other methods, such as `GET /v1/chat/completions/`, is not redirected and returns `404`. vLLM redirects any trailing-slash mismatch with `307`, even when the route does not serve the request's method.
+- The literal path `/*`, with any method other than `OPTIONS`, returns `405` with the JSON body above, because the router reads `*` as the server-wide `OPTIONS` target. vLLM returns `404`.
+
 ## `finish_reason` values
 
 The `finish_reason` field in choices may be one of:
