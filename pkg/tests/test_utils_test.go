@@ -941,12 +941,15 @@ func checkBucketBoundary(g gomega.Gomega, metrics string, modelName string, metr
 func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens int, numOfOutputTokens int, ttft int,
 	prefillTimePerToken int, interTokenLatency int, kvcacheTransferLatency int, kvCacheTransferTimePerToken int, doRemotePrefill bool) {
 	expectedPrefillTimeInSecs := 0.0
+	expectedQueueTimeInSecs := 0.0
 	if doRemotePrefill {
-		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm
+		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm:
+		// it waits in the queue for the KV transfer, and its prefill is one decode step
+		expectedPrefillTimeInSecs = float64(interTokenLatency) / 1000
 		if kvcacheTransferLatency != 0 {
-			expectedPrefillTimeInSecs = float64(kvcacheTransferLatency) / 1000
+			expectedQueueTimeInSecs = float64(kvcacheTransferLatency) / 1000
 		} else {
-			expectedPrefillTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
+			expectedQueueTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
 		}
 	} else {
 		if ttft > 0 {
@@ -958,12 +961,13 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 	}
 	expectedDecodeTimeInSecs := float64(interTokenLatency*(numOfOutputTokens-1)) / 1000
-	expectedE2ELatency := expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
+	expectedE2ELatency := expectedQueueTimeInSecs + expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
 
 	eventuallyMetrics(client, func(g gomega.Gomega, metricsData string) {
 		prevBoundary := math.Inf(-1)
 
 		for _, bucketBoundary := range common.RequestLatencyBucketsBoundaries {
+			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, bucketBoundary, prevBoundary, expectedQueueTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, bucketBoundary, prevBoundary, expectedPrefillTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, bucketBoundary, prevBoundary, expectedDecodeTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, bucketBoundary, prevBoundary, expectedE2ELatency)
@@ -972,6 +976,7 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 		// check the last bucket
 		lastBoundary := common.RequestLatencyBucketsBoundaries[len(common.RequestLatencyBucketsBoundaries)-1]
+		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, math.Inf(1), lastBoundary, expectedQueueTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, math.Inf(1), lastBoundary, expectedPrefillTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, math.Inf(1), lastBoundary, expectedDecodeTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, math.Inf(1), lastBoundary, expectedE2ELatency)

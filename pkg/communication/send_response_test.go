@@ -62,6 +62,8 @@ func (stubEngine) NewFakeMetrics() common.FakeMetrics { return nil }
 
 func (stubEngine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
 
+func (stubEngine) QueuesKVTransfer() bool { return true }
+
 func (stubEngine) EmbeddingInputLimit(_ *api.EmbeddingRequest, _ int) (func(int, bool) (int, *api.Error), *api.Error) {
 	return func(tokenCount int, _ bool) (int, *api.Error) { return tokenCount, nil }, nil
 }

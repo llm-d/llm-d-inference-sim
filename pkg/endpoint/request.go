@@ -111,6 +111,16 @@ type RequestContext interface {
 	// TimeToFirstToken returns the seconds from StartProcessingTime to the first
 	// token, 0 for a request that has not produced one.
 	TimeToFirstToken() float64
+	// RemotePrefillTokens tokenizes the prompt and returns the number of tokens
+	// whose KV blocks a remote prefill transfers to this instance. It returns
+	// false for a request without a remote prefill, and for one known to end
+	// without reading the blocks.
+	RemotePrefillTokens() (int, bool)
+	// SetKVTransferTime records how long the request waits in the queue for its
+	// KV blocks before a worker may take it.
+	SetKVTransferTime(d time.Duration)
+	// KVTransferTime returns the time set by SetKVTransferTime, 0 by default.
+	KVTransferTime() time.Duration
 	ResponseChannel() common.Channel[*ResponseInfo]
 	tokenizedPromptForEcho() (*api.Tokenized, error)
 	encode() ([]uint32, []string, *api.RenderMMFeatures, error)
@@ -130,6 +140,7 @@ type baseRequestContext struct {
 	queued          bool
 	queueTime       float64
 	ttft            float64
+	kvTransferTime  time.Duration
 	// kvCacheKey tells this context apart in the KV cache from others with the
 	// same request ID, which clients choose and may repeat.
 	kvCacheKey string
@@ -197,6 +208,30 @@ func (b *baseRequestContext) TimeToFirstToken() float64 {
 	return b.ttft
 }
 
+func (b *baseRequestContext) SetKVTransferTime(d time.Duration) {
+	b.kvTransferTime = d
+}
+
+func (b *baseRequestContext) KVTransferTime() time.Duration {
+	return b.kvTransferTime
+}
+
+func (b *baseRequestContext) RemotePrefillTokens() (int, bool) {
+	req := b.Request()
+	if !req.IsDoRemotePrefill() || req.CacheThresholdFinishReason() {
+		return 0, false
+	}
+	if b.runtime.Config().KVLeaseExpiredPolicy == common.KVLeaseExpiredPolicyFail &&
+		req.IsKVLeaseExpired(b.StartProcessingTime()) {
+		return 0, false
+	}
+	// HandleRequest runs the same steps and answers with their error.
+	if b.tokenizePrompt() != nil || b.checkPromptLength() != nil {
+		return 0, false
+	}
+	return getNumberOfPromptTokens(req), true
+}
+
 // start records the request as started, once it passed the checks that reject
 // it before it runs.
 func (b *baseRequestContext) start() {
@@ -220,7 +255,8 @@ func RenderBadRequest(err error) *api.Error {
 	return &apiErr
 }
 
-func (b *baseRequestContext) tokenize() *api.Error {
+// tokenizePrompt tokenizes the prompt unless that is already done.
+func (b *baseRequestContext) tokenizePrompt() *api.Error {
 	req := b.Request()
 
 	if tokens := req.TokenizedPrompt(); tokens == nil {
@@ -243,6 +279,14 @@ func (b *baseRequestContext) tokenize() *api.Error {
 		req.SetMMFeatures(mmFeatures)
 	}
 
+	return nil
+}
+
+func (b *baseRequestContext) tokenize() *api.Error {
+	if err := b.tokenizePrompt(); err != nil {
+		return err
+	}
+
 	if b.runtime.Config().Mode == common.ModeEcho {
 		// in echo mode need to calculate which part of input will be sent back,
 		// e.g. in /chat/completions we send back only the last message's content
@@ -253,7 +297,7 @@ func (b *baseRequestContext) tokenize() *api.Error {
 			return &serverErr
 		}
 
-		req.SetTokenizedPromptForEcho(echoTokenized)
+		b.Request().SetTokenizedPromptForEcho(echoTokenized)
 	}
 
 	return nil
@@ -293,6 +337,22 @@ type forwardedPromptLengthChecker interface {
 	checkForwardedPromptLength(maxModelLen int) *api.Error
 }
 
+// checkPromptLength returns the error of a request whose tokenized prompt does
+// not fit max-model-len or leaves no room for min_tokens.
+func (b *baseRequestContext) checkPromptLength() *api.Error {
+	if forwarded, ok := b.Request().(forwardedPromptLengthChecker); ok {
+		if err := forwarded.checkForwardedPromptLength(b.runtime.Config().MaxModelLen); err != nil {
+			return err
+		}
+	}
+
+	if errMsg, errCode := b.validateTokenizedRequest(); errMsg != "" {
+		oaiServerError := api.NewError(errMsg, errCode, nil)
+		return &oaiServerError
+	}
+	return nil
+}
+
 func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) {
 	req := reqCtx.Request()
 	dispModel := req.GetDisplayedModel()
@@ -301,15 +361,8 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		return nil, err
 	}
 
-	if forwarded, ok := req.(forwardedPromptLengthChecker); ok {
-		if err := forwarded.checkForwardedPromptLength(reqCtx.runtime.Config().MaxModelLen); err != nil {
-			return nil, err
-		}
-	}
-
-	if errMsg, errCode := reqCtx.validateTokenizedRequest(); errMsg != "" {
-		oaiServerError := api.NewError(errMsg, errCode, nil)
-		return nil, &oaiServerError
+	if err := reqCtx.checkPromptLength(); err != nil {
+		return nil, err
 	}
 
 	reqCtx.start()
