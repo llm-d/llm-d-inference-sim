@@ -225,6 +225,11 @@ the hooks behind this.
 
 - `enable-prompt-token-ids`, `no-enable-prompt-token-ids`: Use `kv_transfer_params.prompt_token_ids` as the prompt of a chat completion that carries it, instead of rendering `messages`, as vLLM does with `--enable-prompt-token-ids`. Off by default, so the request is rendered and the ids are not checked, as on a vLLM server with neither the flag nor a KV-transfer connector that reuses prompt ids; the simulator has no such connector. The cases where the ids are ignored even with the flag, and the errors for malformed ids, are listed under `/v1/chat/completions` in [HTTP endpoints](http-endpoints.md). SGLang does not accept this flag.
 
+#### Engine steps
+
+- `max-num-batched-tokens`: maximum number of tokens in an engine step, as in vLLM. A request waits in the queue until a step has room for it. Must be at least `max-num-seqs`, and requires `step-times`. Optional, default is 0 (engine steps are not modeled). See [Engine steps](latency-simulation.md#engine-steps).
+- `step-times`: how long an engine step takes by the number of tokens in it, as at least two comma-separated `tokens=time` points in ascending order, e.g. `1=16ms,512=48ms,2048=190ms`.
+
 #### Sleep mode and encoder-only mode
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.

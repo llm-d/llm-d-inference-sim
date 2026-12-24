@@ -51,6 +51,16 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		}
 	}
 
+	if cfg.MaxNumBatchedTokens < 0 {
+		return errors.New("max num batched tokens cannot be negative")
+	}
+	if cfg.MaxNumBatchedTokens > 0 && cfg.MaxNumBatchedTokens < cfg.MaxNumSeqs {
+		return errors.New("max num batched tokens cannot be less than max num seqs")
+	}
+	if (cfg.MaxNumBatchedTokens > 0) != (len(cfg.StepTimes) > 0) {
+		return errors.New("max-num-batched-tokens and step-times must be set together")
+	}
+
 	// No KV cache is built in encoder-only mode, so asking for one is an error.
 	if cfg.MMEncoderOnly && cfg.KVCache.EnableKVCache {
 		return errors.New("the KV cache is not supported in --mm-encoder-only mode")

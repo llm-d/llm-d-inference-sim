@@ -113,6 +113,8 @@ type SimContext struct {
 	Engine Engine
 	// nRunningReqs is the number of inference requests that are currently being processed.
 	nRunningReqs atomic.Int64
+	// steps models the engine steps with max-num-batched-tokens
+	steps engineSteps
 }
 
 // Engine is the part of the active engine the simulator core calls: its
@@ -234,6 +236,7 @@ func (s *SimContext) initialize(ctx context.Context) error {
 	s.Random = common.NewRandom(s.Config().Seed, s.Config().Port)
 
 	s.rebuildLatencyCalculator()
+	s.steps = newEngineSteps(s.Config())
 
 	for _, lora := range s.Config().Lora.LoraModules {
 		s.loraAdaptors.Store(lora.Name, lora.Path)
@@ -533,9 +536,19 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		started.RemotePrefillTokens = params.PromptTokens - params.CachedPromptTokens
 	}
 	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
-	ttft := s.latencyCalc().GetTimeToFirstToken(&params)
-	if !sleepUnlessDone(ttft, done) {
-		return false
+	var ttft time.Duration
+	if s.steps.enabled() && !params.DoRemotePrefill {
+		start := time.Now()
+		// a full cache hit still computes the last prompt token, for the first output token
+		if !s.steps.simulatePrefill(reqCtx, max(params.PromptTokens-params.CachedPromptTokens, 1)) {
+			return false
+		}
+		ttft = time.Since(start)
+	} else {
+		ttft = s.latencyCalc().GetTimeToFirstToken(&params)
+		if !sleepUnlessDone(ttft, done) {
+			return false
+		}
 	}
 	reqCtx.SetTimeToFirstToken(time.Since(reqCtx.StartProcessingTime()).Seconds())
 	generationTokens := 1
