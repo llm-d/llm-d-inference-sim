@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -368,6 +370,35 @@ var toolWithObjectWithoutRequiredParams = []openai.ChatCompletionToolUnionParam{
 			},
 		},
 	},
+}
+
+// boundedNumbersSchema sets bounds outside the default 0 to 100 range of generated numbers.
+var boundedNumbersSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"count": map[string]any{"type": "integer", "minimum": 200, "maximum": 201},
+		"ratio": map[string]any{"type": "number", "exclusiveMinimum": -0.6, "exclusiveMaximum": -0.5},
+		"levels": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "integer", "exclusiveMinimum": 300, "exclusiveMaximum": 302},
+		},
+	},
+	"required": []any{"count", "ratio", "levels"},
+}
+
+// expectBoundedNumbers checks JSON generated from boundedNumbersSchema.
+func expectBoundedNumbers(content string) {
+	GinkgoHelper()
+	var values struct {
+		Count  int     `json:"count"`
+		Ratio  float64 `json:"ratio"`
+		Levels []int   `json:"levels"`
+	}
+	Expect(json.Unmarshal([]byte(content), &values)).To(Succeed(), content)
+	Expect(values.Count).To(And(BeNumerically(">=", 200), BeNumerically("<=", 201)), content)
+	Expect(values.Ratio).To(And(BeNumerically(">", -0.6), BeNumerically("<", -0.5)), content)
+	Expect(values.Levels).NotTo(BeEmpty(), content)
+	Expect(values.Levels).To(HaveEach(301), content)
 }
 
 var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func() {
@@ -752,6 +783,56 @@ var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func
 		Expect(resp.Choices).To(HaveLen(1))
 		Expect(resp.Choices[0].Message.ToolCalls).ToNot(BeEmpty())
 	})
+
+	It("keeps numeric arguments within the bounds the schema sets", func() {
+		ctx := context.TODO()
+		client, err := startServer(ctx, common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		openaiclient, params := getOpenAIClientAndChatParams(client, model, testUserMessage, false)
+		params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("required")}
+		params.Tools = []openai.ChatCompletionToolUnionParam{
+			openai.ChatCompletionFunctionTool(openai.FunctionDefinitionParam{
+				Name:        "record_reading",
+				Description: openai.String("Record a reading"),
+				Parameters:  boundedNumbersSchema,
+			}),
+		}
+
+		resp, err := openaiclient.Chat.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.Choices).To(HaveLen(1))
+		Expect(resp.Choices[0].Message.ToolCalls).To(HaveLen(1))
+		expectBoundedNumbers(resp.Choices[0].Message.ToolCalls[0].Function.Arguments)
+	})
+
+	DescribeTable("rejects bounds that no number satisfies with 400 and keeps serving",
+		func(fields string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			post := func(schema string) (int, string) {
+				body := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}],` +
+					fmt.Sprintf(fields, schema) + `}`
+				resp, err := client.Post("http://localhost/v1/chat/completions", "application/json", strings.NewReader(body))
+				Expect(err).NotTo(HaveOccurred())
+				respBody, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resp.Body.Close()).To(Succeed())
+				return resp.StatusCode, string(respBody)
+			}
+			schema := `{"type":"object","properties":{"count":{"type":"integer","minimum":3,"maximum":%d}},"required":["count"]}`
+			status, body := post(fmt.Sprintf(schema, 1))
+			Expect(status).To(Equal(http.StatusBadRequest))
+			Expect(body).To(ContainSubstring("no value is within the schema's bounds"))
+			status, body = post(fmt.Sprintf(schema, 3))
+			Expect(status).To(Equal(http.StatusOK), body)
+		},
+		Entry("tool arguments",
+			`"tool_choice":"required","tools":[{"type":"function","function":{"name":"record","parameters":%s}}]`),
+		Entry("response_format",
+			`"response_format":{"type":"json_schema","json_schema":{"name":"record","schema":%s}}`),
+	)
 
 	DescribeTable("array parameter, no streaming",
 		func(mode string, minLength int, maxLength int, min float64, max float64) {

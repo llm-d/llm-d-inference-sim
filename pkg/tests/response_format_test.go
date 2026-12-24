@@ -124,6 +124,19 @@ var _ = Describe("Simulator for request with response_format", forEachEngine(fun
 		Entry("streaming", true),
 	)
 
+	It("keeps json_schema numbers within the bounds the schema sets", func() {
+		bounded := openai.ChatCompletionNewParamsResponseFormatUnion{
+			OfJSONSchema: &shared.ResponseFormatJSONSchemaParam{
+				JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
+					Name:   "reading",
+					Schema: boundedNumbersSchema,
+				},
+			},
+		}
+		content, _, _ := chat(common.ModeRandom, bounded, 0, false)
+		expectBoundedNumbers(content)
+	})
+
 	It("cuts the JSON at max_tokens", func() {
 		content, finishReason, completionTokens := chat(common.ModeRandom, jsonSchema, 3, false)
 		Expect(content).To(HavePrefix("{"))
