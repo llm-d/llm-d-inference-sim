@@ -56,6 +56,20 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 		}
 		handle(ctx)
 	})
+	decisions := comm.DecisionHandler(newDecisionsProtocol, nil)
+	r.POST("/v1/decisions", func(ctx *fasthttp.RequestCtx) {
+		mediaType, _, err := mime.ParseMediaType(string(ctx.Request.Header.ContentType()))
+		if err != nil || mediaType != "application/json" {
+			apiErr := api.NewError("Unsupported Media Type: Only 'application/json' is allowed",
+				fasthttp.StatusBadRequest, nil)
+			body, _ := json.Marshal(Engine{}.ErrorBody(apiErr, api.ErrorRouteDefault))
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			ctx.SetContentType("application/json")
+			ctx.SetBody(body)
+			return
+		}
+		decisions(ctx)
+	})
 }
 
 func writeSystemOneParseError(ctx *fasthttp.RequestCtx, err error) bool {
