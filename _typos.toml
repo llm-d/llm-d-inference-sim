@@ -1,10 +1,16 @@
 # Typos configuration for llm-d-inference-sim
 # https://github.com/crate-ci/typos
 
+[default]
+# hex strings such as W3C trace and span IDs
+extend-ignore-re = ["[0-9a-f]{16,}"]
+
 [default.extend-words]
 caf = "caf"
 PN = "PN"
 unmarshaling = "unmarshaling"
+# misspelled on purpose in kv_events_config_test.go to test the unknown-field error
+endpont = "endpont"
 
 [default.extend-identifiers]
 # temporal/height/width grid of multimodal items (image_grid_thw, video_grid_thw)
