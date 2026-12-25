@@ -191,6 +191,10 @@ func (Engine) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
 // when --max-queued-requests is reached.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }
 
+// QueuesKVTransfer is false: sglang keeps a transferring request in a queue of
+// its own, which neither num_queue_reqs nor --max-queued-requests counts.
+func (Engine) QueuesKVTransfer() bool { return false }
+
 // StreamErrorInBand is true for a 503 on the chat and text completion routes:
 // sglang answers a streaming request its scheduler aborted with a 200 whose
 // only frame is the error.

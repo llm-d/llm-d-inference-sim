@@ -88,12 +88,18 @@ Cache hits reduce TTFT only when using the token-aware path (i.e., `prefill-time
 
 When a request sets `kv_transfer_params.do_remote_prefill: true`, the simulator models the time to transfer pre-computed KV blocks from a remote prefill pod rather than running a local prefill:
 
-| Calculator | TTFT formula |
+| Calculator | Transfer time |
 |-----------|--------------|
 | `default` (no `kv-cache-transfer-latency`) | `prompt_tokens × kv-cache-transfer-time-per-token` |
 | `default` (with `kv-cache-transfer-latency` set) | fixed `kv-cache-transfer-latency` |
 | `constant` | fixed `kv-cache-transfer-latency` |
 | `per-token` | `prompt_tokens × kv-cache-transfer-time-per-token` |
+
+Under the vLLM engine, the request spends the transfer in the waiting queue, also when a worker is free, and takes no worker or LoRA slot until the transfer ends. Requests behind it in the queue can run in the meantime. It counts toward `max-waiting-queue-length`, so with a limit of 0 every request with a transfer time is rejected. Once a worker takes it, its first token takes one `inter-token-latency`. A request that never reads the blocks does not wait: a prompt over the context window, a forced `cache_threshold` finish reason, or a [KV lease](#kv-lease) that ran out under the `fail` policy.
+
+The wait differs from real vLLM in when the transfer starts and when its blocks count. The simulator starts the transfer when the request arrives, while vLLM with default settings does not start one as long as every running slot is busy. vLLM counts the request's KV blocks in `vllm:kv_cache_usage_perc` from the start of the transfer, while the simulator counts them only once the request runs.
+
+Under the SGLang engine, a worker spends the transfer as the request's time to first token.
 
 Relevant latency flags for disaggregated P/D:
 
