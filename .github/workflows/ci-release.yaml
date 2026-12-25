@@ -18,6 +18,10 @@ jobs:
   dev-build-and-push:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.fork != true
     runs-on: ubuntu-latest
+    # Serialized so an older build cannot move :latest after a newer one.
+    concurrency:
+      group: dev-build-and-push
+      cancel-in-progress: false
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -32,7 +36,8 @@ jobs:
           tag: ${{ steps.tag.outputs.sha_short }}
           image-name: llm-d-inference-sim-dev
           registry: ghcr.io/llm-d
-          prerelease: "true"
+          # "false" adds the :latest tag, which tracks the newest main build.
+          prerelease: "false"
 
   docker-build-and-push:
     if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
