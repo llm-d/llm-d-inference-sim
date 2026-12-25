@@ -47,6 +47,7 @@ Structure of requests/responses
         - top_logprobs
         - stream_options
           - include_usage
+          - continuous_usage_stats
         - ignore_eos
         - cache_hit_threshold
         - return_token_ids
@@ -132,6 +133,7 @@ Structure of requests/responses
         - min_tokens
         - stream_options
           - include_usage
+          - continuous_usage_stats
         - ignore_eos
         - logprobs
         - echo (string prompts only)
