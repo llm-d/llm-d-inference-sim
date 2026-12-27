@@ -257,8 +257,8 @@ type Configuration struct {
 	// Rank specifies the rank of this instance. Only used when running Data Parallel
 	// ranks as separate processes. If set, data-parallel-size is ignored
 	Rank int `yaml:"data-parallel-rank" json:"data-parallel-rank"`
-	// DPSinglePort serves all data-parallel-size ranks on port and picks the
-	// rank of each request from its x-data-parallel-rank header.
+	// DPSinglePort serves all data-parallel-size ranks on port. The engine
+	// reads the rank of each request from it (see Transport.DataParallelRank).
 	DPSinglePort bool `yaml:"data-parallel-single-port" json:"data-parallel-single-port"`
 
 	// SSL groups the HTTPS certificate settings.
@@ -296,6 +296,10 @@ type Configuration struct {
 	// that spells a flag for it claims the key. Not admin-configurable: the
 	// route is bound once at startup.
 	EnableMetrics bool `yaml:"-" json:"enable-metrics"`
+
+	// EnableRequestHeaderOverrides lets x-override-* request headers replace
+	// fields of the request body. Engine-owned (yaml:"-"), like EnableSleepMode.
+	EnableRequestHeaderOverrides bool `yaml:"-" json:"enable-request-header-overrides"`
 
 	// EnableRequestIDHeaders enables including X-Request-Id header in responses
 	EnableRequestIDHeaders bool `yaml:"enable-request-id-headers" json:"enable-request-id-headers"`

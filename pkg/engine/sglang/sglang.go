@@ -18,9 +18,9 @@ limitations under the License.
 // backend. It covers the engine-neutral surface (the OpenAI-compatible
 // endpoints, the latency model, and dataset-backed response generation),
 // SGLang's Prometheus metrics, real or fake, and the KV cache, whose events it
-// publishes in SGLang's format. SGLang's own HTTP routes and its LoRA adapters
-// are not implemented, and a configuration asking for one of them is rejected
-// rather than silently ignored.
+// publishes in SGLang's format. Of SGLang's own HTTP routes only /generate and
+// /v1/systemone are implemented. Its LoRA adapters are not, and a configuration
+// asking for them is rejected rather than silently ignored.
 package sglang
 
 import (

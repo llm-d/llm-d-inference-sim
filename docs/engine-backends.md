@@ -22,9 +22,9 @@ maps the name to an implementation, rejecting one that is not registered.
 SGLang support is experimental and incomplete: it is not ready for production use. For now it simulates
 the engine-neutral surface only: the OpenAI-compatible endpoints, the latency model, and dataset-backed
 response generation, with `owned_by` reported as `sglang`, plus the `sglang:`-prefixed metrics described
-in [Metrics](metrics.md#sglang), which `--enable-metrics` turns on. It has no native HTTP routes, no gRPC
-service, and no LoRA adapters. Because the settings behind those features are engine-owned, a
-configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
+in [Metrics](metrics.md#sglang), which `--enable-metrics` turns on. Of SGLang's native HTTP routes it serves
+[`/generate`](http-endpoints.md#sglang-generate) and `/v1/systemone`. It has no gRPC service
+and no LoRA adapters. Because the settings behind those features are engine-owned, a configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
 not exist.
 
 Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. Its publisher
@@ -71,6 +71,7 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `ChatToolCallsFinishReason` | The `finish_reason` of a chat-completion choice that ends in tool calls (vLLM: `stop` when `tool_choice` names the function, `tool_calls` otherwise; SGLang: always `tool_calls`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `KeepsCutNamedToolCall` | Whether a chat completion or `/v1/responses` response that is not streamed keeps a call to the function `tool_choice` names when the token limit cuts its arguments (vLLM: yes, with the arguments generated so far; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ReadsRequestIDHeader` | Whether a request takes its ID from `X-Request-Id` without `--enable-request-id-headers` (vLLM: yes, except on `/v1/responses`; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
+| `DataParallelRankRoutes`, `DataParallelRank` | With `--data-parallel-single-port`, the routes on which a request can name its rank, and how the rank is read from the request (vLLM: `x-data-parallel-rank`; SGLang: the same header on its OpenAI routes, `routed_dp_rank` or `x-override-routed-dp-rank` on `/generate`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatReasoningUsage` | Whether a chat-completion usage carries the reasoning-token count on its own (SGLang: always; vLLM: only with `--enable-reasoning-parser`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatReturnTokenIDs` | Whether a chat completion carries the prompt and output token ids when the request sets `return_token_ids` (vLLM: yes. SGLang: no; SGLang places them per choice as `prompt_token_ids` and `response_token_ids`, and only without streaming, which is not modeled, so the field has no effect on SGLang chat. Text completions carry the ids on every engine) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ForwardedPromptTokenIDs` | Whether, under the configuration, a chat completion that carries `kv_transfer_params.prompt_token_ids` uses them as its prompt instead of rendering its messages (vLLM: only with `--enable-prompt-token-ids`, and not in the cases listed under the endpoint in [http-endpoints.md](http-endpoints.md); SGLang: no, its chat completions have no `kv_transfer_params`) | [transport.go](../pkg/engine/vllm/transport.go) |

@@ -776,3 +776,42 @@ curl http://localhost:8000/v1/systemone \
     }
   }'
 ```
+
+## SGLang generate
+
+With `--engine sglang`, `POST /generate` simulates SGLang's native generation endpoint.
+
+- **request**
+    - text (a string)
+    - input_ids (an array of token ids; used instead of `text` when both are set)
+    - stream
+    - sampling_params
+        - max_new_tokens (default 128; `null` sets no limit)
+        - min_new_tokens
+        - ignore_eos
+    - cache_salt
+    - routed_dp_rank
+- **response**
+    - text
+    - output_ids
+    - meta_info
+        - id
+        - finish_reason (`{"type":"length","length":N,"ignored_stop":null}` or `{"type":"stop","matched":null}`)
+        - prompt_tokens
+        - completion_tokens
+        - cached_tokens
+        - dp_rank (the serving rank, `null` without `--data-parallel-single-port`)
+
+A streamed response sends the same object in every event, with the output generated so far rather than the new tokens alone, and a `null` `finish_reason` until the last one. `data: [DONE]` ends the stream.
+
+`routed_dp_rank` names the data-parallel rank that serves the request. With [`--enable-request-header-overrides`](configuration.md#request-header-overrides), the `x-override-routed-dp-rank` header replaces it, and a value that is not an integer gets `400 Bad Request`. `x-data-parallel-rank` is not read. A rank outside `0` to `data-parallel-size-1`, or other than `0` without `--data-parallel-single-port`, is rejected.
+
+A request rejected for its content gets `400 Bad Request` with `{"error":{"message":"..."}}`. With `stream: true`, it gets `200 OK` and a stream of one error event, as in SGLang, except when the body cannot be parsed.
+
+A batch (an array of texts or of token id arrays), `n` above 1 and `max_new_tokens: 0` are rejected, although SGLang serves them. Other request fields, including `rid`, and the other `x-override-*` headers are ignored.
+
+```bash
+curl http://localhost:8000/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "The capital of France is", "sampling_params": {"max_new_tokens": 16}, "routed_dp_rank": 0}'
+```
