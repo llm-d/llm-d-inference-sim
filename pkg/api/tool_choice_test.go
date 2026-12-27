@@ -47,6 +47,23 @@ var _ = Describe("ToolChoice UnmarshalJSON", func() {
 		Expect(json.Unmarshal([]byte(`"auto"`), &tc)).To(Succeed())
 		Expect(tc.OfFunctionToolChoice).To(BeNil())
 		Expect(tc.OfAuto.Value).To(Equal("auto"))
+
+		for _, body := range []string{
+			`{"type":"custom","custom":{"name":"grammar"}}`,
+			`{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[{"type":"function","name":"get_weather"}]}}`,
+		} {
+			var fresh ToolChoice
+			Expect(json.Unmarshal([]byte(body), &fresh)).To(Succeed())
+
+			// Start from a flat Responses API function so flatFunction is set.
+			var reused ToolChoice
+			Expect(json.Unmarshal([]byte(`{"type":"function","name":"get_weather"}`), &reused)).To(Succeed())
+			Expect(reused.IsFlatFunction()).To(BeTrue())
+
+			Expect(json.Unmarshal([]byte(body), &reused)).To(Succeed())
+			Expect(reused).To(Equal(fresh), body)
+			Expect(reused.IsFlatFunction()).To(BeFalse(), body)
+		}
 	})
 
 	It("handles leading whitespace and rejects empty input without panicking", func() {
