@@ -97,7 +97,7 @@ When a request sets `kv_transfer_params.do_remote_prefill: true`, the simulator 
 
 Under the vLLM engine, the request spends the transfer in the waiting queue, also when a worker is free, and takes no worker or LoRA slot until the transfer ends. Requests behind it in the queue can run in the meantime. It counts toward `max-waiting-queue-length`, so with a limit of 0 every request with a transfer time is rejected. Once a worker takes it, its first token takes one `inter-token-latency`. A request that never reads the blocks does not wait: a prompt over the context window, a forced `cache_threshold` finish reason, or a [KV lease](#kv-lease) that ran out under the `fail` policy.
 
-The wait differs from real vLLM in when the transfer starts and when its blocks count. The simulator starts the transfer when the request arrives, while vLLM with default settings does not start one as long as every running slot is busy. vLLM counts the request's KV blocks in `vllm:kv_cache_usage_perc` from the start of the transfer, while the simulator counts them only once the request runs.
+The wait differs from real vLLM in when the transfer starts, when its blocks count and when an aborted request leaves the queue. The simulator starts the transfer when the request arrives, while vLLM with default settings does not start one as long as every running slot is busy. vLLM counts the request's KV blocks in `vllm:kv_cache_usage_perc` from the start of the transfer, while the simulator counts them only once the request runs. vLLM removes an aborted request from the queue right away, while the simulator removes a request whose client disconnected when a queued transfer ends or a worker takes it.
 
 Under the SGLang engine, a worker spends the transfer as the request's time to first token.
 
@@ -117,7 +117,7 @@ See [configuration.md](configuration.md) for all latency parameters.
 vLLM's NIXL connector keeps the KV blocks of a prefill for a limited time (`kv_lease_duration`). When a router holds the decode request for longer, the blocks are gone before decode reads them. With `kv-lease-duration` set, the simulator models this:
 
 - The prefill response carries `remote_blocks_expiry_unix_ms` in its `kv_transfer_params`: the time the response was built plus `kv-lease-duration`, in Unix milliseconds. The router passes it on to the decode request with the rest of the record.
-- The decode instance compares it with the arrival time of a request that sets `do_remote_prefill`. Time the request spends in the decode instance's own waiting queue does not count, since vLLM's decode renews the lease of a request it has received. The decode instance does not need `kv-lease-duration`.
+- The decode instance compares it with the arrival time of a request that sets `do_remote_prefill`. Time the request spends in the decode instance's own waiting queue does not count, and neither does the transfer itself, since vLLM's decode renews the lease of a request it has received until the transfer completes. The decode instance does not need `kv-lease-duration`.
 
 | `kv-lease-expired-policy` | Response to a decode request that arrives after the lease ran out |
 |---|---|

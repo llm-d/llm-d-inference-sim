@@ -293,6 +293,28 @@ var _ = Describe("KV transfer of a remote prefill", func() {
 		Eventually(sim.OpenRequests).Should(BeZero())
 	})
 
+	It("drops abandoned requests from the queue when another transfer ends", func() {
+		sim, bus := startSim(vllm.New(), "--kv-cache-transfer-time-per-token", "100ms",
+			"--max-waiting-queue-length", "2", "--lora-modules", `{"name":"lora1","path":"/path/to/lora1"}`)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		abandonedReq := newRequest("abandoned", 600, true)
+		abandonedReq.Model = "lora1"
+		abandoned := send(ctx, sim, abandonedReq)
+		Eventually(bus.RequestQueued.Channel).Should(HaveLen(1))
+		cancel()
+
+		Eventually(finished(send(context.Background(), sim, newRequest("short", 1, true))), 5*time.Second).Should(BeTrue())
+		Eventually(finished(abandoned), 5*time.Second).Should(BeTrue())
+		Expect(bus.RequestDequeued.Channel).To(HaveLen(2))
+		Expect(bus.RequestRunning.Channel).To(HaveLen(1))
+		Expect(bus.LoRAChanged.Channel).To(Receive(Equal(
+			metrics.LoRAChanged{Model: "lora1", State: metrics.LoRAWaiting, Queued: true})))
+		Expect(bus.LoRAChanged.Channel).To(Receive(Equal(
+			metrics.LoRAChanged{Model: "lora1", State: metrics.LoRADropped, Queued: true})))
+		Eventually(sim.OpenRequests).Should(BeZero())
+	})
+
 	DescribeTable("answers a request that never reads the transferred blocks without waiting for them",
 		func(newReq func() *endpoint.TextCompletionsParsedRequest, args ...string) {
 			sim, bus := startSim(vllm.New(), append([]string{"--kv-cache-transfer-latency", "1h"}, args...)...)

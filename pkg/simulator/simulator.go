@@ -310,6 +310,9 @@ func (s *Simulator) processing(ctx context.Context) {
 			// Read before the queue is searched, so that a transfer ending during
 			// the search still gets the timer.
 			now := time.Now()
+			// No worker takes a request before its transfer ends, so an abandoned
+			// one would hold its place in the queue until then.
+			s.dropAbandonedFromQueue()
 			s.sendQueuedToFreeWorkers()
 			nextTransferEnd = time.Time{}
 			if end, ok := s.firstTransferEndAfter(now); ok {
@@ -539,6 +542,23 @@ func (s *Simulator) firstTransferEndAfter(t time.Time) (time.Time, bool) {
 		}
 	}
 	return first, !first.IsZero()
+}
+
+// dropAbandonedFromQueue drops the queued requests whose response is no longer read.
+func (s *Simulator) dropAbandonedFromQueue() {
+	s.queueLock.Lock()
+	defer s.queueLock.Unlock()
+
+	for elem := s.waitingQueue.Front(); elem != nil; {
+		next := elem.Next()
+		if item, ok := elem.Value.(waitingQueueItem); ok && item.reqCtx != nil && responseAbandoned(item.reqCtx) {
+			s.waitingQueue.Remove(elem)
+			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
+				metrics.RequestDequeued{}, s.Context.logger)
+			s.dropAbandoned(item.reqCtx)
+		}
+		elem = next
+	}
 }
 
 // go though the queue and find the first request that can be executed, while taking into consideration the max lora

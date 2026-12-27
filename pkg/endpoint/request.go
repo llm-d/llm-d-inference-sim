@@ -414,7 +414,8 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		}
 	}
 	// The lease is checked against the arrival time, so time in the waiting queue
-	// does not count.
+	// does not count, KV transfer included: vLLM's decode renews the lease until
+	// the transfer completes.
 	leaseExpired := req.IsKVLeaseExpired(reqCtx.StartProcessingTime())
 	policy := reqCtx.runtime.Config().KVLeaseExpiredPolicy
 	if leaseExpired {
