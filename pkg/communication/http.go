@@ -858,6 +858,15 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 			"Sending finish chunk failed")
 	}
 
+	// An empty response arrives as one part without tokens, so it opens and finishes its choice.
+	if endpoint.RespIsEmpty(response.RespCtx) {
+		if respBuilder.sendFinishReasonWithTokens() {
+			return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", response.RespCtx.FinishReason(), choiceIdx),
+				"Sending finish chunk failed")
+		}
+		return c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed")
+	}
+
 	errToSend := api.NewError("unexpected response part in streaming", fasthttp.StatusInternalServerError, nil)
 	c.sendStreamErrorAndDone(route, w, respBuilder, &errToSend)
 	return false

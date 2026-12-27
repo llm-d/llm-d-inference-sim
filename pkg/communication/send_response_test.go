@@ -432,6 +432,41 @@ var _ = Describe("sendStream cache_threshold choice", func() {
 	})
 })
 
+var _ = Describe("sendStream empty response", func() {
+	stream := func(req endpoint.Request, body string, respBuilder responseBuilder) string {
+		ctx := context.Background()
+		sim := newRunningSim(ctx)
+		Expect(req.Unmarshal([]byte(body))).To(Succeed())
+		req.SetRequestID("empty")
+		numChoices, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+		Expect(topErr).To(BeNil())
+		first := <-respChan.Channel
+
+		c := &Communication{logger: klog.Background(), transport: fakeTransport{}}
+		httpCtx := &fasthttp.RequestCtx{}
+		c.sendStream(httpCtx, *respChan, respBuilder, numChoices, first, nil, func() {})
+
+		out, err := io.ReadAll(httpCtx.Response.BodyStream())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(out)).NotTo(ContainSubstring(`"error"`))
+		Expect(string(out)).To(ContainSubstring("[DONE]"))
+		return string(out)
+	}
+
+	It("opens and finishes a chat choice", func() {
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":""}],"stream":true}`, common.TestModelName)
+		out := stream(&endpoint.ChatCompletionsRequest{}, body, &chatComplHTTPRespBuilder{transport: fakeTransport{}})
+		Expect(out).To(ContainSubstring(`"role":"assistant"`))
+		Expect(out).To(ContainSubstring(`"index":0,"finish_reason":"stop"`))
+	})
+
+	It("sends the finish reason of a generate output", func() {
+		body := fmt.Sprintf(`{"model":%q,"token_ids":[],"sampling_params":{"max_tokens":5},"stream":true}`, common.TestModelName)
+		out := stream(&endpoint.GenerateRequest{}, body, &generateHTTPRespBuilder{})
+		Expect(out).To(ContainSubstring(`"finish_reason":"stop"`))
+	})
+})
+
 // The choices of one request can end with different finish reasons. The last
 // chunk of each streamed choice must carry that choice's own reason, not the
 // reason of the choice that responded first.
