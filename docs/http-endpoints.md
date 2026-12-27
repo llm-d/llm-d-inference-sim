@@ -463,6 +463,7 @@ Structure of requests/responses
             - ignore_eos
         - features
             - mm_hashes
+            - mm_placeholders (in encoder-only mode, the `length` of a region is the size of its item in the encoder cache; an item without a region has the size of the [simulated tokenizer](#render-endpoints)'s run for its modality)
         - content_parts (the request's media; mutually exclusive with `features`, rejected with `400 Bad Request` when both are set)
             - type (`image_url`, `audio_url`, or `video_url`)
             - url
@@ -536,7 +537,7 @@ Structure of requests/responses
             - `score`: score, confidence, legend, probabilities
             - `noul`: noul
         - usage (input_tokens, output_tokens; output_tokens is always 0)
-- `/v1/decisions`
+- `/v1/decisions` with `--engine vllm`
     - **request**
         - model (required)
         - input (required text or user messages)
@@ -544,6 +545,34 @@ Structure of requests/responses
     - **response**
         - answers (array in question order)
         - usage
+- `/v1/decisions` with `--engine sglang`
+    - **request** (`Content-Type: application/json`)
+        - model (optional string; defaults to `"default"`)
+        - input (required nonblank text, object, or array)
+        - questions (required nonempty array)
+            - id (required distinct string)
+            - type (`choice`, `score`, or `yes_no`)
+            - question (required nonblank text, object, or array)
+            - `choice`: options (2 to 26 objects with `name` and optional `description`)
+            - `score`: levels (2 to 10 nonblank text, object, or arrays)
+            - `yes_no`: optional `yes` and `no` descriptions
+        - temperature (optional number greater than 0)
+        - prompt_format_version (optional; must be 1)
+        - return_prompt_token_ids (optional boolean)
+        - read_kwargs (optional; only `null` or `{}` accepted)
+        - chat_template_kwargs (optional object)
+        - images (optional array; nonempty input is rejected with HTTP 400)
+    - **response**
+        - object (`decisions`)
+        - model (requested model name, or `"default"`)
+        - prompt_format_version (1)
+        - answers (object keyed by question ID, in request order)
+            - type
+            - `choice`: choice, probabilities, label_mass
+            - `score`: score, probabilities, label_mass
+            - `yes_no`: probabilities, label_mass
+            - prompt_token_ids, label_token_ids (only when requested)
+        - usage (prompt_tokens, total_tokens, completion_tokens, reasoning_tokens)
 
 ### `/v1/responses` examples
 
@@ -775,4 +804,60 @@ curl http://localhost:8000/v1/systemone \
       "team": {"type": "choice", "criteria": {"billing": null, "shipping": null}}
     }
   }'
+```
+
+### SGLang Decisions
+
+With `--engine sglang`, send an `input` (nonblank text, object, or array) and a `questions` array to `POST /v1/decisions`. Each question has a distinct `id`, a `question`, and a `type` of `choice`, `score`, or `yes_no`. Choice questions accept 2 to 26 named options. Score questions accept 2 to 10 levels. The model defaults to `"default"` and the served prompt format version is 1.
+
+Answers are keyed by question ID in request order and contain probabilities and a synthetic `label_mass` of 1. A positive `temperature` scales probabilities. Setting `return_prompt_token_ids` returns the simulated prompt IDs and the candidate label token IDs. Usage reports prompt tokens with zero completion tokens. Invalid requests and image inputs return HTTP 400 with SGLang's error object.
+
+```bash
+curl http://localhost:8000/v1/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "input": "Billing",
+    "questions": [
+      {"id":"team","type":"choice","question":"Which team?","options":[{"name":"billing"},{"name":"shipping"}]}
+    ]
+  }'
+```
+
+## SGLang generate
+
+With `--engine sglang`, `POST /generate` simulates SGLang's native generation endpoint.
+
+- **request**
+    - text (a string)
+    - input_ids (an array of token ids; used instead of `text` when both are set)
+    - stream
+    - sampling_params
+        - max_new_tokens (default 128; `null` sets no limit)
+        - min_new_tokens
+        - ignore_eos
+    - cache_salt
+    - routed_dp_rank
+- **response**
+    - text
+    - output_ids
+    - meta_info
+        - id
+        - finish_reason (`{"type":"length","length":N,"ignored_stop":null}` or `{"type":"stop","matched":null}`)
+        - prompt_tokens
+        - completion_tokens
+        - cached_tokens
+        - dp_rank (the serving rank, `null` without `--data-parallel-single-port`)
+
+A streamed response sends the same object in every event, with the output generated so far rather than the new tokens alone, and a `null` `finish_reason` until the last one. `data: [DONE]` ends the stream.
+
+`routed_dp_rank` names the data-parallel rank that serves the request. With [`--enable-request-header-overrides`](configuration.md#request-header-overrides), the `x-override-routed-dp-rank` header replaces it, and a value that is not an integer gets `400 Bad Request`. `x-data-parallel-rank` is not read. A rank outside `0` to `data-parallel-size-1`, or other than `0` without `--data-parallel-single-port`, is rejected.
+
+A request rejected for its content gets `400 Bad Request` with `{"error":{"message":"..."}}`. With `stream: true`, it gets `200 OK` and a stream of one error event, as in SGLang, except when the body cannot be parsed.
+
+A batch (an array of texts or of token id arrays), `n` above 1 and `max_new_tokens: 0` are rejected, although SGLang serves them. Other request fields, including `rid`, and the other `x-override-*` headers are ignored.
+
+```bash
+curl http://localhost:8000/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "The capital of France is", "sampling_params": {"max_new_tokens": 16}, "routed_dp_rank": 0}'
 ```

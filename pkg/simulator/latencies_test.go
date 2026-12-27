@@ -415,6 +415,26 @@ var _ = Describe("Check random latencies", Ordered, func() {
 		Expect(latency).To(BeNumerically("<=", float32(milliseconds(500))*1.7))
 	})
 
+	DescribeTable("calculates the encode latency from the embeddings alone",
+		func(newCalculator func(*common.LatenciesConfig, int, *common.Random) latencyCalculator) {
+			calculator := newCalculator(&common.LatenciesConfig{
+				EncodeTimePerToken:  30 * time.Microsecond,
+				TimeFactorUnderLoad: 3,
+			}, 1, random)
+			Expect(calculator.GetEncodeLatency(0)).To(BeZero())
+			Expect(calculator.GetEncodeLatency(256)).To(Equal(7680 * time.Microsecond))
+		},
+		Entry("default", func(l *common.LatenciesConfig, n int, r *common.Random) latencyCalculator {
+			return newDefaultCalculator(l, n, r)
+		}),
+		Entry("constant", func(l *common.LatenciesConfig, n int, r *common.Random) latencyCalculator {
+			return newConstantCalculator(l, n, r)
+		}),
+		Entry("per-token", func(l *common.LatenciesConfig, n int, r *common.Random) latencyCalculator {
+			return newPerTokenCalculator(l, n, r)
+		}),
+	)
+
 	It("keeps sub-millisecond latencies", func() {
 		latencies := common.LatenciesConfig{
 			InterTokenLatency:           750 * time.Microsecond,

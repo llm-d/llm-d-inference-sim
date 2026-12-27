@@ -56,6 +56,9 @@ type ResponseContext interface {
 	SetCreationTime(int64)
 	TopLogprobs() *int
 	ECTransferParams() map[string]api.ECTransferParams
+	// MMItems returns the request's multimodal items in prompt order, in
+	// encoder-only mode only.
+	MMItems() []MMItem
 	SendImage() bool
 	// HasAudioOutput reports whether this response should include audio in
 	// the message (chat completions with modalities containing "audio").
@@ -93,6 +96,8 @@ type baseResponseContext struct {
 	sendUsage bool
 	// number of logprob options to include or nil if no logprobs needed
 	nLogprobs *int
+	// multimodal items of the request, set in encoder-only mode
+	mmItems []MMItem
 	// wait group of this response
 	wg *sync.WaitGroup
 }
@@ -165,6 +170,10 @@ func (respCtx *baseResponseContext) Instructions() *string {
 
 func (respCtx *baseResponseContext) ECTransferParams() map[string]api.ECTransferParams {
 	return nil
+}
+
+func (respCtx *baseResponseContext) MMItems() []MMItem {
+	return respCtx.mmItems
 }
 
 func (b *baseResponseContext) Done() {

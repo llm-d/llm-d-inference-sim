@@ -640,8 +640,9 @@ func (c *ChatCompletionsRequest) GetLogprobs() *int {
 	if c.TopLogprobs != nil {
 		return c.TopLogprobs // Return the top_logprobs value
 	}
-	// Default to 1 if logprobs=true but no top_logprobs specified
-	defaultVal := 1
+	// top_logprobs defaults to 0 in vLLM and SGLang: each token keeps its own
+	// logprob and gets no alternatives.
+	defaultVal := 0
 	return &defaultVal
 }
 
@@ -1454,7 +1455,8 @@ type SamplingExtraArgs struct {
 }
 
 type EncodeMMFeatures struct {
-	MMHashes map[string][]string `json:"mm_hashes"`
+	MMHashes       map[string][]string            `json:"mm_hashes"`
+	MMPlaceholders map[string][]RenderPlaceholder `json:"mm_placeholders"`
 }
 
 var _ Request = (*GenerateRequest)(nil)

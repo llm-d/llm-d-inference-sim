@@ -97,6 +97,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
 		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
+		Entry("encoder-cache-size", "encoder-cache-size: 4096\n", "encoder-cache-size"),
 	)
 
 	// The same settings on the command line, for the symmetry the report above is
@@ -110,6 +111,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
 		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
+		Entry("encoder-cache-size", "--encoder-cache-size=4096"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
@@ -167,6 +169,29 @@ var _ = Describe("Configuration", func() {
 		// The flag is registered after the file has been read, so it overrides.
 		Entry("overridden by the flag", false, "enable-metrics: true\n", "--no-enable-metrics"),
 	)
+
+	DescribeTable("should resolve the request header overrides",
+		func(expected bool, env, contents string, flags ...string) {
+			GinkgoT().Setenv("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES", env)
+			args := append([]string{"cmd", "--model", "m", "--config", writeConfig(contents)}, flags...)
+			config, err := createSimConfig(args)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.EnableRequestHeaderOverrides).To(Equal(expected))
+		},
+		Entry("off by default", false, "", ""),
+		Entry("on by the environment variable", true, "1", ""),
+		Entry("on by another spelling SGLang takes", true, "Yes", ""),
+		Entry("on by the config file", true, "", "enable-request-header-overrides: true\n"),
+		Entry("on by the flag", true, "", "", "--enable-request-header-overrides"),
+		Entry("off by the environment variable over the file", false, "off", "enable-request-header-overrides: true\n"),
+		Entry("off by the flag over the environment variable", false, "1", "", "--enable-request-header-overrides=false"),
+	)
+
+	It("should reject an environment variable for the request header overrides that is not a boolean", func() {
+		GinkgoT().Setenv("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES", "maybe")
+		_, err := createSimConfig([]string{"cmd", "--model", "m"})
+		Expect(err).To(MatchError(ContainSubstring("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES")))
+	})
 
 	It("should reject a non-boolean metrics toggle in a config file", func() {
 		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,

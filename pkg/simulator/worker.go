@@ -18,6 +18,7 @@ package simulator
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -158,7 +159,8 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		}, s.Context.logger)
 	if s.Context.requestTracer != nil {
 		s.Context.requestTracer.TraceRequest(&tracing.FinishedRequest{
-			ID:               respCtx.RequestID(),
+			// A string that is not valid UTF-8 fails the export of its whole batch.
+			ID:               strings.ToValidUTF8(respCtx.RequestID(), "\uFFFD"),
 			TraceContext:     req.TraceContext(),
 			Arrival:          reqCtx.StartProcessingTime(),
 			PromptTokens:     respCtx.UsageData().PromptTokens,

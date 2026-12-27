@@ -17,10 +17,10 @@ limitations under the License.
 // Package sglang implements the engine.Engine interface for the SGLang
 // backend. It covers the engine-neutral surface (the OpenAI-compatible
 // endpoints, the latency model, and dataset-backed response generation),
-// SGLang's Prometheus metrics, real or fake, the trace span of a request, and
-// the KV cache, whose events it publishes in SGLang's format. SGLang's own HTTP
-// routes and its LoRA adapters are not implemented, and a configuration asking
-// for one of them is rejected rather than silently ignored.
+// SGLang's Prometheus metrics, real or fake, request tracing, and the KV cache,
+// whose events it publishes in SGLang's format. It also serves /generate,
+// /v1/systemone and /v1/decisions. It rejects configurations that request
+// LoRA adapters.
 package sglang
 
 import (

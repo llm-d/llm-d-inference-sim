@@ -56,6 +56,14 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		return errors.New("the KV cache is not supported in --mm-encoder-only mode")
 	}
 
+	if cfg.EncoderCacheSize < 0 {
+		return errors.New("encoder cache size cannot be negative")
+	}
+	// The encoder cache is built only in encoder-only mode.
+	if cfg.EncoderCacheSize > 0 && !cfg.MMEncoderOnly {
+		return errors.New("the encoder cache is supported only in --mm-encoder-only mode")
+	}
+
 	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.TokenBlockSize != 8 && cfg.KVCache.TokenBlockSize != 16 && cfg.KVCache.TokenBlockSize != 32 &&
 			cfg.KVCache.TokenBlockSize != 64 && cfg.KVCache.TokenBlockSize != 128 {

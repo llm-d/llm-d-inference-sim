@@ -87,9 +87,9 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, the request tracing flags, and the fake-metrics flags. LoRA
-// is not among them: its flags are spelled per engine, so this engine registers
-// none until it has its own.
+// defaults to off, request tracing, request header overrides, and the fake-metrics
+// flags. LoRA flags are spelled per engine, so this engine registers none until
+// it has its own.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
@@ -121,6 +121,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"enable-trace", "Enable exporting request trace spans", "Disable exporting request trace spans")
 	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint,
 		"OTLP/gRPC endpoint to export request trace spans to with --enable-trace")
+
+	f.BoolVar(&cfg.EnableRequestHeaderOverrides, headerOverridesFlag, cfg.EnableRequestHeaderOverrides,
+		"Let the x-override-routed-dp-rank header replace routed_dp_rank on /generate")
 
 	if fakeMetricsStrings != nil {
 		if len(fakeMetricsStrings) == 0 {
@@ -202,7 +205,7 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 }
 
 // claimYAMLKeys reads this engine's own flat config-file keys out of a config
-// file's raw tree: the toggles whose flags BindFlags registers, page-size,
+// file's raw tree: the booleans whose flags BindFlags registers, page-size,
 // otlp-traces-endpoint, and the fake-metrics block. rawYAML is nil when no
 // --config file was given; indexing and deleting a nil map are both no-ops.
 //
@@ -223,6 +226,10 @@ func claimYAMLKeys(cfg *common.Configuration, rawYAML map[string]any) error {
 		return err
 	}
 	delete(rawYAML, "otlp-traces-endpoint")
+
+	if err := claimBool(rawYAML, headerOverridesFlag, &cfg.EnableRequestHeaderOverrides); err != nil {
+		return err
+	}
 
 	if err := common.UnmarshalYAMLKey(rawYAML, "page-size", &cfg.KVCache.TokenBlockSize); err != nil {
 		return err

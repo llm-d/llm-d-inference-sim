@@ -101,6 +101,7 @@ For a detailed explanation of how the simulator models inference time and what e
 - `kv-lease-expired-policy`: what a decode request gets when it arrives after the lease has run out, optional, `fail` (default) or `corrupt`. Set it on the decode instance. See [KV lease](kv-cache.md#kv-lease).
 - `time-to-generate-image`: simulated time to generate an image in omni mode. When a chat completion request is going to emit an image chunk, the simulator sleeps for this duration before sending it. Optional, default is zero.
 - `time-to-generate-image-std-dev`: standard deviation for `time-to-generate-image`, optional, default is zero. Can't be more than 30% of `time-to-generate-image`, will not cause the actual image generation time to differ by more than 70% from `time-to-generate-image`.
+- `encode-time-per-token`: time the multimodal encoder takes per encoder embedding of an item that is not in the [encoder cache](#sleep-mode-and-encoder-only-mode), optional, default is zero. No effect without `mm-encoder-only`. See [Latency Simulation](latency-simulation.md#encode-time-per-token).
 - `seed`: random seed for operations (if not set, current Unix time in nanoseconds is used)
 
 #### Per-token calculator parameters
@@ -146,7 +147,7 @@ A single request can be failed mid-stream with the `X-Stream-Failure` request he
 ### Data parallel
 - `data-parallel-size`: number of ranks to run in Data Parallel deployment, from 1 to 8, default is 1. Ports are assigned sequentially: rank 0 uses the configured `port`, rank 1 uses `port+1`, etc. When `--zmq-endpoint` is also set, each rank's ZMQ endpoint port is offset by the same amount — rank 0 publishes to the configured endpoint, rank 1 to `endpoint_port+1`, etc. Each rank also embeds its index in the `data_parallel_rank` field of every published event batch.
 - `data-parallel-rank`: the rank of this instance, used only when running Data Parallel ranks as separate processes. If set, `data-parallel-size` is ignored and a single simulator starts with this rank index embedded in its ZMQ event batches.
-- `data-parallel-single-port`: serve all `data-parallel-size` ranks on `port`, as vLLM's Rust frontend and SGLang with DP attention do, default is false. On the routes where the engine reads `x-data-parallel-rank` (vLLM: chat completions, completions, responses, messages, decisions, `/v1/systemone`, `/inference/v1/generate` and the render routes; SGLang: chat completions, completions and responses), a request goes to the rank in that header, a request without the header goes to the ranks in turn, and a value outside `0` to `data-parallel-size-1` gets `400`. Every other request goes to rank 0, which applies `POST /admin/config`, LoRA load and unload, `/sleep` and `/wake_up` to every rank; `/is_sleeping` reports `true` when every rank sleeps. Inference responses carry the serving rank in the `x-inference-dp-rank` header. `/metrics` returns the series of every rank, labelled `engine` (vLLM) or `dp_rank` (SGLang) with the rank. Each rank keeps its own ZMQ endpoint offsets. gRPC requests are served by rank 0. Cannot be used with `data-parallel-rank`.
+- `data-parallel-single-port`: serve all `data-parallel-size` ranks on `port`, as vLLM's Rust frontend and SGLang with DP attention do, default is false. On the routes where the engine reads `x-data-parallel-rank` (vLLM: chat completions, completions, responses, messages, decisions, `/v1/systemone`, `/inference/v1/generate` and the render routes; SGLang: chat completions, completions and responses), a request goes to the rank in that header, a request without the header goes to the ranks in turn, and a value outside `0` to `data-parallel-size-1` gets `400`. SGLang's `/generate` does not read that header and takes the rank from [its own inputs](http-endpoints.md#sglang-generate), with the same turns for a request without one. Every other request goes to rank 0, which applies `POST /admin/config`, LoRA load and unload, `/sleep` and `/wake_up` to every rank; `/is_sleeping` reports `true` when every rank sleeps. Inference responses carry the serving rank in the `x-inference-dp-rank` header. `/metrics` returns the series of every rank, labelled `engine` (vLLM) or `dp_rank` (SGLang) with the rank. Each rank keeps its own ZMQ endpoint offsets. gRPC requests are served by rank 0. Cannot be used with `data-parallel-rank`.
 
 ### Datasets
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `dataset:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.
@@ -229,6 +230,18 @@ the hooks behind this.
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.
 - `mm-encoder-only`, `no-mm-encoder-only`: Skip  (or don't skip) the language component of the model.
+- `encoder-cache-size`: size of the simulated encoder cache in encoder embeddings; an item takes as many as it has placeholder tokens. Optional, default is 0, which means no cache: every item is encoded for every request. vLLM instead requires at least 1 and derives a size from `max_num_batched_tokens` when the flag is unset. No effect on timing while `encode-time-per-token` is 0. A size above 0 requires `mm-encoder-only`.
+
+The encoder cache holds multimodal items by their `mm_hash` and makes room by evicting the least recently used ones. Each data-parallel rank has its own cache, and `/sleep` empties it. The main differences from vLLM:
+
+- The cache exists only in encoder-only mode. vLLM also uses it in its normal mode.
+- An item larger than the cache is encoded for every request and never stored. vLLM raises a size that is too small for the model's largest item, and rejects a request with an item larger than the cache.
+- A hash that the simulator computes itself includes the item's index among the request's items of the same modality, so the same URL at another index is another item. The hash that vLLM computes does not include the index.
+- A known hash is a hit even when the item's length differs from the stored one. vLLM rejects such a request.
+- A request's cached items are looked up before its missing ones are stored, so a missing item never turns a later cached one into a miss. vLLM goes through the items in prompt order and can evict a cached item that comes later in the same prompt.
+- The missing items of a request are encoded together, even when the cache cannot hold all of them at once. vLLM may spread them over several steps.
+- No references are counted, so any entry can be evicted at any time. vLLM does not evict an entry that a request still references.
+- Every placeholder token counts towards an item's size. vLLM counts only those that receive an embedding, which leaves out separator tokens inside an item.
 
 #### LoRA
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `lora:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.
@@ -399,6 +412,12 @@ settings, which keep their defaults, so it does not accept a nested `kvcache:` b
 - `enable-trace`: exports a trace span of each finished request, optional, default is off. See the [Request Tracing Guide](tracing.md).
 - `otlp-traces-endpoint`: OTLP/gRPC endpoint to export the spans to, optional, default is `localhost:4317`. It has no effect without `enable-trace`.
 
+#### Request header overrides
+
+- `enable-request-header-overrides`: lets the `x-override-routed-dp-rank` header replace `routed_dp_rank` on
+  [`/generate`](http-endpoints.md#sglang-generate), optional, default is off. SGLang has no such flag and reads
+  only the `SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES` [environment variable](#sglang-1).
+
 #### Other settings
 
 None of the other vLLM settings above are available under this engine, which simulates the
@@ -455,3 +474,7 @@ behavior. Strict validation applies only to the two completion endpoints.
 
 - `PYTHONHASHSEED`: when **`--hash-seed` is not passed on the command line**, a non-empty value supplies the hash seed and overrides `hash-seed` from the YAML file (if any) and the default. If you pass `--hash-seed`, it always wins. Matches common Python hash randomization behavior.
 - `VLLM_SERVER_DEV_MODE`: when set to `1`, enables vLLM development mode. Currently used as an additional gate for the `/sleep` endpoint: even with `--enable-sleep-mode`, `/sleep` is a no-op unless `VLLM_SERVER_DEV_MODE=1` is set in the simulator's environment.
+
+### SGLang
+
+- `SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES`: when **`--enable-request-header-overrides` is not passed on the command line**, a non-empty value sets it and overrides the YAML file (if any) and the default. As in SGLang, `true`, `1`, `yes`, `y` and `on` enable it, `false`, `0`, `no`, `n` and `off` disable it, in any case, and any other value is an error, which stops the simulator at startup.

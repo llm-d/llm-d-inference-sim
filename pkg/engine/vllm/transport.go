@@ -18,6 +18,7 @@ package vllm
 
 import (
 	"github.com/buaazp/fasthttprouter"
+	"github.com/llm-d/llm-d-router/pkg/common/grpc/vllm/gen/vllmpb"
 	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 
@@ -44,6 +45,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	r.POST("/v1/completions/derender", comm.HandleTextCompletionsDerender)
 	r.POST("/v1/load_lora_adapter", comm.HandleLoadLora)
 	r.POST("/v1/unload_lora_adapter", comm.HandleUnloadLora)
+	r.POST("/detokenize", comm.HandleDetokenize)
 	// emulates vLLM's Mooncake bootstrap endpoint on the prefill pod; the routing sidecar queries it to resolve remote engine ids
 	r.GET("/query", comm.HandleMooncakeQuery)
 	r.POST("/sleep", comm.HandleSleep)
@@ -54,6 +56,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 // BindGRPC registers comm as the vLLM gRPC engine service on server.
 func (Engine) BindGRPC(server *grpc.Server, comm *communication.Communication) bool {
 	pb.RegisterVllmEngineServer(server, comm)
+	vllmpb.RegisterInferenceServer(server, communication.NewInferenceServer(comm))
 	return true
 }
 
@@ -129,6 +132,11 @@ func (Engine) DataParallelRankRoutes() []string {
 		"/v1/responses/render",
 		"/v1/messages/render",
 	}
+}
+
+// DataParallelRank reads the rank header, whatever the route.
+func (Engine) DataParallelRank(_ string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error) {
+	return communication.RankFromHeader(req, cfg.DPSize)
 }
 
 // ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
