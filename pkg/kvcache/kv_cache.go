@@ -100,6 +100,7 @@ func (h *KVCacheHelper) Activate() {
 // OnRequestStart adds req to the cache and reports how much of its prompt was
 // already cached. A request with less than minHitRate of its prompt cached is
 // rejected before it allocates blocks: it is not added, and started is false.
+// While running requests hold the blocks req needs, it returns ErrNoFreeBlocks.
 func (h *KVCacheHelper) OnRequestStart(req api.Request, minHitRate float64) (stats metrics.PrefixCacheQueried,
 	started bool, err error) {
 	h.logger.V(logging.TRACE).Info("KV cache - process request")

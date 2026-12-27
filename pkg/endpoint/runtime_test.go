@@ -17,6 +17,8 @@ limitations under the License.
 package endpoint
 
 import (
+	"time"
+
 	"github.com/go-logr/logr"
 	"k8s.io/klog/v2"
 
@@ -48,9 +50,9 @@ func (f *fakeRuntime) GetResponseTokens(req api.Request) (*api.Tokenized, string
 	return nil, "", f.responseTokensErr
 }
 func (f *fakeRuntime) RandomResponses() bool { return !f.nonRandomResponses }
-func (f *fakeRuntime) KVCacheOnRequestStart(req api.Request, minHitRate float64) (metrics.PrefixCacheQueried, bool,
-	*api.Error) {
-	return metrics.PrefixCacheQueried{}, true, nil
+func (f *fakeRuntime) KVCacheOnRequestStart(req api.Request, minHitRate float64, done <-chan struct{}) (
+	metrics.PrefixCacheQueried, bool, time.Duration, *api.Error) {
+	return metrics.PrefixCacheQueried{}, true, 0, nil
 }
 func (f *fakeRuntime) KVCacheOnTokenGenerated(req api.Request, tokens []uint32) {}
 func (f *fakeRuntime) KVCacheOnRequestEnd(requestID string)                     {}
