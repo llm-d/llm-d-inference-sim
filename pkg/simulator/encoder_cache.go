@@ -57,9 +57,9 @@ func (c *encoderCache) encode(items []endpoint.MMItem, now time.Time,
 	defer c.mu.Unlock()
 
 	readyAt := now
-	missing := map[string]bool{}
 	embeddings := 0
-	var stored []*encoderCacheEntry
+	var missing []endpoint.MMItem
+	seen := map[string]bool{}
 	for _, item := range items {
 		if elem, ok := c.entries[item.Hash]; ok {
 			c.lru.MoveToBack(elem)
@@ -68,21 +68,21 @@ func (c *encoderCache) encode(items []endpoint.MMItem, now time.Time,
 			}
 			continue
 		}
-		if !missing[item.Hash] {
-			missing[item.Hash] = true
+		if !seen[item.Hash] {
+			seen[item.Hash] = true
+			missing = append(missing, item)
 			embeddings += item.Length
 		}
-		if entry := c.store(item); entry != nil {
-			stored = append(stored, entry)
-		}
 	}
-	if embeddings == 0 {
+	if len(missing) == 0 {
 		return readyAt
 	}
 
+	// Stored only after every lookup: storing evicts, and must not turn a hit
+	// of the same request into a miss.
 	encoded := now.Add(latency(embeddings))
-	for _, entry := range stored {
-		entry.readyAt = encoded
+	for _, item := range missing {
+		c.store(item, encoded)
 	}
 	if encoded.After(readyAt) {
 		readyAt = encoded
@@ -91,20 +91,19 @@ func (c *encoderCache) encode(items []endpoint.MMItem, now time.Time,
 }
 
 // store adds an item, evicting entries until it fits. An item larger than the
-// whole cache is not stored, and nil is returned. The caller must hold c.mu.
-func (c *encoderCache) store(item endpoint.MMItem) *encoderCacheEntry {
+// whole cache is not stored. The caller must hold c.mu.
+func (c *encoderCache) store(item endpoint.MMItem, readyAt time.Time) {
 	if item.Length > c.capacity {
-		return nil
+		return
 	}
 	for c.used+item.Length > c.capacity {
 		evicted := c.lru.Remove(c.lru.Front()).(*encoderCacheEntry)
 		delete(c.entries, evicted.hash)
 		c.used -= evicted.size
 	}
-	entry := &encoderCacheEntry{hash: item.Hash, size: item.Length}
+	entry := &encoderCacheEntry{hash: item.Hash, size: item.Length, readyAt: readyAt}
 	c.entries[item.Hash] = c.lru.PushBack(entry)
 	c.used += item.Length
-	return entry
 }
 
 func (c *encoderCache) clear() {

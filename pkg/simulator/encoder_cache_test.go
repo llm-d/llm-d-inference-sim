@@ -100,6 +100,22 @@ var _ = Describe("encoderCache", func() {
 		Expect(wait(c, time.Second, "a", 16)).To(Equal(16 * time.Millisecond))
 	})
 
+	DescribeTable("does not charge a cached item that shares a request with new ones when the cache is full",
+		func(request []any, charged int, kept []string) {
+			c := newEncoderCache(32)
+			wait(c, 0, "b", 16)
+			wait(c, time.Second, "c", 16)
+			Expect(wait(c, 2*time.Second, request...)).To(Equal(time.Duration(charged) * time.Millisecond))
+			Expect(c.entries).To(HaveLen(len(kept)))
+			for _, hash := range kept {
+				Expect(c.entries).To(HaveKey(hash))
+			}
+		},
+		Entry("new item first", []any{"a", 16, "b", 16}, 16, []string{"a", "b"}),
+		Entry("cached item first", []any{"b", 16, "a", 16}, 16, []string{"a", "b"}),
+		Entry("cached item after two new ones", []any{"a", 16, "d", 16, "b", 16}, 32, []string{"a", "d"}),
+	)
+
 	It("charges an item larger than the cache every time and evicts nothing for it", func() {
 		c := newEncoderCache(32)
 		wait(c, 0, "a", 16)

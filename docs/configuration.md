@@ -238,6 +238,7 @@ The encoder cache holds multimodal items by their `mm_hash` and makes room by ev
 - An item larger than the cache is encoded for every request and never stored. vLLM raises a size that is too small for the model's largest item, and rejects a request with an item larger than the cache.
 - A hash that the simulator computes itself includes the item's index among the request's items of the same modality, so the same URL at another index is another item. The hash that vLLM computes does not include the index.
 - A known hash is a hit even when the item's length differs from the stored one. vLLM rejects such a request.
+- A request's cached items are looked up before its missing ones are stored, so a missing item never turns a later cached one into a miss. vLLM goes through the items in prompt order and can evict a cached item that comes later in the same prompt.
 - The missing items of a request are encoded together, even when the cache cannot hold all of them at once. vLLM may spread them over several steps.
 - No references are counted, so any entry can be evicted at any time. vLLM does not evict an entry that a request still references.
 - Every placeholder token counts towards an item's size. vLLM counts only those that receive an embedding, which leaves out separator tokens inside an item.

@@ -48,6 +48,17 @@ var _ = Describe("mmItems", func() {
 		Entry("a length that is not positive", map[string][]api.RenderPlaceholder{"image": {{Offset: 3, Length: -1}}}),
 	)
 
+	It("lists placed items before unplaced ones whichever modality comes first", func() {
+		Expect(mmItems(&api.RenderMMFeatures{
+			MMHashes:       map[string][]string{"audio": {"a0"}, "image": {"i0"}},
+			MMPlaceholders: map[string][]api.RenderPlaceholder{"audio": {{Offset: 20, Length: 5}}},
+		})).To(Equal([]MMItem{{Hash: "a0", Length: 5}, {Hash: "i0", Length: 16}}))
+		Expect(mmItems(&api.RenderMMFeatures{
+			MMHashes:       map[string][]string{"audio": {"a0"}, "image": {"i0"}},
+			MMPlaceholders: map[string][]api.RenderPlaceholder{"image": {{Offset: 3, Length: 4}}},
+		})).To(Equal([]MMItem{{Hash: "i0", Length: 4}, {Hash: "a0", Length: 16}}))
+	})
+
 	It("counts an item of an unknown modality as one embedding", func() {
 		Expect(mmItems(&api.RenderMMFeatures{MMHashes: map[string][]string{"smell": {"s0"}}})).
 			To(Equal([]MMItem{{Hash: "s0", Length: 1}}))
