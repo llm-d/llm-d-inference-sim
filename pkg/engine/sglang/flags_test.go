@@ -98,6 +98,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 		Entry("otlp-traces-endpoint", "otlp-traces-endpoint: http://otel-collector:4317\n", "otlp-traces-endpoint"),
+		Entry("encoder-cache-size", "encoder-cache-size: 4096\n", "encoder-cache-size"),
 	)
 
 	// The same settings on the command line, for the symmetry the report above is
@@ -112,6 +113,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 		Entry("otlp-traces-endpoint", "--otlp-traces-endpoint"),
+		Entry("encoder-cache-size", "--encoder-cache-size=4096"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
