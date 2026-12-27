@@ -21,10 +21,21 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
+
+var _ = Describe("gRPC services", func() {
+	It("should serve vllm.Inference next to VllmEngine", func() {
+		server := grpc.NewServer()
+		Expect(Engine{}.BindGRPC(server, &communication.Communication{})).To(BeTrue())
+		Expect(server.GetServiceInfo()).To(HaveKey("vllm.Inference"))
+		Expect(server.GetServiceInfo()).To(HaveKey("vllm.grpc.engine.VllmEngine"))
+	})
+})
 
 // vLLM frames an error the same way everywhere except the Messages API, where it
 // answers in the Anthropic envelope with Anthropic's error types. The OpenAI

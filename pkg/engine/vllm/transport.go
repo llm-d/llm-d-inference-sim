@@ -18,6 +18,7 @@ package vllm
 
 import (
 	"github.com/buaazp/fasthttprouter"
+	"github.com/llm-d/llm-d-router/pkg/common/grpc/vllm/gen/vllmpb"
 	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 
@@ -54,6 +55,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 // BindGRPC registers comm as the vLLM gRPC engine service on server.
 func (Engine) BindGRPC(server *grpc.Server, comm *communication.Communication) bool {
 	pb.RegisterVllmEngineServer(server, comm)
+	vllmpb.RegisterInferenceServer(server, communication.NewInferenceServer(comm))
 	return true
 }
 
