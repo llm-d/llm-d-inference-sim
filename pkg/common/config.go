@@ -422,6 +422,10 @@ type KVCacheConfig struct {
 	// KVEventsReplayQueueSize is the max number of event batches held in the replay queue; oldest dropped when full. Defaults to 1024.
 	KVEventsReplayQueueSize int `json:"kv-events-replay-queue-size"`
 
+	// KVSnapshotEndpoint is the ZMQ ROUTER address to bind for serving snapshots of the cache to
+	// KV-event subscribers. Empty (default) disables snapshots. Set by snapshot_endpoint in kv-events-config.
+	KVSnapshotEndpoint string `json:"kv-snapshot-endpoint"`
+
 	// EventBatchSize is the maximum number of kv-cache events to be sent together, defaults to 16
 	EventBatchSize int `json:"event-batch-size"`
 

@@ -90,6 +90,22 @@ type msgpackEventBatch struct {
 	DataParallelRank *int `msgpack:",omitempty"`
 }
 
+// msgpackIdentifiedEventBatch is the envelope of a publisher that serves
+// snapshots: vLLM's IdentifiedKVEventBatch, with the publisher's identity last.
+type msgpackIdentifiedEventBatch struct {
+	//nolint:unused
+	_msgpack         struct{} `msgpack:",as_array"`
+	TS               float64
+	Events           []msgpack.RawMessage
+	DataParallelRank *int
+	PublisherID      []byte
+}
+
+// batchTime is the timestamp of a batch, in seconds.
+func batchTime() float64 {
+	return float64(time.Now().UnixNano()) / 1e9
+}
+
 type KVEventSender struct {
 	publisher     *common.Publisher
 	topic         string
@@ -105,6 +121,10 @@ type KVEventSender struct {
 	dpRank        int
 	replayer      *kvEventsReplayer // nil when replay is disabled
 	delayed       chan delayedBatch // nil when publishDelay is 0
+
+	snapshotter *kvEventsSnapshotter // nil when snapshots are disabled
+	batchEvents []Event              // the events in batch, kept for the snapshotter
+	heartbeat   *time.Timer          // nil when snapshots are disabled
 }
 
 // delayedBatch is a prepared event batch that is sent once due.
@@ -159,6 +179,12 @@ func (s *KVEventSender) batchAndPublish(ctx context.Context) error {
 		defer timer.Stop()
 		timerCh = timer.C
 	}
+	var heartbeatCh <-chan time.Time
+	if s.snapshotter != nil {
+		s.heartbeat = time.NewTimer(snapshotHeartbeat)
+		defer s.heartbeat.Stop()
+		heartbeatCh = s.heartbeat.C
+	}
 
 	for {
 		select {
@@ -187,6 +213,9 @@ func (s *KVEventSender) batchAndPublish(ctx context.Context) error {
 				return err
 			}
 			s.batch = append(s.batch, encoded)
+			if s.snapshotter != nil {
+				s.batchEvents = append(s.batchEvents, event)
+			}
 
 			// Flush immediately when flushInterval == 0 or when the batch reaches maxBatchSize.
 			if s.flushInterval == 0 || len(s.batch) >= s.maxBatchSize {
@@ -214,6 +243,11 @@ func (s *KVEventSender) batchAndPublish(ctx context.Context) error {
 				return err
 			}
 			timer.Reset(s.flushInterval)
+
+		case <-heartbeatCh:
+			if err := s.publish(ctx, []msgpack.RawMessage{}, nil); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -233,22 +267,31 @@ func (s *KVEventSender) publishHelper(ctx context.Context) error {
 	if len(s.batch) == 0 {
 		return nil
 	}
+	encoded, events := s.batch, s.batchEvents
+	s.batch = make([]msgpack.RawMessage, 0, s.maxBatchSize)
+	s.batchEvents = nil
+	return s.publish(ctx, encoded, events)
+}
 
-	dpRank := s.dpRank
-
-	batch := msgpackEventBatch{
-		TS:               float64(time.Now().UnixNano()) / 1e9,
-		Events:           s.batch,
-		DataParallelRank: &dpRank,
+// publish sends one batch. events are the events in encoded, which only the
+// snapshotter needs.
+func (s *KVEventSender) publish(ctx context.Context, encoded []msgpack.RawMessage, events []Event) error {
+	var batch any = msgpackEventBatch{TS: batchTime(), Events: encoded, DataParallelRank: &s.dpRank}
+	if s.snapshotter != nil {
+		batch = msgpackIdentifiedEventBatch{
+			TS: batchTime(), Events: encoded, DataParallelRank: &s.dpRank, PublisherID: s.snapshotter.publisherID,
+		}
 	}
 
 	seq, payload, err := s.publisher.PrepareEvent(batch)
-	// reset batch
-	s.batch = make([]msgpack.RawMessage, 0, s.maxBatchSize)
 	if err != nil {
 		return err
 	}
 
+	if s.snapshotter != nil {
+		s.snapshotter.record(seq, events)
+		s.heartbeat.Reset(snapshotHeartbeat)
+	}
 	if s.replayer != nil {
 		s.replayer.store(seq, payload)
 	}

@@ -115,9 +115,9 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 	return nil
 }
 
-// validateEndpointPortsDontCollide ensures the ZMQ publish endpoint and the
-// KV-events-replay endpoint don't end up bound to the same port once each
-// rank's offset is applied.
+// validateEndpointPortsDontCollide ensures that no two of the KV-event
+// endpoints (publish, replay and snapshot) end up bound to the same port once
+// each rank's offset is applied.
 //
 // This holds even when data-parallel-rank is set to a single fixed value for
 // this process: the other ranks of the same cluster are still out there,
@@ -127,24 +127,28 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 // spans the full 0..DPSize-1 range rather than narrowing to this process's
 // own rank.
 func validateEndpointPortsDontCollide(cfg *common.Configuration) error {
-	if cfg.KVCache.ZMQEndpoint == "" || cfg.KVCache.KVEventsReplayEndpoint == "" {
+	if cfg.KVCache.ZMQEndpoint == "" {
 		return nil
 	}
-
-	_, zmqPort, ok := common.ParseEndpointPort(cfg.KVCache.ZMQEndpoint)
-	if !ok {
-		return nil
+	endpoints := []struct{ name, endpoint string }{
+		{"zmq-endpoint", cfg.KVCache.ZMQEndpoint},
+		{"kv-events-replay-endpoint", cfg.KVCache.KVEventsReplayEndpoint},
+		{"snapshot_endpoint", cfg.KVCache.KVSnapshotEndpoint},
 	}
-	_, replayPort, ok := common.ParseEndpointPort(cfg.KVCache.KVEventsReplayEndpoint)
-	if !ok {
-		return nil
-	}
-
 	// Ports occupied across ranks 0..DPSize-1: [port, port+DPSize-1].
 	maxRank := cfg.DPSize - 1
-	if zmqPort <= replayPort+maxRank && replayPort <= zmqPort+maxRank {
-		return fmt.Errorf("zmq-endpoint (%s) and kv-events-replay-endpoint (%s) ports collide"+
-			" once offset by data-parallel rank", cfg.KVCache.ZMQEndpoint, cfg.KVCache.KVEventsReplayEndpoint)
+	for i, a := range endpoints {
+		_, aPort, ok := common.ParseEndpointPort(a.endpoint)
+		if !ok {
+			continue
+		}
+		for _, b := range endpoints[i+1:] {
+			_, bPort, ok := common.ParseEndpointPort(b.endpoint)
+			if ok && aPort <= bPort+maxRank && bPort <= aPort+maxRank {
+				return fmt.Errorf("%s (%s) and %s (%s) ports collide once offset by data-parallel rank",
+					a.name, a.endpoint, b.name, b.endpoint)
+			}
+		}
 	}
 	return nil
 }

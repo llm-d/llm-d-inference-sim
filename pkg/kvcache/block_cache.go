@@ -114,6 +114,9 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 	eventSender := NewKVEventSender(publisher, topic, eChan, kvCfg.EventBatchSize,
 		kvCfg.KVEventFlushInterval, kvCfg.KVEventDelay, kvCfg.KVEventDropRate, dropRNG,
 		encoder, config.Rank, logger, replayer)
+	if publisher != nil && kvCfg.KVSnapshotEndpoint != "" {
+		eventSender.snapshotter = newKVEventsSnapshotter(kvCfg.KVSnapshotEndpoint, config.Rank, encoder, logger)
+	}
 
 	bCache := blockCache{
 		requestToBlocks: make(map[string][]blockKey),

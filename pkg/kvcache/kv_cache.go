@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"net"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
@@ -76,17 +77,32 @@ func NewKVCacheHelper(ctx context.Context, config *common.Configuration, logger 
 // Run starts the helper.
 func (h *KVCacheHelper) Run(ctx context.Context) {
 	if r := h.blockCache.eventSender.replayer; r != nil {
-		if _, err := r.listen(ctx); err != nil {
-			h.logger.Error(err, "KV events replayer failed to bind, replay will be unavailable")
-		} else {
-			go func() {
-				if err := r.serve(ctx); err != nil {
-					h.logger.Error(err, "KV events replayer stopped with error")
-				}
-			}()
-		}
+		h.runEventServer(ctx, "replayer", r)
+	}
+	if s := h.blockCache.eventSender.snapshotter; s != nil {
+		h.runEventServer(ctx, "snapshotter", s)
 	}
 	h.blockCache.start(ctx)
+}
+
+// eventServer answers requests of KV-event subscribers on its own socket.
+type eventServer interface {
+	listen(ctx context.Context) (net.Addr, error)
+	serve(ctx context.Context) error
+}
+
+// runEventServer binds the server's socket and serves it in the background. The
+// live events do not depend on it, so a failure is only logged.
+func (h *KVCacheHelper) runEventServer(ctx context.Context, name string, server eventServer) {
+	if _, err := server.listen(ctx); err != nil {
+		h.logger.Error(err, "KV events "+name+" failed to bind and is unavailable")
+		return
+	}
+	go func() {
+		if err := server.serve(ctx); err != nil {
+			h.logger.Error(err, "KV events "+name+" stopped with error")
+		}
+	}()
 }
 
 func (h *KVCacheHelper) Discard() {

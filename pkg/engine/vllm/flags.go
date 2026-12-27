@@ -57,6 +57,7 @@ type kvCacheYAML struct {
 	ZMQTopic                string        `yaml:"zmq-topic"`
 	KVEventsReplayEndpoint  string        `yaml:"kv-events-replay-endpoint"`
 	KVEventsReplayQueueSize int           `yaml:"kv-events-replay-queue-size"`
+	KVSnapshotEndpoint      string        `yaml:"-"` // only in kv-events-config
 	EventBatchSize          int           `yaml:"event-batch-size"`
 	UseVllmMapEventFormat   bool          `yaml:"use-vllm-map-event-format"`
 	KVEventFlushInterval    time.Duration `yaml:"kv-event-flush-interval"`
@@ -84,6 +85,10 @@ type kvEventsConfig struct {
 	HWM                 int    `json:"hwm"`
 	MaxQueueSize        int    `json:"max_queue_size"`
 	Topic               string `json:"topic"`
+	SnapshotEndpoint    string `json:"snapshot_endpoint"`
+	// The limits have no effect, the simulated cache is small.
+	SnapshotMaxBlocks        int `json:"snapshot_max_blocks"`
+	SnapshotMaxResponseBytes int `json:"snapshot_max_response_bytes"`
 }
 
 // newKVEventsConfig returns vLLM's defaults. An unset publisher means "zmq"
@@ -104,6 +109,7 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 		// An empty ZMQEndpoint turns the publisher off.
 		kv.ZMQEndpoint = ""
 		kv.KVEventsReplayEndpoint = ""
+		kv.KVSnapshotEndpoint = ""
 		return nil
 	}
 	if c.Endpoint == "" {
@@ -113,6 +119,7 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 	kv.ZMQTopic = c.Topic
 	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
 	kv.KVEventsReplayQueueSize = c.BufferSteps
+	kv.KVSnapshotEndpoint = c.SnapshotEndpoint
 	return nil
 }
 

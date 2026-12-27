@@ -18,20 +18,13 @@ package kvcache
 import (
 	"context"
 	"encoding/binary"
-	"net"
 	"sync"
-	"time"
 
 	"github.com/go-logr/logr"
 	zmq4 "github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 )
-
-// replayRecvErrorBackoff bounds how fast we retry socket.Recv() after a
-// non-context error, so a persistent receive failure can't busy-spin the
-// loop or flood the log.
-const replayRecvErrorBackoff = 100 * time.Millisecond
 
 // replayEntry holds one published event batch payload together with its
 // sequence number for range-based filtering.
@@ -99,21 +92,18 @@ func (q *replayQueue) len() int {
 
 // kvEventsReplayer binds a ZMQ ROUTER socket on the replay endpoint.
 type kvEventsReplayer struct {
-	endpoint string
-	topic    string
-	queue    *replayQueue
-	logger   logr.Logger
-	socket   zmq4.Socket // set by listen; nil until then
+	routerSocket
+	topic string
+	queue *replayQueue
 }
 
 // newKVEventsReplayer creates a replayer that will bind a ROUTER socket on endpoint.
 // topic is included in every replayed batch frame, matching the live PUB stream.
 func newKVEventsReplayer(endpoint string, topic string, queueSize int, logger logr.Logger) *kvEventsReplayer {
 	return &kvEventsReplayer{
-		endpoint: endpoint,
-		topic:    topic,
-		queue:    newReplayQueue(queueSize),
-		logger:   logger,
+		routerSocket: routerSocket{endpoint: endpoint, logger: logger.WithName("kv-events-replayer")},
+		topic:        topic,
+		queue:        newReplayQueue(queueSize),
 	}
 }
 
@@ -124,57 +114,12 @@ func (r *kvEventsReplayer) store(seq uint64, payload []byte) {
 	r.logger.V(logging.TRACE).Info("KV events replayer stored batch", "seq", seq, "queue_size", r.queue.len())
 }
 
-// listen creates and binds the ROUTER socket, returning the resolved address.
-// This matters when endpoint uses a wildcard port (e.g. "tcp://127.0.0.1:0"):
-// the caller can only learn the OS-assigned port after Listen succeeds, which
-// is why binding is split out from serve rather than happening inside it.
-// The socket is kept open until serve returns; call serve exactly once after
-// a successful listen.
-func (r *kvEventsReplayer) listen(ctx context.Context) (net.Addr, error) {
-	socket := zmq4.NewRouter(ctx)
-	if err := socket.Listen(r.endpoint); err != nil {
-		_ = socket.Close()
-		return nil, err
-	}
-	r.socket = socket
-
-	addr := socket.Addr()
-	r.logger.V(logging.INFO).Info("KV events replayer listening", "endpoint", addr.String())
-	return addr, nil
-}
-
 // serve handles replay requests on the socket bound by listen, until ctx is
-// cancelled. Each request arrives as [identity, empty-delimiter, 8-byte-seq]
-// (REQ/ROUTER pair). Replies are sent back to the same identity.
+// cancelled.
 func (r *kvEventsReplayer) serve(ctx context.Context) error {
-	socket := r.socket
-	defer socket.Close() //nolint:errcheck
-
-	for {
-		msg, err := socket.Recv()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			r.logger.Error(err, "KV events replayer receive error")
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(replayRecvErrorBackoff):
-			}
-			continue
-		}
-
-		// ROUTER + REQ framing: [identity, empty-delimiter, payload]
-		if len(msg.Frames) != 3 {
-			r.logger.V(logging.DEBUG).Info("KV events replayer: unexpected frame count, ignoring",
-				"frames", len(msg.Frames))
-			continue
-		}
-
-		// msg.Frames[1] is the empty delimiter inserted by the REQ socket.
-		r.handleReplayRequest(ctx, socket, msg.Frames[0], msg.Frames[2])
-	}
+	return r.serveRequests(ctx, func(identity, request []byte) {
+		r.handleReplayRequest(ctx, r.socket, identity, request)
+	})
 }
 
 // handleReplayRequest parses the start sequence number, looks up matched

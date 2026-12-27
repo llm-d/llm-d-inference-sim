@@ -223,6 +223,21 @@ func SendReplayRequestAndRecv(ctx context.Context, endpoint string, startSeq uin
 	return replies
 }
 
+// RequestSnapshot asks a KV events snapshot endpoint for a snapshot and returns
+// the frames of the reply: the sequence number, the publisher's identity and
+// the batches.
+func RequestSnapshot(ctx context.Context, endpoint string) [][]byte {
+	req := zmq4.NewReq(ctx)
+	defer req.Close() //nolint:errcheck
+
+	gomega.Expect(req.Dial(endpoint)).To(gomega.Succeed())
+	gomega.Expect(req.Send(zmq4.NewMsgString(snapshotRequest))).To(gomega.Succeed())
+	msg, err := req.Recv()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(len(msg.Frames)).To(gomega.BeNumerically(">=", 2))
+	return msg.Frames
+}
+
 // ParseKVBatchRank decodes the DataParallelRank field from a raw ZMQ message.
 func ParseKVBatchRank(frames [][]byte) int {
 	gomega.Expect(frames).To(gomega.HaveLen(3))
