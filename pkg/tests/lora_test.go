@@ -176,8 +176,8 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 			var wg sync.WaitGroup
 			var finishedLora1, finishedLora2, finishedLora3 time.Time
 			send := func(params openai.ChatCompletionNewParams, finished *time.Time) {
-				defer GinkgoRecover()
 				defer wg.Done()
+				defer GinkgoRecover()
 				_, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				*finished = time.Now()

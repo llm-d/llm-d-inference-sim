@@ -434,8 +434,8 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 
 		done := make(chan struct{})
 		go func() {
-			defer GinkgoRecover()
 			defer close(done)
+			defer GinkgoRecover()
 			_, err := openaiclient.Completions.New(ctx, params)
 			Expect(err).NotTo(HaveOccurred())
 		}()
