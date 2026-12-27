@@ -1394,12 +1394,22 @@ func TestDecisionAPI(t *testing.T) {
 			status int
 		}{
 			{"/v1/systemone", http.StatusUnprocessableEntity},
-			{"/v1/decisions", http.StatusNotFound},
+			{"/v1/decisions", http.StatusBadRequest},
 		} {
 			resp, err := client.Post("http://localhost"+tc.path, "application/json", strings.NewReader(`{}`))
 			g.Expect(err).NotTo(HaveOccurred())
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(resp.Body.Close()).To(Succeed())
 			g.Expect(resp.StatusCode).To(Equal(tc.status), "path: %s", tc.path)
+			var result map[string]json.RawMessage
+			g.Expect(json.Unmarshal(body, &result)).To(Succeed())
+			if tc.path == "/v1/decisions" {
+				g.Expect(string(result["object"])).To(Equal(`"error"`))
+				g.Expect(string(result["code"])).To(Equal(`400`))
+			} else {
+				g.Expect(result["detail"]).NotTo(BeNil())
+			}
 		}
 		g.Expect(sim.OpenRequests()).To(BeZero())
 	})
