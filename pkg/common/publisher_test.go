@@ -26,6 +26,7 @@ import (
 	"time"
 
 	zmq4 "github.com/go-zeromq/zmq4"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/vmihailenco/msgpack/v5"
@@ -50,12 +51,13 @@ var _ = Describe("Publisher", func() {
 		pub, err := NewPublisher(ctx, endpoint)
 		Expect(err).NotTo(HaveOccurred())
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that sub.RecvMessageBytes is called before pub.PublishEvent
 			time.Sleep(time.Second)
 			_, _, err := pub.PublishEvent(ctx, topic, data)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// The message should be [topic, seq, payload]
 		msg, err := sub.Recv()
@@ -76,6 +78,7 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+		senders.Wait()
 	})
 
 	It("should publish with passive tcp (*) and receive correct message", func() {
@@ -99,12 +102,13 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer sub.Close()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that sub.RecvMessageBytes is called before pub.PublishEvent
 			time.Sleep(time.Second)
 			_, _, err := pub.PublishEvent(ctx, topic, data)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// The message should be [topic, seq, payload]
 		msg, err := sub.Recv()
@@ -125,6 +129,7 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+		senders.Wait()
 	})
 
 	It("should publish with passive tcp ([::]) and receive correct message", func() {
@@ -148,12 +153,13 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer sub.Close()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that sub.RecvMessageBytes is called before pub.PublishEvent
 			time.Sleep(time.Second)
 			_, _, err := pub.PublishEvent(ctx, topic, data)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// The message should be [topic, seq, payload]
 		msg, err := sub.Recv()
@@ -174,6 +180,7 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+		senders.Wait()
 	})
 
 	It("should publish with inproc:// and receive correct message", func() {
@@ -195,12 +202,13 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer sub.Close()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that sub.RecvMessageBytes is called before pub.PublishEvent
 			time.Sleep(time.Second)
 			_, _, err := pub.PublishEvent(ctx, topic, data)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// The message should be [topic, seq, payload]
 		msg, err := sub.Recv()
@@ -221,6 +229,7 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+		senders.Wait()
 	})
 
 	It("should publish with ipc:// and receive correct message", func() {
@@ -243,12 +252,13 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer sub.Close()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that sub.RecvMessageBytes is called before pub.PublishEvent
 			time.Sleep(time.Second)
 			_, _, err := pub.PublishEvent(ctx, topic, data)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// The message should be [topic, seq, payload]
 		msg, err := sub.Recv()
@@ -269,6 +279,7 @@ var _ = Describe("Publisher", func() {
 		err = msgpack.Unmarshal(msg.Frames[2], &payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(payload).To(Equal(data))
+		senders.Wait()
 	})
 
 	It("should connect to zmq listener after delay", func() {
@@ -293,6 +304,7 @@ var _ = Describe("Publisher", func() {
 
 		// start listener after delay of 3 seconds
 		go func() {
+			defer GinkgoRecover()
 			time.Sleep(3 * time.Second)
 
 			StartSub(sub, endpoint, "")
@@ -355,7 +367,8 @@ var _ = Describe("Publisher", func() {
 		// nolint
 		defer pub.Close()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			time.Sleep(time.Second)
 
 			// Prepare seq 0 and send it.
@@ -374,7 +387,7 @@ var _ = Describe("Publisher", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(seq2).To(Equal(uint64(2)))
 			Expect(pub.SendEvent(ctx, topic, seq2, payload2)).To(Succeed())
-		}()
+		})
 
 		msg0, err := sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
@@ -383,5 +396,6 @@ var _ = Describe("Publisher", func() {
 		msg2, err := sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(binary.BigEndian.Uint64(msg2.Frames[1])).To(Equal(uint64(2)))
+		senders.Wait()
 	})
 })
