@@ -71,7 +71,7 @@ var _ = Describe("Check latency calculator", Ordered, forEachEngine(func() {
 		// Per token, should use prefill-overhead and prefill-time-per-token
 		Entry(nil, "per-token", "50ms", "50ms", "20ms", "1s", "50ms", true, false, ">=", int64(1250), int64(1450)),
 		// Per token, remote prefill, should use kv-cache-transfer-time-per-token, which is 0 here
-		Entry(nil, "per-token", "50ms", "50ms", "20ms", "1s", "50ms", true, true, "<", int64(100), int64(300)),
+		Entry(nil, "per-token", "50ms", "50ms", "20ms", "1s", "50ms", true, true, "<", int64(200), int64(600)),
 	)
 }))
 

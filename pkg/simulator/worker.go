@@ -65,16 +65,7 @@ type requestProcessor interface {
 func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	req := reqCtx.Request()
 	if responseAbandoned(reqCtx) {
-		// Abandoned before it started, e.g. while queued: release it without running it.
-		s.Context.logger.V(logging.DEBUG).Info("Dropped request, its response is no longer read",
-			"id", req.GetRequestID())
-		// Only a request that waited in the queue holds a LoRA waiting reference to release.
-		if req.IsModelLoRA() && reqCtx.Queued() {
-			common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
-				metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
-				s.Context.logger)
-		}
-		reqCtx.SignalDone()
+		s.dropAbandoned(reqCtx)
 		return
 	}
 	startTime := time.Now()
@@ -171,6 +162,21 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 			E2ELatency:       e2eLatency,
 		})
 	}
+}
+
+// dropAbandoned releases a request abandoned before it started, e.g. while
+// queued, without running it.
+func (s *Simulator) dropAbandoned(reqCtx endpoint.RequestContext) {
+	req := reqCtx.Request()
+	s.Context.logger.V(logging.DEBUG).Info("Dropped request, its response is no longer read",
+		"id", req.GetRequestID())
+	// Only a request that waited in the queue holds a LoRA waiting reference to release.
+	if req.IsModelLoRA() && reqCtx.Queued() {
+		common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
+			metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
+			s.Context.logger)
+	}
+	reqCtx.SignalDone()
 }
 
 // responseAbandoned reports whether reqCtx's response channel is done.
