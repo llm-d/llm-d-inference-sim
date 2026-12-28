@@ -155,6 +155,10 @@ func (bc *blockCache) discard() {
 	common.WriteToChannel(bc.eventChan,
 		Event{Action: ActionAllBlocksCleared},
 		bc.logger)
+	// finishRequest reports no usage for the requests that held these blocks.
+	if bc.metrics != nil {
+		common.WriteToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{}, bc.logger)
+	}
 }
 
 func (bc *blockCache) activate() {

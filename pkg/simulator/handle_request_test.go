@@ -270,6 +270,38 @@ var _ = Describe("Concurrent requests with the same client request ID", func() {
 	})
 })
 
+var _ = Describe("Sleep with a request in flight", func() {
+	It("reports an empty KV cache", func() {
+		GinkgoT().Setenv("POD_IP", "localhost")
+		GinkgoT().Setenv("VLLM_SERVER_DEV_MODE", "1")
+		sim := newHandleRequestTestSim(context.Background(), 1, "--enable-sleep-mode",
+			"--enable-kvcache", "--kv-cache-size", "16", "--block-size", "8")
+		usage := func() float64 {
+			families, err := sim.Context.prometheusRegistry.Gather()
+			Expect(err).NotTo(HaveOccurred())
+			for _, family := range families {
+				if family.GetName() == "vllm:kv_cache_usage_perc" {
+					return family.GetMetric()[0].GetGauge().GetValue()
+				}
+			}
+			return -1
+		}
+
+		req := newTextCompletionsRequestWithChoices("in-flight", 1)
+		req.Prompt = []api.PromptInput{{Text: "the quick brown fox jumps over the lazy dog while the old cat sleeps under the tree"}}
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		_, err := reqCtx.HandleRequest()
+		Expect(err).To(BeNil())
+		Eventually(usage).Should(BeNumerically(">", 0))
+
+		Expect(sim.Context.Sleep()).To(BeTrue())
+		reqCtx.KVCacheOnRequestEnd()
+		Eventually(usage).Should(BeZero())
+	})
+})
+
 var _ = Describe("simulateResponseProcessing", func() {
 	type processingResult struct {
 		sent      int
