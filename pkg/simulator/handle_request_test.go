@@ -18,7 +18,9 @@ package simulator
 
 import (
 	"context"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -185,6 +187,77 @@ var _ = Describe("HandleRequest enqueue failure", func() {
 		// enqueue failure.
 		Expect(completedCount).To(Equal(2))
 	})
+})
+
+var _ = Describe("HandleRequest response channel", func() {
+	messageKind := func(response *endpoint.ResponseInfo) string {
+		switch {
+		case response.Err != nil:
+			return "error"
+		case response.Status != "":
+			return response.Status
+		case response.Tokens != nil:
+			return "token"
+		default:
+			return "no tokens"
+		}
+	}
+	// tokenMessages returns the messages of a response of n tokens.
+	tokenMessages := func(n int) []string {
+		return slices.Concat([]string{endpoint.ResponseStatusCreated}, slices.Repeat([]string{"token"}, n-1),
+			[]string{endpoint.ResponseEndOfTokens})
+	}
+
+	DescribeTable("is sized by max_tokens and keeps every message when none is read until the workers finish",
+		func(ctx SpecContext, args []string, req endpoint.Request, body string, expected []string) {
+			sim := newHandleRequestTestSim(ctx, 6, args...)
+			Expect(req.Unmarshal([]byte(body))).To(Succeed())
+			numChoices, _, respChan, topErr, _ := sim.HandleRequest(ctx, req)
+			Expect(topErr).To(BeNil())
+
+			for range numChoices {
+				sim.processRequest(<-sim.newRequests.Channel)
+			}
+			kinds := make([][]string, numChoices)
+			for response := range respChan.Channel {
+				kinds[response.ChoiceIdx] = append(kinds[response.ChoiceIdx], messageKind(response))
+			}
+			Expect(kinds).To(HaveEach(Equal(expected)))
+			Expect(respChan.Channel).To(HaveCap(numChoices * (int(*req.GetMaxCompletionTokens()) + 1)))
+		},
+		Entry("every choice of every prompt", []string{"--mode", common.ModeRandom, "--max-model-len", "8192"},
+			&endpoint.TextCompletionsParsedRequest{},
+			`{"prompt":["hi","hello"],"n":3,"max_tokens":16,"ignore_eos":true}`, tokenMessages(16)),
+		Entry("the echo of a tokenized prompt", nil, &endpoint.TextCompletionsParsedRequest{},
+			`{"prompt":[1,2,3,4,5],"max_tokens":3}`, tokenMessages(3)),
+		Entry("an mm-encoder-only response longer than the room left in the context window",
+			[]string{"--mm-encoder-only", "--max-model-len", "10"}, &endpoint.TextCompletionsParsedRequest{},
+			`{"prompt":[1,2,3,4,5],"max_tokens":8}`, tokenMessages(8)),
+		Entry("a tool call", nil, &endpoint.ChatCompletionsRequest{},
+			`{"messages":[{"role":"user","content":"hi"}],"max_tokens":1,"tool_choice":"required",`+
+				`"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}]}`,
+			tokenMessages(1)),
+		Entry("an empty response", nil, &endpoint.ChatCompletionsRequest{},
+			`{"messages":[{"role":"user","content":""}],"max_tokens":1}`,
+			[]string{endpoint.ResponseStatusCreated, "no tokens"}),
+		Entry("a response that fails after it started", nil, &endpoint.TextCompletionsParsedRequest{},
+			`{"prompt":"hi","max_tokens":1,"kv_transfer_params":{"do_remote_prefill":true,"remote_blocks_expiry_unix_ms":1}}`,
+			[]string{endpoint.ResponseStatusCreated, "error"}),
+	)
+
+	DescribeTable("gets maxModelLen per sub-request when max_tokens does not allow less",
+		func(maxTokens *int64) {
+			req := newTextCompletionsRequestWithChoices("fallback", 2)
+			req.MaxTokens = maxTokens
+			Expect(responseChannelCapacity(req.Split(), 64)).To(Equal(2 * 64))
+		},
+		Entry("not set", nil),
+		Entry("negative", new(int64(-1))),
+		Entry("zero", new(int64(0))),
+		Entry("one below maxModelLen", new(int64(63))),
+		Entry("maxModelLen", new(int64(64))),
+		Entry("the largest value", new(int64(math.MaxInt64))),
+	)
 })
 
 var _ = Describe("HandleRequest with n > 1 and the KV cache enabled", func() {
