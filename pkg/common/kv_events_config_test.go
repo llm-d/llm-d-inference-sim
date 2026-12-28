@@ -53,7 +53,7 @@ var _ = Describe("KV-events config", func() {
 		func(value string, expected string) {
 			Expect(apply(&KVCacheConfig{}, []string{value}, nil)).To(MatchError(ContainSubstring(expected)))
 		},
-		Entry("a field outside the field set", `{"endpont": "tcp://*:5557"}`, `--kv-events-config: json: unknown field "endpont"`),
+		Entry("a field outside the field set", `{"endpont": "tcp://*:5557"}`, `--kv-events-config: json: unknown field "endpont"`), // spellchecker:disable-line
 		Entry("a config the field set rejects", `{}`, "--kv-events-config: no endpoint"),
 		Entry("a value that is not JSON", `endpoint=tcp://*:5557`, "--kv-events-config: invalid character"),
 		Entry("two JSON values", `{} {}`, "more than one JSON value"),
@@ -83,7 +83,7 @@ var _ = Describe("KV-events config", func() {
 		Expect(kv.ZMQEndpoint).To(Equal("tcp://*:5601"))
 		Expect(raw).To(BeEmpty())
 
-		raw = map[string]any{KVEventsConfigParam: map[string]any{"endpont": "tcp://*:5600"}}
+		raw = map[string]any{KVEventsConfigParam: map[string]any{"endpont": "tcp://*:5600"}} // spellchecker:disable-line
 		Expect(apply(&kv, nil, raw)).To(
 			MatchError(ContainSubstring("config key kv-events-config: json: unknown field")))
 	})
