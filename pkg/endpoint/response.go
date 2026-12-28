@@ -191,7 +191,7 @@ func (b *baseResponseContext) HasAudioOutput() bool { return false }
 func RespIsEmpty(respCtx ResponseContext) bool {
 	tokens := respCtx.ResponseTokens()
 	if tokens == nil {
-		return respCtx.ToolCalls() == nil
+		return len(respCtx.ToolCalls()) == 0
 	}
 	return len(tokens.Tokens) == 0
 }
