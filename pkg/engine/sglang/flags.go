@@ -87,7 +87,7 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, the request header overrides, the fake-metrics flags, and
+// defaults to off, the request tracing, the request header overrides, the fake-metrics flags, and
 // the simulator's own --strict toggle. LoRA is not among them: its
 // flags are spelled per engine, so this engine registers none until it has its
 // own.
@@ -120,6 +120,10 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
 	common.AddToggle(f, &cfg.StrictRequestValidation,
 		"strict", "Validate requests against SGLang-compatible constraints", "Disable strict request validation")
+	common.AddToggle(f, &cfg.EnableTrace,
+		"enable-trace", "Enable exporting request trace spans", "Disable exporting request trace spans")
+	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint,
+		"OTLP/gRPC endpoint to export request trace spans to with --enable-trace")
 
 	f.BoolVar(&cfg.EnableRequestHeaderOverrides, headerOverridesFlag, cfg.EnableRequestHeaderOverrides,
 		"Let the x-override-routed-dp-rank header replace routed_dp_rank on /generate")
@@ -204,9 +208,9 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 }
 
 // claimYAMLKeys reads this engine's own flat config-file keys out of a config
-// file's raw tree: the three booleans whose flags BindFlags registers, page-size,
-// and the fake-metrics block. rawYAML is nil when no --config file was given;
-// indexing and deleting a nil map are both no-ops.
+// file's raw tree: the booleans whose flags BindFlags registers, page-size,
+// otlp-traces-endpoint, and the fake-metrics block. rawYAML is nil when no
+// --config file was given; indexing and deleting a nil map are both no-ops.
 //
 // Only the flat enable-kvcache and page-size keys are claimed. A nested kvcache
 // block carries the rest of the group, whose names this engine cannot commit to
@@ -218,6 +222,13 @@ func claimYAMLKeys(cfg *common.Configuration, rawYAML map[string]any) error {
 	if err := claimBool(rawYAML, "enable-metrics", &cfg.EnableMetrics); err != nil {
 		return err
 	}
+	if err := claimBool(rawYAML, "enable-trace", &cfg.EnableTrace); err != nil {
+		return err
+	}
+	if err := common.UnmarshalYAMLKey(rawYAML, "otlp-traces-endpoint", &cfg.OTLPTracesEndpoint); err != nil {
+		return err
+	}
+	delete(rawYAML, "otlp-traces-endpoint")
 
 	if err := claimBool(rawYAML, headerOverridesFlag, &cfg.EnableRequestHeaderOverrides); err != nil {
 		return err

@@ -43,6 +43,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/simulator"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
@@ -1086,7 +1087,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		//nolint
 		defer sub.Close()
 
-		var requests backgroundRequests
+		var requests eventtest.Senders
 		// Send a request, check that a kv event BlockStored was sent
 		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
@@ -1429,7 +1430,7 @@ func TestDecisionAPI(t *testing.T) {
 		for _, question := range parsed.Questions {
 			tokens, _, err := sim.Context.Tokenizer.RenderText(parsed.Input + "\n" + string(question))
 			g.Expect(err).NotTo(HaveOccurred())
-			expected += len(tokens) / 8 * 8
+			expected += (len(tokens) - 1) / 8 * 8
 		}
 		g.Expect(expected).To(BeNumerically(">", 0))
 		for i := range 3 {

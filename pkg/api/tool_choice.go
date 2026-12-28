@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,14 +56,25 @@ func (t ToolChoice) MarshalJSON() ([]byte, error) {
 // structure to determine if it's a simple string or a complex object with a
 // 'type' discriminator field.
 func (t *ToolChoice) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("empty ToolChoice")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		*t = ToolChoice{}
+		return nil
+	}
+
 	// If the input is a simple string (e.g., "auto", "none", "required"),
 	// unmarshal it into the OfAuto field.
-	if data[0] == '"' {
+	if trimmed[0] == '"' {
 		var strValue string
-		if err := json.Unmarshal(data, &strValue); err != nil {
+		if err := json.Unmarshal(trimmed, &strValue); err != nil {
 			return err
 		}
-		t.OfAuto = param.NewOpt(strValue)
+		*t = ToolChoice{ChatCompletionToolChoiceOptionUnionParam: openai.ChatCompletionToolChoiceOptionUnionParam{
+			OfAuto: param.NewOpt(strValue),
+		}}
 		return nil
 	}
 
@@ -73,7 +85,7 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 	}
 
 	// We only care about the type field, ignore other fields
-	if err := json.Unmarshal(data, &typeDetector); err != nil {
+	if err := json.Unmarshal(trimmed, &typeDetector); err != nil {
 		return fmt.Errorf("failed to detect type for ToolChoice: %w", err)
 	}
 
@@ -89,7 +101,7 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 				Name string `json:"name"`
 			} `json:"function"`
 		}
-		if err := json.Unmarshal(data, &flat); err != nil {
+		if err := json.Unmarshal(trimmed, &flat); err != nil {
 			return err
 		}
 		name := flat.Name
@@ -103,28 +115,32 @@ func (t *ToolChoice) UnmarshalJSON(data []byte) error {
 		t.flatFunction = flat.Function == nil
 	case "custom":
 		var customChoice openai.ChatCompletionNamedToolChoiceCustomParam
-		if err := customChoice.UnmarshalJSON(data); err != nil {
+		if err := customChoice.UnmarshalJSON(trimmed); err != nil {
 			return err
 		}
 		if customChoice.Custom.Name == "" {
 			var flat openai.ChatCompletionNamedToolChoiceCustomCustomParam
-			if err := flat.UnmarshalJSON(data); err == nil {
+			if err := flat.UnmarshalJSON(trimmed); err == nil {
 				customChoice.Custom = flat
 			}
 		}
-		t.OfCustomToolChoice = &customChoice
+		*t = ToolChoice{ChatCompletionToolChoiceOptionUnionParam: openai.ChatCompletionToolChoiceOptionUnionParam{
+			OfCustomToolChoice: &customChoice,
+		}}
 	case "allowed_tools":
 		var allowedToolsChoice openai.ChatCompletionAllowedToolChoiceParam
-		if err := allowedToolsChoice.UnmarshalJSON(data); err != nil {
+		if err := allowedToolsChoice.UnmarshalJSON(trimmed); err != nil {
 			return err
 		}
 		if allowedToolsChoice.AllowedTools.Mode == "" && allowedToolsChoice.AllowedTools.Tools == nil {
 			var flat openai.ChatCompletionAllowedToolsParam
-			if err := flat.UnmarshalJSON(data); err == nil {
+			if err := flat.UnmarshalJSON(trimmed); err == nil {
 				allowedToolsChoice.AllowedTools = flat
 			}
 		}
-		t.OfAllowedTools = &allowedToolsChoice
+		*t = ToolChoice{ChatCompletionToolChoiceOptionUnionParam: openai.ChatCompletionToolChoiceOptionUnionParam{
+			OfAllowedTools: &allowedToolsChoice,
+		}}
 	default:
 		return fmt.Errorf("unknown ToolChoice type: %s", typeDetector.Type)
 	}

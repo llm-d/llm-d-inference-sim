@@ -485,6 +485,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
+	if text, ok := req.(*endpoint.TextCompletionsParsedRequest); ok && text.IsEchoOnly() && !c.transport.AcceptsEchoOnly() {
+		errToSend := api.NewError(common.InvalidMaxTokensErrMsg, fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
 		if route := errorRoute(ctx); !errInjected && req.IsStream() &&
@@ -856,6 +861,15 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 		// Build it from this choice's own context, whose prompt may differ from the first choice's.
 		return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", finishReason, choiceIdx),
 			"Sending finish chunk failed")
+	}
+
+	// An empty response arrives as one part without tokens, so it opens and finishes its choice.
+	if endpoint.RespIsEmpty(response.RespCtx) {
+		if respBuilder.sendFinishReasonWithTokens() {
+			return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", response.RespCtx.FinishReason(), choiceIdx),
+				"Sending finish chunk failed")
+		}
+		return c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed")
 	}
 
 	errToSend := api.NewError("unexpected response part in streaming", fasthttp.StatusInternalServerError, nil)

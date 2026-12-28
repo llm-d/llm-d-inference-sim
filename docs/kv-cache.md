@@ -4,7 +4,7 @@ The simulator includes a prefix-cache subsystem that mimics vLLM's KV cache beha
 
 ## What the KV cache simulation does
 
-- **Prefix cache tracking**: incoming prompts are tokenized and split into fixed-size blocks. Blocks already present in the cache are counted as cache hits and do not need to be prefilled. Blocks filled by output tokens are cached too, once the token after them is generated.
+- **Prefix cache tracking**: incoming prompts are tokenized and split into fixed-size blocks. Blocks already present in the cache are counted as cache hits and do not need to be prefilled, except the last block of a prompt whose length is a multiple of the block size. The last token is recomputed to produce logits, so that hit is reported as `prompt_tokens - block_size`, matching vLLM. Blocks filled by output tokens are cached too, once the token after them is generated.
 - **ZMQ event emission**: `BlockStored`, `BlockRemoved`, and `AllBlocksCleared` events are published over ZMQ so that external consumers (e.g., the llm-d KV cache router) can maintain an accurate view of which blocks each pod holds.
 - **Latency simulation**: when `prefill-time-per-token` is configured, cache hits reduce the simulated TTFT proportionally — only non-cached tokens contribute to prefill time.
 - **Prometheus metrics**: `vllm:kv_cache_usage_perc`, `vllm:prefix_cache_hits_total`, and `vllm:prefix_cache_queries_total` are reported.
@@ -88,12 +88,18 @@ Cache hits reduce TTFT only when using the token-aware path (i.e., `prefill-time
 
 When a request sets `kv_transfer_params.do_remote_prefill: true`, the simulator models the time to transfer pre-computed KV blocks from a remote prefill pod rather than running a local prefill:
 
-| Calculator | TTFT formula |
+| Calculator | Transfer time |
 |-----------|--------------|
 | `default` (no `kv-cache-transfer-latency`) | `prompt_tokens × kv-cache-transfer-time-per-token` |
 | `default` (with `kv-cache-transfer-latency` set) | fixed `kv-cache-transfer-latency` |
 | `constant` | fixed `kv-cache-transfer-latency` |
 | `per-token` | `prompt_tokens × kv-cache-transfer-time-per-token` |
+
+Under the vLLM engine, the request spends the transfer in the waiting queue, also when a worker is free, and takes no worker or LoRA slot until the transfer ends. Requests behind it in the queue can run in the meantime. It counts toward `max-waiting-queue-length`, so with a limit of 0 every request with a transfer time is rejected. Once a worker takes it, its first token takes one `inter-token-latency`. A request that never reads the blocks does not wait: a prompt over the context window, a forced `cache_threshold` finish reason, or a [KV lease](#kv-lease) that ran out under the `fail` policy.
+
+The wait differs from real vLLM in when the transfer starts, when its blocks count and when an aborted request leaves the queue. The simulator starts the transfer when the request arrives, while vLLM with default settings does not start one as long as every running slot is busy. vLLM counts the request's KV blocks in `vllm:kv_cache_usage_perc` from the start of the transfer, while the simulator counts them only once the request runs. vLLM removes an aborted request from the queue right away, while the simulator removes a request whose client disconnected when a queued transfer ends or a worker takes it.
+
+Under the SGLang engine, a worker spends the transfer as the request's time to first token.
 
 Relevant latency flags for disaggregated P/D:
 
@@ -111,7 +117,7 @@ See [configuration.md](configuration.md) for all latency parameters.
 vLLM's NIXL connector keeps the KV blocks of a prefill for a limited time (`kv_lease_duration`). When a router holds the decode request for longer, the blocks are gone before decode reads them. With `kv-lease-duration` set, the simulator models this:
 
 - The prefill response carries `remote_blocks_expiry_unix_ms` in its `kv_transfer_params`: the time the response was built plus `kv-lease-duration`, in Unix milliseconds. The router passes it on to the decode request with the rest of the record.
-- The decode instance compares it with the arrival time of a request that sets `do_remote_prefill`. Time the request spends in the decode instance's own waiting queue does not count, since vLLM's decode renews the lease of a request it has received. The decode instance does not need `kv-lease-duration`.
+- The decode instance compares it with the arrival time of a request that sets `do_remote_prefill`. Time the request spends in the decode instance's own waiting queue does not count, and neither does the transfer itself, since vLLM's decode renews the lease of a request it has received until the transfer completes. The decode instance does not need `kv-lease-duration`.
 
 | `kv-lease-expired-policy` | Response to a decode request that arrives after the lease ran out |
 |---|---|
@@ -278,7 +284,7 @@ When KV cache is enabled, the response `usage` object includes cached token info
 }
 ```
 
-`cached_tokens` is the number of prompt tokens that were found in the local KV cache.
+`cached_tokens` is the number of prompt tokens served from the local KV cache. A fully cached prompt whose length is a multiple of the block size reports one block fewer than the prompt length, matching vLLM.
 
 ## Prometheus metrics
 
