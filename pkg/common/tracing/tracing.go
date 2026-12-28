@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package tracing holds the engine-neutral parts of OpenTelemetry request
-// tracing: reading the caller's trace context and exporting spans over OTLP.
-// What a span is called and carries is the engine's (see engine.Engine).
+// tracing: reading the caller's trace context, the attributes that the engines'
+// request spans share, and exporting spans over OTLP. What a span is called and
+// carries beyond them is the engine's (see engine.Engine).
 package tracing
 
 import (
@@ -27,10 +28,23 @@ import (
 	"time"
 
 	"github.com/valyala/fasthttp"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+)
+
+// Names of the attributes that the engines' request spans share.
+const (
+	attrRequestID        = "gen_ai.request.id"
+	attrPromptTokens     = "gen_ai.usage.prompt_tokens"
+	attrCompletionTokens = "gen_ai.usage.completion_tokens"
+	attrTimeToFirstToken = "gen_ai.latency.time_to_first_token"
+	attrTimeInPrefill    = "gen_ai.latency.time_in_model_prefill"
+	attrTimeInDecode     = "gen_ai.latency.time_in_model_decode"
+	attrTimeInInference  = "gen_ai.latency.time_in_model_inference"
+	attrE2ELatency       = "gen_ai.latency.e2e"
 )
 
 // FinishedRequest is what a RequestTracer reports of one request. Durations are
@@ -59,6 +73,35 @@ type RequestTracer interface {
 	Shutdown(ctx context.Context) error
 }
 
+// RequestAttributes returns the attributes that the engines' request spans share.
+// inferenceTime is the time in the model as the engine counts it, up to the end
+// of the request; the prefill is the part of it before the first token.
+func RequestAttributes(req *FinishedRequest, inferenceTime float64) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String(attrRequestID, req.ID),
+		attribute.Int(attrPromptTokens, req.PromptTokens),
+		attribute.Int(attrCompletionTokens, req.CompletionTokens),
+		attribute.Float64(attrTimeInInference, inferenceTime),
+		attribute.Float64(attrE2ELatency, req.E2ELatency),
+	}
+	if req.TimeToFirstToken > 0 {
+		decode := req.E2ELatency - req.TimeToFirstToken
+		attrs = append(attrs,
+			attribute.Float64(attrTimeToFirstToken, req.TimeToFirstToken),
+			attribute.Float64(attrTimeInPrefill, inferenceTime-decode),
+			attribute.Float64(attrTimeInDecode, decode))
+	}
+	return attrs
+}
+
+// ExportSpan exports a span of req in the caller's trace, from the arrival of
+// req to the time of the call.
+func ExportSpan(tracer trace.Tracer, name string, kind trace.SpanKind, req *FinishedRequest, attrs []attribute.KeyValue) {
+	_, span := tracer.Start(trace.ContextWithRemoteSpanContext(context.Background(), req.TraceContext),
+		name, trace.WithSpanKind(kind), trace.WithTimestamp(req.Arrival), trace.WithAttributes(attrs...))
+	span.End()
+}
+
 // ExtractContext returns the span context in header's W3C trace context fields,
 // invalid when there is none.
 func ExtractContext(header *fasthttp.RequestHeader) trace.SpanContext {
@@ -73,7 +116,7 @@ func ExtractContext(header *fasthttp.RequestHeader) trace.SpanContext {
 // NewTracerProvider returns a provider that exports spans to endpoint over
 // OTLP/gRPC, with TLS only for an https endpoint. An endpoint without a scheme
 // is taken as host:port.
-func NewTracerProvider(endpoint string) (*sdktrace.TracerProvider, error) {
+func NewTracerProvider(endpoint string, opts ...sdktrace.TracerProviderOption) (*sdktrace.TracerProvider, error) {
 	if !strings.Contains(endpoint, "://") {
 		endpoint = "http://" + endpoint
 	}
@@ -89,5 +132,5 @@ func NewTracerProvider(endpoint string) (*sdktrace.TracerProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter)), nil
+	return sdktrace.NewTracerProvider(append(opts, sdktrace.WithBatcher(exporter))...), nil
 }
