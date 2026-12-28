@@ -41,6 +41,7 @@ var _ = Describe("HF tokenizer chat render tools", func() {
 	BeforeEach(func() {
 		body = nil
 		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer GinkgoRecover()
 			Expect(r.URL.Path).To(Equal("/v1/chat/completions/render"))
 			body, _ = io.ReadAll(r.Body)
 			_, _ = w.Write([]byte(`{"token_ids":[1,2,3]}`))

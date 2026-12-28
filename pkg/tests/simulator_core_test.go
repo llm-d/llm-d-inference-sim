@@ -722,8 +722,8 @@ var _ = Describe("Simulator core", forEachEngine(func() {
 			// worker, the other will sit in the waiting queue.
 			for range 2 {
 				go func() {
-					defer GinkgoRecover()
 					defer wg.Done()
+					defer GinkgoRecover()
 					openaiclient, params := getOpenAIClientAndChatParams(client, common.TestModelName, testUserMessage, false)
 					_, err := openaiclient.Chat.Completions.New(ctx, params)
 					Expect(err).NotTo(HaveOccurred())
@@ -770,8 +770,8 @@ var _ = Describe("Simulator core", forEachEngine(func() {
 			wg.Add(numberOfRequests)
 			for range numberOfRequests {
 				go func() {
-					defer GinkgoRecover()
 					defer wg.Done()
+					defer GinkgoRecover()
 					resp, err := openaiclient.Completions.New(ctx, params)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(resp.Choices).To(HaveLen(n))

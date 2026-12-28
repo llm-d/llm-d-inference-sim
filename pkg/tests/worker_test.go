@@ -495,8 +495,8 @@ var _ = Describe("Simulator requests scheduling", Ordered, withEngine(vllmEngine
 
 func sendReq(ctx context.Context, openaiclient openai.Client, wg *sync.WaitGroup, delay int,
 	params openai.ChatCompletionNewParams, reqNum int, mux *sync.RWMutex, orderOfResponses *[]int) {
-	defer GinkgoRecover()
 	defer wg.Done()
+	defer GinkgoRecover()
 	time.Sleep(time.Duration(delay) * time.Millisecond)
 	_, err := openaiclient.Chat.Completions.New(ctx, params)
 	Expect(err).NotTo(HaveOccurred())
