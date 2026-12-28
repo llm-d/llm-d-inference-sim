@@ -142,6 +142,9 @@ func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
 		Handler:            handler,
 		Logger:             c,
 		MaxRequestBodySize: c.runtime.Config().MaxRequestBodySizeMB * 1024 * 1024,
+		// Caps the request line plus headers. llm-d-router's filtered metrics
+		// scrape has a request line of up to 8 KB.
+		ReadBufferSize: 16 * 1024,
 	}
 
 	if err := c.configureSSL(ctx, server); err != nil {
