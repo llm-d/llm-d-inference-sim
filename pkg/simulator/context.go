@@ -665,7 +665,7 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 	}
 	model := req.Model
 	if model == "" {
-		model = s.Config().Model
+		model = s.Config().ServedModelNames[0]
 	}
 	dim := s.Config().DefaultEmbeddingDimensions
 	if req.Dimensions != nil {

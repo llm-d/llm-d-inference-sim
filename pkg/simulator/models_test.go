@@ -24,6 +24,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/engine/vllm"
 )
 
 func findByID(models []api.ModelsResponseModelInfo, id string) *api.ModelsResponseModelInfo {
@@ -129,5 +130,22 @@ var _ = Describe("CreateModelsResponse", func() {
 		withoutPath := findByID(resp.Data, "lora-without-path")
 		Expect(withoutPath).ToNot(BeNil())
 		Expect(withoutPath.Root).To(Equal("lora-without-path"))
+	})
+})
+
+var _ = Describe("CreateEmbeddings", func() {
+	It("names the first served model when the request names none", func() {
+		s := &SimContext{Engine: vllm.New()}
+		s.SetConfig(&common.Configuration{
+			Model:            "Qwen/Qwen3-0.6B-Base",
+			ServedModelNames: []string{"alias1", "alias2"},
+			MaxModelLen:      1024,
+		})
+		var req api.EmbeddingRequest
+		Expect(json.Unmarshal([]byte(`{"input":[1,2,3]}`), &req)).To(Succeed())
+
+		resp, err := s.CreateEmbeddings(&req)
+		Expect(err).To(BeNil())
+		Expect(resp.Model).To(Equal("alias1"))
 	})
 })
