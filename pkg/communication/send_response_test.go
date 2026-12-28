@@ -449,21 +449,44 @@ var _ = Describe("sendStream empty response", func() {
 		out, err := io.ReadAll(httpCtx.Response.BodyStream())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(out)).NotTo(ContainSubstring(`"error"`))
-		Expect(string(out)).To(ContainSubstring("[DONE]"))
 		return string(out)
+	}
+	expectInOrder := func(out string, frames ...string) {
+		rest := out
+		for _, frame := range frames {
+			i := strings.Index(rest, frame)
+			Expect(i).To(BeNumerically(">=", 0), "%q missing or out of order in:\n%s", frame, out)
+			rest = rest[i+len(frame):]
+		}
 	}
 
 	It("opens and finishes a chat choice", func() {
-		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":""}],"stream":true}`, common.TestModelName)
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":""}],"stream":true,"stream_options":{"include_usage":true}}`,
+			common.TestModelName)
 		out := stream(&endpoint.ChatCompletionsRequest{}, body, &chatComplHTTPRespBuilder{transport: fakeTransport{}})
-		Expect(out).To(ContainSubstring(`"role":"assistant"`))
-		Expect(out).To(ContainSubstring(`"index":0,"finish_reason":"stop"`))
+		expectInOrder(out, `"role":"assistant"`, `"index":0,"finish_reason":"stop"`, `"usage":{"prompt_tokens"`, "data: [DONE]")
+	})
+
+	It("opens and closes a Messages content block", func() {
+		body := fmt.Sprintf(`{"model":%q,"max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":""}]}],"stream":true}`,
+			common.TestModelName)
+		out := stream(&endpoint.MessagesRequest{}, body, &messagesHTTPRespBuilder{transport: fakeTransport{}})
+		expectInOrder(out, "event: message_start", "event: content_block_start", "event: content_block_stop",
+			"event: message_delta", `"stop_reason":"end_turn"`, "event: message_stop")
+	})
+
+	It("opens and closes a Responses output item", func() {
+		body := fmt.Sprintf(`{"model":%q,"input":[{"role":"user","content":""}],"stream":true}`, common.TestModelName)
+		out := stream(&endpoint.ResponsesRequest{}, body, &responsesHTTPRespBuilder{transport: fakeTransport{}})
+		expectInOrder(out, "event: response.created", "event: response.in_progress", "event: response.output_item.added",
+			"event: response.content_part.added", "event: response.output_text.done", "event: response.content_part.done",
+			"event: response.output_item.done", "event: response.completed")
 	})
 
 	It("sends the finish reason of a generate output", func() {
 		body := fmt.Sprintf(`{"model":%q,"token_ids":[],"sampling_params":{"max_tokens":5},"stream":true}`, common.TestModelName)
 		out := stream(&endpoint.GenerateRequest{}, body, &generateHTTPRespBuilder{})
-		Expect(out).To(ContainSubstring(`"finish_reason":"stop"`))
+		expectInOrder(out, `"finish_reason":"stop"`, "data: [DONE]")
 	})
 })
 
