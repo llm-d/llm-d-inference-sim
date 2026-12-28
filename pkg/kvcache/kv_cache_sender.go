@@ -134,7 +134,17 @@ func NewKVEventSender(publisher *common.Publisher, topic string, ch common.Chann
 	}
 }
 
+// Run is single-use and owns s.publisher's lifetime, closing it once all
+// publishing has stopped.
 func (s *KVEventSender) Run(ctx context.Context) error {
+	defer func() {
+		if s.publisher != nil {
+			if err := s.publisher.Close(); err != nil {
+				s.logger.Error(err, "failed to close ZMQ publisher")
+			}
+		}
+	}()
+
 	if s.publishDelay <= 0 {
 		return s.batchAndPublish(ctx)
 	}
