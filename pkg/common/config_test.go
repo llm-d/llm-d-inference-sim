@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -930,4 +931,22 @@ var _ = Describe("DeclareConfigIntField", func() {
 		raw["context-length"] = "wide"
 		Expect(declare()).NotTo(Succeed())
 	})
+})
+
+var _ = Describe("the -v shorthand", func() {
+	const configFile = "../../manifests/basic-config.yaml"
+
+	DescribeTable("is not taken for a value of the flag before it",
+		func(verbosity ...string) {
+			config, err := parseArgs(slices.Concat([]string{"cmd", "--config", configFile}, verbosity,
+				[]string{"--served-model-name", "alias"}, verbosity))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.Model).To(Equal("Qwen/Qwen2-VL-2B-Instruct"))
+			Expect(config.ServedModelNames).To(Equal([]string{"alias"}))
+		},
+		Entry("long form", "--v=2"),
+		Entry("with an equals sign", "-v=2"),
+		Entry("without a separator", "-v2"),
+		Entry("with a separate value", "-v", "2"),
+	)
 })
