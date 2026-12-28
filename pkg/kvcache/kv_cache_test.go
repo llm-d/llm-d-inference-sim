@@ -28,6 +28,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
+	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -209,13 +210,13 @@ var _ = Describe("configured ZMQ topic", func() {
 })
 
 var _ = Describe("reported prefix cache hits", func() {
-	const blockSize = 16
+	const defaultBlockSize = 16
 
-	newHelper := func() *KVCacheHelper {
+	newHelper := func(blockSize int, bus *metrics.MetricsBus) *KVCacheHelper {
 		helper, err := NewKVCacheHelper(context.Background(), &common.Configuration{
 			IP: localhost, Model: common.TestModelName,
 			KVCache: common.KVCacheConfig{KVCacheSize: 64, TokenBlockSize: blockSize, EventBatchSize: 1},
-		}, logr.Discard(), nil, nil, nil)
+		}, logr.Discard(), nil, bus, nil)
 		Expect(err).NotTo(HaveOccurred())
 		return helper
 	}
@@ -228,13 +229,19 @@ var _ = Describe("reported prefix cache hits", func() {
 		return tokens
 	}
 
-	start := func(helper *KVCacheHelper, id string, tokens []uint32, minHitRate float64) (int, bool) {
+	newRequest := func(id string, tokens []uint32) *api.ChatCompletionsRequest {
 		req := &api.ChatCompletionsRequest{}
 		req.SetDisplayedModel(common.TestModelName)
 		req.SetRequestID(id)
 		req.SetTokenizedPrompt(&api.Tokenized{Tokens: tokens})
+		return req
+	}
+
+	start := func(helper *KVCacheHelper, id string, tokens []uint32, minHitRate float64) (int, bool) {
+		req := newRequest(id, tokens)
 		stats, started, err := helper.OnRequestStart(req, minHitRate)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(req.GetNumberOfCachedPromptTokens()).To(Equal(stats.CachedPromptTokens))
 		if started {
 			Expect(helper.OnRequestEnd(id)).To(Succeed())
 		}
@@ -242,33 +249,103 @@ var _ = Describe("reported prefix cache hits", func() {
 	}
 
 	DescribeTable("caps a full hit at one block below the prompt length",
-		func(nTokens, expected int) {
-			helper := newHelper()
+		func(blockSize, nTokens, expected int) {
+			helper := newHelper(blockSize, nil)
 			tokens := promptTokens(nTokens)
-			cached, _ := start(helper, "first", tokens, 0)
+			cached, started := start(helper, "first", tokens, 0)
+			Expect(started).To(BeTrue())
 			Expect(cached).To(BeZero())
-			cached, _ = start(helper, "second", tokens, 0)
+			cached, started = start(helper, "second", tokens, 0)
+			Expect(started).To(BeTrue())
 			Expect(cached).To(Equal(expected))
 		},
-		Entry("32-token prompt, both blocks resident", 32, 16),
-		Entry("40-token prompt, trailing partial block", 40, 32),
-		Entry("33-token prompt, last token in a partial block", 33, 32),
-		Entry("16-token prompt, single resident block", 16, 0),
+		Entry("32-token prompt, both blocks resident", defaultBlockSize, 32, 16),
+		Entry("40-token prompt, trailing partial block", defaultBlockSize, 40, 32),
+		Entry("33-token prompt, last token in a partial block", defaultBlockSize, 33, 32),
+		Entry("16-token prompt, single resident block", defaultBlockSize, 16, 0),
+		Entry("1-token prompt at block size 1, single resident block", 1, 1, 0),
+		Entry("2-token prompt at block size 1, both blocks resident", 1, 2, 1),
+		Entry("empty prompt at block size 1", 1, 0, 0),
+		Entry("empty prompt at block size 2", 2, 0, 0),
+		Entry("empty prompt at block size 16", defaultBlockSize, 0, 0),
 	)
 
 	DescribeTable("applies the cache-hit threshold to the capped hit",
 		func(minHitRate float64, expectStarted bool) {
-			helper := newHelper()
+			helper := newHelper(defaultBlockSize, nil)
 			tokens := promptTokens(32)
 			_, started := start(helper, "first", tokens, 0)
 			Expect(started).To(BeTrue())
 			// both blocks are resident, but only 16 of 32 tokens count as cached
 			cached, started := start(helper, "second", tokens, minHitRate)
 			Expect(started).To(Equal(expectStarted))
-			Expect(cached).To(Equal(blockSize))
+			Expect(cached).To(Equal(defaultBlockSize))
 		},
 		Entry("rejects when only the uncapped hit meets the threshold", 0.75, false),
 		Entry("accepts when the capped hit meets the threshold", 0.5, true),
+	)
+
+	DescribeTable("handles empty prompts without negative cached tokens",
+		func(blockSize int, minHitRate float64, expectStarted bool) {
+			bus := &metrics.MetricsBus{
+				PrefixCacheQuery: common.NewChannel[metrics.PrefixCacheQueried]("test", 4, nil),
+			}
+			helper := newHelper(blockSize, bus)
+			req := newRequest("empty", promptTokens(0))
+
+			stats, started, err := helper.OnRequestStart(req, minHitRate)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(started).To(Equal(expectStarted))
+			Expect(stats).To(Equal(metrics.PrefixCacheQueried{}))
+			Expect(req.GetNumberOfCachedPromptTokens()).To(BeZero())
+			Expect(bus.PrefixCacheQuery.Channel).To(Receive(Equal(metrics.PrefixCacheQueried{})))
+			Expect(bus.PrefixCacheQuery.Channel).NotTo(Receive())
+
+			if !expectStarted {
+				activeReqs, totalBlocks, unusedBlocks := helper.blockCache.getStats()
+				Expect(activeReqs).To(BeZero())
+				Expect(totalBlocks).To(BeZero())
+				Expect(unusedBlocks).To(BeZero())
+				_, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+				Expect(exists).To(BeFalse())
+				return
+			}
+
+			activeReqs, totalBlocks, unusedBlocks := helper.blockCache.getStats()
+			Expect(activeReqs).To(Equal(1))
+			Expect(totalBlocks).To(BeZero())
+			Expect(unusedBlocks).To(BeZero())
+			numBlocks, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeTrue())
+			Expect(numBlocks).To(BeZero())
+
+			Expect(helper.OnTokenGenerated(req, promptTokens(blockSize))).To(Succeed())
+			numBlocks, lastHash, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeTrue())
+			Expect(numBlocks).To(Equal(1))
+			activeReqs, totalBlocks, unusedBlocks = helper.blockCache.getStats()
+			Expect(activeReqs).To(Equal(1))
+			Expect(totalBlocks).To(Equal(1))
+			Expect(unusedBlocks).To(BeZero())
+			refCount, inCache := helper.blockCache.getBlockInfo(blockKey{hash: lastHash, modelName: common.TestModelName})
+			Expect(inCache).To(BeTrue())
+			Expect(refCount).To(Equal(1))
+
+			Expect(helper.OnRequestEnd(req.GetRequestID())).To(Succeed())
+			_, _, exists = helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeFalse())
+			activeReqs, totalBlocks, unusedBlocks = helper.blockCache.getStats()
+			Expect(activeReqs).To(BeZero())
+			Expect(totalBlocks).To(Equal(1))
+			Expect(unusedBlocks).To(Equal(1))
+			refCount, inCache = helper.blockCache.getBlockInfo(blockKey{hash: lastHash, modelName: common.TestModelName})
+			Expect(inCache).To(BeTrue())
+			Expect(refCount).To(BeZero())
+		},
+		Entry("admits empty prompt at block size 1 with minHitRate 0", 1, 0.0, true),
+		Entry("rejects empty prompt at block size 1 with minHitRate 0.25", 1, 0.25, false),
+		Entry("admits empty prompt at block size 2 with minHitRate 0", 2, 0.0, true),
+		Entry("admits empty prompt at block size 16 with minHitRate 0", defaultBlockSize, 0.0, true),
 	)
 })
 

@@ -19,6 +19,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
+	"github.com/llm-d/llm-d-inference-sim/pkg/engine/sglang"
 )
 
 const (
@@ -211,6 +213,48 @@ var _ = Describe("sglang /generate", func() {
 		It("accepts rank 0 with one rank", func() {
 			resp, body := postGenerate(client, `{"text":"hi","routed_dp_rank":0}`, nil)
 			Expect(resp.StatusCode).To(Equal(http.StatusOK), body)
+		})
+	})
+
+	It("reports zero cached tokens and metrics for empty prompts with the KV cache enabled", func() {
+		client, err := startServerWithArgsAndEnv(context.TODO(), "",
+			[]string{"cmd", "--engine", "sglang", "--model", common.TestModelName,
+				"--enable-kvcache", "--enable-metrics", "--kv-events-config", "{}"},
+			map[string]string{"POD_IP": "127.0.0.1"})
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, body := postGenerate(client, `{"text":""}`, nil)
+		Expect(resp.StatusCode).To(Equal(http.StatusOK), body)
+		out := parseGenerate(body)
+		Expect(out.MetaInfo.PromptTokens).To(BeZero())
+		Expect(out.MetaInfo.CachedTokens).To(HaveValue(BeZero()))
+
+		resp, body = postGenerate(client, `{"text":"","stream":true}`, nil)
+		Expect(resp.StatusCode).To(Equal(http.StatusOK), body)
+		Expect(resp.Header.Get("Content-Type")).To(Equal("text/event-stream"))
+		events := generateEvents(body)
+		Expect(events).NotTo(BeEmpty())
+		for _, event := range events {
+			streamOut := parseGenerate(event)
+			Expect(streamOut.MetaInfo.PromptTokens).To(BeZero())
+			Expect(streamOut.MetaInfo.CachedTokens).To(HaveValue(BeZero()))
+		}
+
+		eventuallyThenConsistentlyMetrics(client, func(g Gomega, metricsData string) {
+			// Wait for both histogram counts before asserting sums and prefix-cache metrics.
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{model_name="%s"} 2`,
+				sglang.SGLangPromptTokensHistMetricName, common.TestModelName)))
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_count{model_name="%s"} 2`,
+				sglang.SGLangUncachedPromptTokensHistMetricName, common.TestModelName)))
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_sum{model_name="%s"} 0`,
+				sglang.SGLangPromptTokensHistMetricName, common.TestModelName)))
+			g.Expect(metricsData).To(ContainSubstring(fmt.Sprintf(`%s_sum{model_name="%s"} 0`,
+				sglang.SGLangUncachedPromptTokensHistMetricName, common.TestModelName)))
+			g.Expect(metricsData).To(ContainSubstring(
+				getCountMetricLine(common.TestModelName, sglang.SGLangPageSizeMetricName, 1)))
+			g.Expect(metricsData).To(ContainSubstring(
+				getCountMetricLine(common.TestModelName, sglang.SGLangCacheHitRateMetricName, 0)))
+			g.Expect(metricsData).NotTo(ContainSubstring(sglang.SGLangCachedTokensTotalMetricName + "{"))
 		})
 	})
 
