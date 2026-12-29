@@ -1,6 +1,6 @@
 # API Endpoints
 The simulator supports both HTTP (OpenAI-compatible) and gRPC (vLLM-compatible) interfaces on the same port.<br>
-HTTP requests are routed to the HTTP server, and HTTP2 requests are routed to the gRPC server. 
+HTTP requests are routed to the HTTP server, and HTTP2 requests are routed to the gRPC server.
 
 ## HTTP Endpoints
 Currently, the simulator supports a partial OpenAI-compatible API:
@@ -12,15 +12,17 @@ Currently, the simulator supports a partial OpenAI-compatible API:
 
 For details see the [HTTP Endpoints Guide](http-endpoints.md)
 
-In addition, a set of the vLLM HTTP endpoints are supported. The render and derender endpoints are served by the vLLM engine only; the SGLang engine does not serve them:
+In addition, a set of the vLLM HTTP endpoints are supported. The render and derender endpoints and `/detokenize` are served by the vLLM engine only; the simulator's SGLang engine does not serve them yet:
 
 | Endpoint | Description |
 |---|---|
 | /v1/messages            | Anthropic Messages API, converted to the chat completions format internally |
 | /inference/v1/generate  | vLLM-specific generation endpoint |
+| /generate               | SGLang's native generation endpoint, served by the SGLang engine only. See [SGLang generate](http-endpoints.md#sglang-generate) |
 | /v1/load_lora_adapter   | Simulates the dynamic registration of a LoRA adapter. As in vLLM, a request without `lora_name` or `lora_path`, whose `lora_name` is a served model name, or whose `lora_name` is already loaded and `load_inplace` is not `true`, is rejected with `400 Bad Request`. With `load_inplace: true`, a loaded adapter takes the new `lora_path`. A successful load answers `200` with the body `Success: LoRA adapter '<name>' added successfully.` |
 | /v1/unload_lora_adapter | Simulates the dynamic unloading and unregistration of a LoRA adapter. As in vLLM, an adapter that is not loaded is rejected with `404 Not Found`, and a request without `lora_name` with `400 Bad Request`. A successful unload answers `200` with the body `Success: LoRA adapter '<name>' removed successfully.` |
 | /tokenize               | Tokenizes input text and returns token information. An optional `model`, when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`. A request with neither `prompt` nor `messages` is rejected with `400 Bad Request`. With `return_token_strs`, the vLLM engine returns `token_strs`. With the simulated tokenizer, `token_strs` is the simulator's split of the text. With `--render-url`, [Tokenization](tokenization.md#huggingface-mode-real-models) says where `tokens` and `token_strs` come from. A `400 Bad Request` from the render service is returned as a `400` with the render service's message. |
+| /detokenize             | Converts token ids back to text and returns `{"prompt":"..."}`. `tokens` is required; a missing field, `null`, or a value that is not an array of non-negative integers is rejected with `400 Bad Request`. An empty array returns `{"prompt":""}`. An optional `model`, when set, is checked the same way as on `/tokenize`. With the simulated tokenizer, ids this process has produced join back to the original text and any other id is rendered as `<unk_ID>`. With `--render-url`, decoding uses the render service's `/v1/completions/derender`, the same path as the derender endpoints. A `400 Bad Request` from the render service is returned as a `400` with the render service's message. |
 | /v1/completions/render       | Returns the token IDs for a `/v1/completions` request body without generating a response |
 | /v1/chat/completions/render  | Returns the token IDs (and multimodal features when applicable) for a `/v1/chat/completions` request body without generating a response |
 | /v1/responses/render         | Returns the token IDs (and multimodal features when applicable) for a `/v1/responses` request body without generating a response; stateless — `previous_response_id` is rejected. Disabled by `--enable-legacy-render` |
@@ -58,7 +60,7 @@ The simulator exposes `GET` and `POST` on `/admin/config` for runtime configurat
 
     Absent fields and fields explicitly set to `null` are treated identically — both mean "leave unchanged". To clear a metric whose value is a slice or map (e.g. `ttft-buckets-values`, `request-success-total`), send an empty value: `[]` or `{}`. There is no way to clear a scalar metric (e.g. `running-requests`, `total-prompt-tokens`) via partial update — assign a new value instead.
   - `latency-calculator` — string; same accepted values as the `--latency-calculator` flag. This is a flat, top-level field; unlike the latency fields below, it is not part of the nested `latencies` object, is always returned at the top level by `GET`, and is rejected with `400 Bad Request` if sent nested inside `latencies`.
-  - Latency-related fields: `time-to-first-token`, `time-to-first-token-std-dev`, `inter-token-latency`, `inter-token-latency-std-dev`, `kv-cache-transfer-latency`, `kv-cache-transfer-latency-std-dev`, `prefill-overhead`, `prefill-time-per-token`, `prefill-time-std-dev`, `kv-cache-transfer-time-per-token`, `kv-cache-transfer-time-std-dev`, `time-factor-under-load` (float). Duration fields accept a Go duration string (e.g. `"250ms"`, `"1s"`). The same validation rules apply as at startup (no negative values; std-dev ≤ 30 % of base; `time-factor-under-load` ≥ 1.0). Updates take effect on subsequent requests.
+  - Latency-related fields: `time-to-first-token`, `time-to-first-token-std-dev`, `inter-token-latency`, `inter-token-latency-std-dev`, `kv-cache-transfer-latency`, `kv-cache-transfer-latency-std-dev`, `prefill-overhead`, `prefill-time-per-token`, `prefill-time-std-dev`, `kv-cache-transfer-time-per-token`, `kv-cache-transfer-time-std-dev`, `encode-time-per-token`, `time-factor-under-load` (float). Duration fields accept a Go duration string (e.g. `"250ms"`, `"1s"`). The same validation rules apply as at startup (no negative values; std-dev ≤ 30 % of base; `time-factor-under-load` ≥ 1.0). Updates take effect on subsequent requests.
 
     These latency fields may also be sent nested under a top-level `latencies` object instead of at the top level, e.g. `{"latencies": {"time-to-first-token": "500ms"}}`. A field set both at the top level and inside `latencies` in the same request is rejected with `400 Bad Request`. Both `GET` and `POST` responses always return the latency fields nested under `latencies`, matching how `kvcache` fields are already nested.
 
@@ -114,12 +116,13 @@ In addition to standard HTTP headers, the simulator recognizes a few simulator-s
 | `X-Reasoning-Percentage` | Per-request override of `--reasoning-percentage`, honored on `/v1/chat/completions` only. An empty value uses the configured percentage. A nonempty value must be an integer in `[0, 100]` or the server returns `400 Bad Request`. A header keeps the request body valid for vLLM, which has no equivalent request field. |
 
 ## gRPC Endpoints
-The simulator implements the `vllm.grpc.engine.VllmEngine` service definition. 
+The simulator implements the `vllm.grpc.engine.VllmEngine` service definition.
 It is served on the same port as the HTTP server, and is not started in two cases: `--mm-encoder-only` mode, and an active engine that has no gRPC surface (see [Engines](engine-backends.md)). In either case the port still serves HTTP.
 Only `Generate`, `GetModelInfo` and `HealthCheck` methods are currently implemented. <br>
 The `Generate` submits a generation request. Supports streaming responses and standard sampling parameters.<br>
 The `GetModelInfo` retrieves metadata about the currently loaded model.<br>
 The `HealthCheck` reports the server as healthy while it is running.
 
-The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `NOT_SERVING` for the empty service name and for `vllm.grpc.engine.VllmEngine` during `startup-duration` (see [Configuration](configuration.md)) and once shutdown starts, and `SERVING` in between; any other name fails with `NOT_FOUND`.
+The same server also implements `Generate` and `GenerateStream` of vLLM's `vllm.Inference` service. A request runs as an `/inference/v1/generate` request: the prompt must be token IDs, and `stopping` sets `max_new_tokens`, `min_new_tokens` and `ignore_eos`. `Generate` answers once with the prompt info, the output tokens and the finish info (`STOP` or `LENGTH`). `GenerateStream` follows the HTTP stream's chunks (`--stream-interval`): a first frame with only `prompt_info`, then one frame per chunk whose `token_ids`, `text` and `num_tokens` cover that chunk only, with `finish_info` on the last one. Simulator errors map to gRPC status codes, for example a `503` to `UNAVAILABLE`.
 
+The server also serves the standard `grpc.health.v1.Health` service, which Kubernetes gRPC probes call. `Check` reports `NOT_SERVING` for the empty service name, `vllm.grpc.engine.VllmEngine` and `vllm.Inference` during `startup-duration` (see [Configuration](configuration.md)) and once shutdown starts, and `SERVING` in between; any other name fails with `NOT_FOUND`.

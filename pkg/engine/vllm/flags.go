@@ -248,6 +248,8 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 
 	common.AddToggle(f, &cfg.MMEncoderOnly,
 		"mm-encoder-only", "Skip the language component of the model", "Don't skip the language component of the model")
+	f.IntVar(&cfg.EncoderCacheSize, "encoder-cache-size", cfg.EncoderCacheSize,
+		"Size of the simulated multimodal encoder cache in encoder embeddings, used with --mm-encoder-only (0 disables the cache)")
 
 	// Accepted for vLLM command-line compatibility and ignored: nothing in the
 	// simulator reads them back, so they bind to one throwaway sink per type
@@ -354,6 +356,10 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 		return err
 	}
 	delete(rawYAML, "otlp-traces-endpoint")
+	if err := common.UnmarshalYAMLKey(rawYAML, "encoder-cache-size", &cfg.EncoderCacheSize); err != nil {
+		return err
+	}
+	delete(rawYAML, "encoder-cache-size")
 
 	return nil
 }

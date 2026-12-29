@@ -257,8 +257,8 @@ type Configuration struct {
 	// Rank specifies the rank of this instance. Only used when running Data Parallel
 	// ranks as separate processes. If set, data-parallel-size is ignored
 	Rank int `yaml:"data-parallel-rank" json:"data-parallel-rank"`
-	// DPSinglePort serves all data-parallel-size ranks on port and picks the
-	// rank of each request from its x-data-parallel-rank header.
+	// DPSinglePort serves all data-parallel-size ranks on port. The engine
+	// reads the rank of each request from it (see Transport.DataParallelRank).
 	DPSinglePort bool `yaml:"data-parallel-single-port" json:"data-parallel-single-port"`
 
 	// SSL groups the HTTPS certificate settings.
@@ -297,6 +297,10 @@ type Configuration struct {
 	// route is bound once at startup.
 	EnableMetrics bool `yaml:"-" json:"enable-metrics"`
 
+	// EnableRequestHeaderOverrides lets x-override-* request headers replace
+	// fields of the request body. Engine-owned (yaml:"-"), like EnableSleepMode.
+	EnableRequestHeaderOverrides bool `yaml:"-" json:"enable-request-header-overrides"`
+
 	// EnableRequestIDHeaders enables including X-Request-Id header in responses
 	EnableRequestIDHeaders bool `yaml:"enable-request-id-headers" json:"enable-request-id-headers"`
 
@@ -316,9 +320,12 @@ type Configuration struct {
 	// EnablePromptTokenIDs is vLLM's --enable-prompt-token-ids.
 	EnablePromptTokenIDs bool `yaml:"-" json:"enable-prompt-token-ids"`
 
-	// OTLPTracesEndpoint is where request trace spans are exported, empty for no
-	// tracing. Engine-owned (yaml:"-"), like EnableSleepMode.
+	// OTLPTracesEndpoint is where request trace spans are exported, under vLLM
+	// empty for no tracing. Engine-owned (yaml:"-"), like EnableSleepMode.
 	OTLPTracesEndpoint string `yaml:"-" json:"otlp-traces-endpoint"`
+	// EnableTrace is SGLang's --enable-trace, without which it exports no spans
+	// to OTLPTracesEndpoint.
+	EnableTrace bool `yaml:"-" json:"enable-trace"`
 
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
@@ -341,6 +348,11 @@ type Configuration struct {
 	// served endpoints and the response path, so an engine that does not spell it
 	// must report the key rather than honor it.
 	MMEncoderOnly bool `yaml:"-" json:"mm-encoder-only"`
+
+	// EncoderCacheSize is the size of the encoder cache in encoder embeddings,
+	// used in encoder-only mode. Default is 0, no cache. Engine-owned (yaml:"-"),
+	// like MMEncoderOnly.
+	EncoderCacheSize int `yaml:"-" json:"encoder-cache-size"`
 
 	// Omni enables omni mode: the simulator will emit a synthetic image chunk
 	// after the token stream when the X-Send-Image request header is present,
@@ -564,6 +576,10 @@ type LatenciesConfig struct {
 	// TimeToGenerateImageStdDev standard deviation for time to generate an image.
 	// Optional, default is 0, can't be more than 30% of TimeToGenerateImage.
 	TimeToGenerateImageStdDev time.Duration `yaml:"time-to-generate-image-std-dev" json:"time-to-generate-image-std-dev" admin:"configurable" rebuild:"latency"`
+
+	// EncodeTimePerToken is the time the multimodal encoder takes per embedding of
+	// an item that is not in the encoder cache, used in encoder-only mode.
+	EncodeTimePerToken time.Duration `yaml:"encode-time-per-token" json:"encode-time-per-token" admin:"configurable" rebuild:"latency"`
 
 	// TimeFactorUnderLoad is a multiplicative factor that affects the overall time taken for requests when parallel
 	// requests are being processed.
@@ -850,6 +866,10 @@ func (c *Configuration) validate() error {
 	}
 	if float32(c.Latencies.TimeToGenerateImageStdDev) > 0.3*float32(c.Latencies.TimeToGenerateImage) {
 		return errors.New("time to generate image standard deviation cannot be more than 30% of time to generate image")
+	}
+
+	if c.Latencies.EncodeTimePerToken < 0 {
+		return errors.New("encode time per token cannot be negative")
 	}
 
 	if c.Latencies.PrefillOverhead < 0 {

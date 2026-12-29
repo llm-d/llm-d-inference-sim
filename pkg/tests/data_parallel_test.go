@@ -29,6 +29,7 @@ import (
 	zmq4 "github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -271,7 +272,7 @@ var _ = Describe("Data Parallel", func() {
 		Expect(clients).To(HaveLen(3))
 
 		subs := []zmq4.Socket{sub0, sub1, sub2}
-		var requests backgroundRequests
+		var requests eventtest.Senders
 		// Send one request to each rank concurrently.
 		for rank, httpClient := range clients {
 			c := openai.NewClient(

@@ -45,6 +45,7 @@ runs:
         docker buildx build \
           --platform linux/amd64,linux/arm64 \
           -f ${{ inputs.dockerfile }} \
+          --label org.opencontainers.image.revision=${{ github.sha }} \
           -t ${{ inputs.registry }}/${{ inputs.image-name }}:${{ inputs.tag }} \
           ${LATEST_TAG} --push .
       shell: bash

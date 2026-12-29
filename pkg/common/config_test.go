@@ -259,6 +259,8 @@ var _ = Describe("ApplyAdminUpdate", func() {
 			`{"failure-injection-rate": 0, "prefill-overhead": "1ms"}`, true),
 		Entry("time-to-generate-image -> true",
 			`{"time-to-generate-image": "500ms"}`, true),
+		Entry("encode-time-per-token -> true",
+			`{"latencies": {"encode-time-per-token": "30us"}}`, true),
 		Entry("time-to-generate-image-std-dev -> true",
 			`{"time-to-generate-image": "500ms", "time-to-generate-image-std-dev": "50ms"}`, true),
 	)
@@ -557,6 +559,7 @@ var _ = Describe("admin struct tags", func() {
 			"latency-calculator":                "latency",
 			"time-to-generate-image":            "latency",
 			"time-to-generate-image-std-dev":    "latency",
+			"encode-time-per-token":             "latency",
 			"failure-injection-rate":            "",
 			"failure-types":                     "",
 			"stream-failure-injection-rate":     "",

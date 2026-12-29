@@ -33,6 +33,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/soheilhy/cmux"
+	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 )
@@ -67,7 +68,7 @@ type Communication struct {
 }
 
 // ServeRanks makes c serve every rank in ranks, in rank order, on c's own
-// port. Each request goes to the rank its DataParallelRankHeader names.
+// port. Each request goes to the rank that Transport.DataParallelRank reads from it.
 func (c *Communication) ServeRanks(ranks []*Communication) {
 	c.ranks = ranks
 }
@@ -129,6 +130,8 @@ type Transport interface {
 	// not streamed keeps a call to the function tool_choice names when the token
 	// limit cuts its arguments short, rather than parsing them and returning no call.
 	KeepsCutNamedToolCall() bool
+	// AcceptsEchoOnly reports whether text completions allow echo with max_tokens set to zero.
+	AcceptsEchoOnly() bool
 	// EmptyModelNotFound reports whether a request to a route of the given
 	// family that sets "model" to the empty string gets the unknown-model 404
 	// rather than the served model. A missing or null model is the served model.
@@ -159,8 +162,12 @@ type Transport interface {
 	// when several data-parallel ranks share one /metrics endpoint.
 	DataParallelRankLabel() string
 	// DataParallelRankRoutes lists the POST routes on which the engine reads
-	// the data-parallel rank header.
+	// a data-parallel rank from the request.
 	DataParallelRankRoutes() []string
+	// DataParallelRank returns the rank that req names on route, one of
+	// DataParallelRankRoutes, or nil when it names none. The rank is below
+	// cfg.DPSize. A returned error answers the request.
+	DataParallelRank(route string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error)
 	// ChatReasoningUsage reports whether the engine puts the reasoning-token
 	// count in a chat-completion usage on its own: SGLang does, while vLLM
 	// reports it only with --enable-reasoning-parser, which the caller adds.

@@ -362,6 +362,7 @@ func (c *ChatCompletionsRequest) createResponseContext(reqCtx RequestContext, di
 	if mmEncoderOnlyMode {
 		if features := c.MMFeatures(); features != nil {
 			ecParams = buildECTransferParams(features.MMHashes)
+			base.mmItems = mmItems(features)
 		}
 	}
 

@@ -103,6 +103,38 @@ var _ = Describe("text completions echo", func() {
 		}
 	})
 
+	It("returns only the prompt for each choice when echo is true and max_tokens is zero", func() {
+		resp := nonStream(body(`,"echo":true,"max_tokens":0,"return_token_ids":true`))
+		Expect(resp.Choices).To(HaveLen(4))
+		for i, prompt := range []string{"alpha", "alpha", "beta", "beta"} {
+			Expect(resp.Choices[i].Text).To(Equal(prompt))
+			Expect(resp.Choices[i].TokenIDs).To(BeEmpty())
+		}
+		Expect(resp.Usage.CompletionTokens).To(BeZero())
+		Expect(resp.Usage.TotalTokens).To(Equal(resp.Usage.PromptTokens))
+	})
+
+	It("streams each prompt once with no generated tokens for a zero-token echo", func() {
+		texts, usage := stream(body(`,"echo":true,"max_tokens":0,"stream":true,"stream_options":{"include_usage":true}`))
+		Expect(texts).To(HaveLen(4))
+		for i, prompt := range []string{"alpha", "alpha", "beta", "beta"} {
+			Expect(strings.Join(texts[i], "")).To(Equal(prompt))
+		}
+		Expect(usage).NotTo(BeNil())
+		Expect(usage.CompletionTokens).To(BeZero())
+		Expect(usage.TotalTokens).To(Equal(usage.PromptTokens))
+	})
+
+	It("rejects zero without echo and negative limits even with echo", func() {
+		for _, extra := range []string{`,"max_tokens":0`, `,"max_tokens":0,"echo":false`, `,"max_tokens":-1,"echo":true`} {
+			req, _ := newRequest(body(extra))
+			err := req.Validate(nil)
+			Expect(err).NotTo(BeNil())
+			Expect(err.Code).To(Equal(fasthttp.StatusBadRequest))
+			Expect(err.Message).To(Equal(common.InvalidMaxTokensErrMsg))
+		}
+	})
+
 	It("leaves the usage unchanged", func() {
 		withEcho := nonStream(body(`,"echo":true`))
 		without := nonStream(body(``))

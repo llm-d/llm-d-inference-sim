@@ -27,6 +27,10 @@ import (
 // common fields have already been validated, and again on every admin-config
 // update.
 func (Engine) ValidateConfig(cfg *common.Configuration) error {
+	if _, _, err := headerOverridesFromEnv(); err != nil {
+		return err
+	}
+
 	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.TokenBlockSize < 1 {
 			return errors.New("page size must be at least 1")
