@@ -61,7 +61,7 @@ func lastParamValueFromArgs(args []string, param string) []string {
 	}
 	values := []string{}
 	for _, arg := range args[last+1:] {
-		if strings.HasPrefix(arg, "--") {
+		if strings.HasPrefix(arg, "-") {
 			break
 		}
 		if arg != "" {

@@ -132,7 +132,7 @@ func rejectSeparateBoolValue(f *pflag.FlagSet, args []string) error {
 // arguments it consumes follows from its NoOptDefVal, the same field that
 // drives pflag's own parsing: "true" for a boolean-style flag (none), the
 // dummy sentinel for the several-values flags (every following argument up
-// to the next "--flag"), and anything else for an ordinary flag (exactly
+// to the next flag), and anything else for an ordinary flag (exactly
 // one).
 func strayArgs(f *pflag.FlagSet, args []string) []string {
 	var stray []string
@@ -140,8 +140,15 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		arg := args[i]
 		rest, isLong := strings.CutPrefix(arg, "--")
 		if !isLong {
-			if arg != "" && !strings.HasPrefix(arg, "-") {
+			shorthand, isShort := strings.CutPrefix(arg, "-")
+			if !isShort && arg != "" {
 				stray = append(stray, arg)
+			}
+			if isShort && len(shorthand) == 1 {
+				// "-v 5": only a shorthand on its own takes the next argument
+				if flag := f.ShorthandLookup(shorthand); flag != nil && flag.NoOptDefVal == "" {
+					i++
+				}
 			}
 			continue
 		}
@@ -154,7 +161,7 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		case boolNoOptDefVal:
 			// boolean-style flag: takes no value
 		case dummy:
-			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
 		default:
@@ -477,7 +484,7 @@ func GetParamValueFromArgs(param string) []string {
 	var readValues bool
 	for _, arg := range os.Args[1:] {
 		if readValues {
-			if strings.HasPrefix(arg, "--") {
+			if strings.HasPrefix(arg, "-") {
 				break
 			}
 			if arg != "" {
