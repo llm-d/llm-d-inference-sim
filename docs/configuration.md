@@ -102,7 +102,7 @@ For a detailed explanation of how the simulator models inference time and what e
 - `time-to-generate-image`: simulated time to generate an image in omni mode. When a chat completion request is going to emit an image chunk, the simulator sleeps for this duration before sending it. Optional, default is zero.
 - `time-to-generate-image-std-dev`: standard deviation for `time-to-generate-image`, optional, default is zero. Can't be more than 30% of `time-to-generate-image`, will not cause the actual image generation time to differ by more than 70% from `time-to-generate-image`.
 - `encode-time-per-token`: time the multimodal encoder takes per encoder embedding of an item that is not in the [encoder cache](#sleep-mode-and-encoder-only-mode), optional, default is zero. No effect without `mm-encoder-only`. See [Latency Simulation](latency-simulation.md#encode-time-per-token).
-- `seed`: random seed for operations (if not set, current Unix time in nanoseconds is used)
+- `seed`: random seed for operations (if not set, current Unix time in nanoseconds is used). With `data-parallel-single-port`, rank N uses `seed` + N
 
 #### Per-token calculator parameters
 
