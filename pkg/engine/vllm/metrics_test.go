@@ -284,6 +284,38 @@ vllm:request_success_total{finished_reason="stop",model_name=%q} 1
 			Eventually(metrics.GaugeValue(adapter.kvCacheUsagePercentage)).Should(Equal(0.75))
 		})
 
+		It("ends on the last KV-cache usage when updates come faster than they are applied", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			adapter, err := newMetricsAdapter(ctx, prometheus.NewRegistry(), logr.Discard(), newTestConfig())
+			Expect(err).NotTo(HaveOccurred())
+
+			for range cap(adapter.kvCacheUsageChan.Channel) {
+				adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.75})
+			}
+			adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.25})
+			Expect(adapter.Start(ctx)).To(Succeed())
+
+			Eventually(metrics.GaugeValue(adapter.kvCacheUsagePercentage)).Should(Equal(0.25))
+		})
+
+		It("ends on a fixed fake KV-cache usage when real updates are still queued", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			adapter, err := newMetricsAdapter(ctx, prometheus.NewRegistry(), logr.Discard(), newTestConfig())
+			Expect(err).NotTo(HaveOccurred())
+
+			for range cap(adapter.kvCacheUsageChan.Channel) {
+				adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.75})
+			}
+			adapter.ApplyFakeMetricsUpdate(&VLLMFakeMetrics{
+				KVCacheUsagePercentage: &common.FakeMetricWithFunction{FixedValue: 0.4},
+			})
+			Expect(adapter.Start(ctx)).To(Succeed())
+
+			Eventually(metrics.GaugeValue(adapter.kvCacheUsagePercentage)).Should(Equal(0.4))
+		})
+
 		It("stamps each lora_requests_info series later than the one before it", func() {
 			cfg := newTestConfig()
 			cfg.Lora.LoraModules = []common.LoraModule{{Name: "lora1", Path: "/lora1"}}

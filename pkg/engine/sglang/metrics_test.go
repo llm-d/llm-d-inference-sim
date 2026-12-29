@@ -378,6 +378,21 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(metrics.GaugeValue(adapter.kvAvailableTokens)).Should(Equal(float64(kvCapacityTokens) * 0.75))
 		})
 
+		It("ends on the last cache utilization when updates come faster than they are applied", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			adapter, err := newMetricsAdapter(ctx, prometheus.NewRegistry(), logr.Discard(), newTestConfig())
+			Expect(err).NotTo(HaveOccurred())
+
+			for range cap(adapter.kvUsageChan.Channel) {
+				adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.75})
+			}
+			adapter.OnKVCacheUsageChanged(metrics.KVCacheUsageChanged{KVCacheUsagePerc: 0.25})
+			Expect(adapter.Start(ctx)).To(Succeed())
+
+			Eventually(metrics.GaugeValue(adapter.tokenUsage)).Should(Equal(0.25))
+		})
+
 		It("accumulates cached tokens and reports the last lookup's hit rate", func() {
 			adapter, _ := newTestAdapter()
 

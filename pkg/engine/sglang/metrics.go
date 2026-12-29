@@ -438,7 +438,7 @@ func (m *sglangMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChan
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.kvUsageChan, metrics.GaugeAdd(ev.KVCacheUsagePerc), m.logger)
+	common.WriteLatestToChannel(m.kvUsageChan, metrics.GaugeAdd(ev.KVCacheUsagePerc))
 }
 
 // prefix cache lookup
@@ -1058,7 +1058,7 @@ func (m *sglangMetricsAdapter) applyFakeMetrics(update *SGLangFakeMetrics) {
 		}
 		if update.TokenUsage != nil {
 			gens.Set(SGLangTokenUsageMetricName, update.TokenUsage, func(upd metrics.GaugeUpdate) {
-				common.WriteToChannel(m.kvUsageChan, upd, m.logger)
+				common.WriteLatestToChannel(m.kvUsageChan, upd)
 			}, false)
 		}
 	})
