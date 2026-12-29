@@ -303,7 +303,7 @@ A request with `do_remote_prefill` gets the prompt tokens that are not in this c
 
 When [sleep mode](http-endpoints.md) is enabled (`--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`), the KV cache is integrated with the `/sleep` and `/wake_up` endpoints:
 
-- **`POST /sleep`**: disables the cache and emits an `AllBlocksCleared` event so that subscribers know all blocks have been released.
+- **`POST /sleep`**: disables the cache, emits an `AllBlocksCleared` event so that subscribers know all blocks have been released, and sets the KV-cache usage metric to 0.
 - **`POST /wake_up`**: re-enables the cache when the call wakes `kv_cache` (see [`/wake_up`](api.md) for the tags).
 
 ## Kubernetes deployment
