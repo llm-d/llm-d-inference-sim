@@ -1153,8 +1153,21 @@ func (c *Communication) HandleModels(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
-func (c *Communication) HandleError(_ *fasthttp.RequestCtx, err error) {
+// HandleError answers a request the server failed to read. fasthttp sends 200
+// with an empty body unless this sets a status.
+func (c *Communication) HandleError(ctx *fasthttp.RequestCtx, err error) {
 	c.logger.Error(err, "simulator server error")
+
+	code := fasthttp.StatusBadRequest
+	var headersTooLarge *fasthttp.ErrSmallBuffer
+	switch {
+	case errors.As(err, &headersTooLarge):
+		code = fasthttp.StatusRequestHeaderFieldsTooLarge
+	case errors.Is(err, fasthttp.ErrBodyTooLarge):
+		code = fasthttp.StatusRequestEntityTooLarge
+	}
+	errToSend := api.NewError(fasthttp.StatusMessage(code), code, nil)
+	c.sendError(ctx, &errToSend, false)
 }
 
 // HandleHealth http handler for /health
