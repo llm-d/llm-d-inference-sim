@@ -6,8 +6,6 @@ extend-ignore-re = [
   # whole-word W3C trace IDs (32 hex characters) and span IDs (16 hex characters)
   "\\b[0-9a-f]{32}\\b",
   "\\b[0-9a-f]{16}\\b",
-  # lines that end with this marker, for words misspelled on purpose
-  "(?Rm)^.*//\\s*spellchecker:disable-line$",
 ]
 
 [default.extend-words]
@@ -19,3 +17,10 @@ unmarshaling = "unmarshaling"
 # temporal/height/width grid of multimodal items (image_grid_thw, video_grid_thw)
 image_grid_thw = "image_grid_thw"
 video_grid_thw = "video_grid_thw"
+
+# misspelled on purpose to test the unknown-field error
+[type.kvtest]
+extend-glob = ["kv_events_config_test.go"]
+
+[type.kvtest.extend-words]
+endpont = "endpont"
