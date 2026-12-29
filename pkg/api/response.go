@@ -599,7 +599,9 @@ const (
 func ErrorCodeToType(code int) string {
 	errorType := ""
 	switch code {
-	case fasthttp.StatusBadRequest:
+	case fasthttp.StatusBadRequest,
+		// the openai package has no type for these two
+		fasthttp.StatusRequestEntityTooLarge, fasthttp.StatusRequestHeaderFieldsTooLarge:
 		errorType = "BadRequestError"
 	case fasthttp.StatusUnauthorized:
 		errorType = "AuthenticationError"

@@ -122,6 +122,7 @@ var _ = Describe("Server", func() {
 			var body api.ErrorResponse
 			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
 			Expect(body.Error.Code).To(Equal(expectedStatus))
+			Expect(body.Error.Type).To(Equal("BadRequestError"))
 		},
 		Entry("headers larger than the read buffer",
 			"GET /metrics?"+strings.Repeat("a", 1<<20)+" HTTP/1.1\r\nHost: localhost\r\n\r\n", http.StatusRequestHeaderFieldsTooLarge),
