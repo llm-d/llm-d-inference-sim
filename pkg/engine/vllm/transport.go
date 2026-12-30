@@ -18,6 +18,7 @@ package vllm
 
 import (
 	"github.com/buaazp/fasthttprouter"
+	"github.com/llm-d/llm-d-router/pkg/common/grpc/vllm/gen/vllmpb"
 	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 
@@ -44,6 +45,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 	r.POST("/v1/completions/derender", comm.HandleTextCompletionsDerender)
 	r.POST("/v1/load_lora_adapter", comm.HandleLoadLora)
 	r.POST("/v1/unload_lora_adapter", comm.HandleUnloadLora)
+	r.POST("/detokenize", comm.HandleDetokenize)
 	// emulates vLLM's Mooncake bootstrap endpoint on the prefill pod; the routing sidecar queries it to resolve remote engine ids
 	r.GET("/query", comm.HandleMooncakeQuery)
 	r.POST("/sleep", comm.HandleSleep)
@@ -54,6 +56,7 @@ func (Engine) BindHTTP(r *fasthttprouter.Router, comm *communication.Communicati
 // BindGRPC registers comm as the vLLM gRPC engine service on server.
 func (Engine) BindGRPC(server *grpc.Server, comm *communication.Communication) bool {
 	pb.RegisterVllmEngineServer(server, comm)
+	vllmpb.RegisterInferenceServer(server, communication.NewInferenceServer(comm))
 	return true
 }
 
@@ -131,6 +134,11 @@ func (Engine) DataParallelRankRoutes() []string {
 	}
 }
 
+// DataParallelRank reads the rank header, whatever the route.
+func (Engine) DataParallelRank(_ string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error) {
+	return communication.RankFromHeader(req, cfg.DPSize)
+}
+
 // ChatReasoningUsage is false: vLLM puts the reasoning-token count in a
 // chat-completion usage only under --enable-reasoning-parser.
 func (Engine) ChatReasoningUsage() bool { return false }
@@ -152,6 +160,8 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+func (Engine) AcceptsEchoOnly() bool { return true }
+
 // EmptyModelNotFound is false: vLLM serves an empty model as the served model.
 func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
@@ -164,6 +174,10 @@ func (Engine) ReadsRequestIDHeader(route api.ErrorRoute) bool {
 // QueueFullStatus is 429. vLLM has no waiting-queue limit, so the status is the
 // simulator's own.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
+
+// QueuesKVTransfer is true: vLLM's scheduler counts a request in
+// WAITING_FOR_REMOTE_KVS as waiting, and it takes no running slot.
+func (Engine) QueuesKVTransfer() bool { return true }
 
 // StreamErrorInBand is false: a streaming request that fails before producing
 // content gets the error's own status.

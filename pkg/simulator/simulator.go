@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -46,6 +47,9 @@ type requestCompleted struct {
 type waitingQueueItem struct {
 	reqCtx      endpoint.RequestContext
 	enqueueTime time.Time
+	// notBefore is when the KV transfer of the request ends and a worker may
+	// take it, the enqueue time for a request that waits for no transfer
+	notBefore time.Time
 }
 
 type Simulator struct {
@@ -64,6 +68,8 @@ type Simulator struct {
 	queueCapacity int
 	// a channel for incoming requests
 	newRequests common.Channel[endpoint.RequestContext]
+	// number of requests tokenized for their KV transfer time before they enter newRequests
+	nPreparing atomic.Int64
 	// drainCancel cancels the internal drain context once all open requests finish,
 	// allowing internal goroutines (workers, metrics, kvcache) to stop cleanly
 	drainCancel context.CancelFunc
@@ -138,6 +144,10 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 		// so the serving port stays at --port as started.
 		if dpRank > 0 && !config.DPSinglePort {
 			rankConfig.Port = config.Port + dpRank
+		}
+		// Ranks on one port would otherwise repeat each other's IDs and responses.
+		if config.DPSinglePort {
+			rankConfig.Seed = config.Seed + int64(dpRank)
 		}
 		// Offset ZMQ endpoints by the rank: dpRank when this process
 		// hosts all ranks, or the externally-assigned rank when each rank runs in
@@ -270,6 +280,17 @@ func (s *Simulator) MetricsRegistry() *prometheus.Registry {
 func (s *Simulator) processing(ctx context.Context) {
 	s.Context.logger.V(logging.INFO).Info("Start processing routine")
 
+	// transferTimer fires when the next KV transfer of a queued request ends.
+	// nextTransferEnd is the time it is set to, zero while it is not set.
+	transferTimer := time.NewTimer(0)
+	transferTimer.Stop()
+	defer transferTimer.Stop()
+	var nextTransferEnd time.Time
+	setTransferTimer := func(end time.Time) {
+		nextTransferEnd = end
+		transferTimer.Reset(time.Until(end))
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -284,15 +305,43 @@ func (s *Simulator) processing(ctx context.Context) {
 			// processing with this worker
 			s.findRequestAndSendToProcess(worker)
 		case <-s.Context.loras.loraRemovable.Channel:
+			// there is a LoRA that can be removed, go through available workers
+			// and queued requests and find requests that can run now,
+			// stop if there are no free workers, or no requests
 			s.Context.logger.V(logging.TRACE).Info("LoRA can be removed")
-			s.sendWaitingRequests()
+			s.sendQueuedToFreeWorkers()
 		case p := <-s.Context.steps.joins:
 			s.Context.steps.join(p, s.runningRequests())
-			s.sendWaitingRequests()
+			s.sendQueuedToFreeWorkers()
 		case <-s.Context.steps.end:
 			s.Context.steps.next(s.runningRequests())
-			s.sendWaitingRequests()
+			s.sendQueuedToFreeWorkers()
+		case <-transferTimer.C:
+			s.Context.logger.V(logging.TRACE).Info("KV transfer ended")
+			// Read before the queue is searched, so that a transfer ending during
+			// the search still gets the timer.
+			now := time.Now()
+			// No worker takes a request before its transfer ends, so an abandoned
+			// one would hold its place in the queue until then.
+			s.dropAbandonedFromQueue()
+			s.sendQueuedToFreeWorkers()
+			nextTransferEnd = time.Time{}
+			if end, ok := s.firstTransferEndAfter(now); ok {
+				setTransferTimer(end)
+			}
 		case reqCtx := <-s.newRequests.Channel:
+			if transferTime := reqCtx.KVTransferTime(); transferTime > 0 {
+				s.Context.logger.V(logging.TRACE).Info("KV transfer pending - sending the request to the waiting queue",
+					"model", reqCtx.Request().GetModel(), "req id", reqCtx.Request().GetRequestID(), "transfer time", transferTime)
+				s.addRequestToQueue(reqCtx)
+				// Not before the end that the queue item got.
+				end := time.Now().Add(transferTime)
+				if nextTransferEnd.IsZero() || end.Before(nextTransferEnd) {
+					setTransferTimer(end)
+				}
+				break
+			}
+
 			// A new request was received. Find a free worker, and check that the request can run LoRA wise.
 			worker := s.getFreeWorker()
 			if worker == nil {
@@ -331,18 +380,21 @@ func (s *Simulator) processing(ctx context.Context) {
 	}
 }
 
-// sendWaitingRequests goes through the free workers and the waiting requests and
-// sends the requests that can run now, until there are no free workers, or no
-// requests to run (the queue is empty, maxLoras was reached or the engine step
-// has no room).
-func (s *Simulator) sendWaitingRequests() {
+// sendQueuedToFreeWorkers sends queued requests to free workers until there are
+// no free workers, or no requests that can run
+func (s *Simulator) sendQueuedToFreeWorkers() {
 	for {
+		// check if there is a free worker
 		worker := s.getFreeWorker()
 		if worker == nil {
 			s.Context.steps.close()
 			return
 		}
+		// check if there is a request that can run and send this request for
+		// processing with this worker
 		if !s.findRequestAndSendToProcess(worker) {
+			// there are no requests to run (the queue is empty, maxLoras was reached,
+			// all wait for their KV transfer, or the engine step has no room)
 			return
 		}
 	}
@@ -459,7 +511,7 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	wg.Add(len(subReqs))
 	for i, subReq := range subReqs {
 		reqCtx := subReq.BuildRequestContext(&s.Context, *respChan, i, wg.Done)
-		if err := common.WriteToChannelWithError(s.newRequests, reqCtx); err != nil {
+		if err := s.submit(reqCtx); err != nil {
 			s.Context.logger.Error(err, "failed to enqueue request")
 			err := api.NewError("Failed to enqueue request, "+err.Error(),
 				s.Context.Engine.QueueFullStatus(), nil)
@@ -477,6 +529,20 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	return len(subReqs), req.IsStream(), respChan, nil, false
 }
 
+// submit sends reqCtx to the processing loop. A request whose KV transfer waits
+// in the queue is tokenized first, since the transfer time can depend on the
+// prompt length.
+func (s *Simulator) submit(reqCtx endpoint.RequestContext) error {
+	if s.Context.Engine.QueuesKVTransfer() && reqCtx.Request().IsDoRemotePrefill() {
+		s.nPreparing.Add(1)
+		defer s.nPreparing.Add(-1)
+		if tokens, ok := reqCtx.RemotePrefillTokens(); ok {
+			reqCtx.SetKVTransferTime(s.Context.latencyCalc().GetKVTransferTime(tokens))
+		}
+	}
+	return common.WriteToChannelWithError(s.newRequests, reqCtx)
+}
+
 func (s *Simulator) enqueue(req endpoint.RequestContext) error {
 	s.queueLock.Lock()
 	defer s.queueLock.Unlock()
@@ -484,19 +550,56 @@ func (s *Simulator) enqueue(req endpoint.RequestContext) error {
 	if s.waitingQueue.Len() >= s.queueCapacity {
 		return errors.New("waiting requests queue is full")
 	}
-	s.waitingQueue.PushBack(waitingQueueItem{req, time.Now()})
+	now := time.Now()
+	s.waitingQueue.PushBack(waitingQueueItem{reqCtx: req, enqueueTime: now, notBefore: now.Add(req.KVTransferTime())})
 	return nil
 }
 
-// go though the queue and find the first request that can be executed, while taking into consideration the max lora limitation
+// firstTransferEndAfter returns the earliest end after t of the KV transfers
+// that queued requests wait for, and false if there is none.
+func (s *Simulator) firstTransferEndAfter(t time.Time) (time.Time, bool) {
+	s.queueLock.Lock()
+	defer s.queueLock.Unlock()
+
+	var first time.Time
+	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
+		item, ok := elem.Value.(waitingQueueItem)
+		if ok && item.notBefore.After(t) && (first.IsZero() || item.notBefore.Before(first)) {
+			first = item.notBefore
+		}
+	}
+	return first, !first.IsZero()
+}
+
+// dropAbandonedFromQueue drops the queued requests whose response is no longer read.
+func (s *Simulator) dropAbandonedFromQueue() {
+	s.queueLock.Lock()
+	defer s.queueLock.Unlock()
+
+	for elem := s.waitingQueue.Front(); elem != nil; {
+		next := elem.Next()
+		if item, ok := elem.Value.(waitingQueueItem); ok && item.reqCtx != nil && responseAbandoned(item.reqCtx) {
+			s.waitingQueue.Remove(elem)
+			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
+				metrics.RequestDequeued{}, s.Context.logger)
+			s.dropAbandoned(item.reqCtx)
+		}
+		elem = next
+	}
+}
+
+// go though the queue and find the first request that can be executed, while taking into consideration the max lora
+// limitation and skipping requests that wait for their KV transfer
 func (s *Simulator) dequeue() endpoint.RequestContext {
 	s.queueLock.Lock()
 	defer s.queueLock.Unlock()
 
+	now := time.Now()
+
 	// Find first request for a loaded LoRA
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
-		if ok && item.reqCtx != nil && s.Context.loraIsLoaded(requestLora(item.reqCtx.Request())) {
+		if ok && item.reqCtx != nil && !item.notBefore.After(now) && s.Context.loraIsLoaded(requestLora(item.reqCtx.Request())) {
 			s.waitingQueue.Remove(elem)
 			s.Context.incrementLora(requestLora(item.reqCtx.Request()))
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
@@ -509,7 +612,7 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 	// All the requests require a LoRA that is not loaded, check if we can load a LoRA
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
-		if ok && item.reqCtx != nil && s.Context.loadLora(requestLora(item.reqCtx.Request())) {
+		if ok && item.reqCtx != nil && !item.notBefore.After(now) && s.Context.loadLora(requestLora(item.reqCtx.Request())) {
 			s.waitingQueue.Remove(elem)
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
 			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
@@ -546,8 +649,12 @@ func (s *Simulator) simulateResponseProcessing(respCtx endpoint.ResponseContext)
 		startDecode := time.Now()
 		tokenDue := startDecode
 		if endpoint.RespIsEmpty(respCtx) {
-			common.WriteToChannel(reqCtx.ResponseChannel(),
-				&endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}, s.Context.logger)
+			part := &endpoint.ResponseInfo{RespCtx: respCtx, ChoiceIdx: choiceIdx}
+			if text, ok := reqCtx.Request().(*endpoint.TextCompletionsRequest); ok && text.IsEchoOnly() {
+				// Let the stream builder emit the prompt without any generated tokens.
+				part.Tokens = respCtx.ResponseTokens()
+			}
+			common.WriteToChannel(reqCtx.ResponseChannel(), part, s.Context.logger)
 		} else {
 			interval := s.Context.Config().StreamInterval
 			kvcacheEnabled := s.Context.Config().KVCache.EnableKVCache
@@ -663,12 +770,13 @@ func (s *Simulator) onResponseProcessingFinished(reqCtx endpoint.RequestContext)
 }
 
 // OpenRequests returns the number of requests currently in the system
-// (waiting in queue + being processed by workers).
+// (tokenized for their KV transfer time + waiting in queue + being processed by workers).
 func (s *Simulator) OpenRequests() int64 {
+	preparing := s.nPreparing.Load()
 	s.queueLock.Lock()
 	waiting := s.waitingQueue.Len()
 	s.queueLock.Unlock()
-	return int64(waiting + s.runningRequests())
+	return preparing + int64(waiting+s.runningRequests())
 }
 
 // runningRequests returns the number of requests the workers are processing.

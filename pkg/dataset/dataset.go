@@ -80,7 +80,9 @@ func (ed *EchoDataset) GetResponseTokens(req api.Request) (*api.Tokenized, strin
 		tokens = &truncated
 	case n > tokens.Length():
 		padding := ed.generatePresetRandomTokens(n - tokens.Length())
-		if !hasStrings {
+		// An empty last message still has a rendered prompt. A token-id prompt echoes all its ids.
+		emptyMessage := tokens.Length() == 0 && req.TokenizedPrompt().Length() > 0
+		if !hasStrings && !emptyMessage {
 			padding.Strings = nil
 		}
 		padded := api.Tokenized{Tokens: slices.Clone(tokens.Tokens), Strings: slices.Clone(tokens.Strings)}

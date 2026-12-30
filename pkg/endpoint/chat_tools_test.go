@@ -57,6 +57,16 @@ func (r *recordingTokenizer) RenderAnthropicMessages(req tokenizer.AnthropicRequ
 	return []uint32{7}, nil, nil, nil
 }
 
+// createdToolCalls returns the tool calls created for req when every available tool is called.
+func createdToolCalls(req Request) []api.ToolCall {
+	config := common.NewConfig()
+	config.ToolCalls.ToolCallExtraCallProbability = 100
+	runtime := &fakeRuntime{config: config, random: common.NewRandom(1, 0), tokenizer: tokenizer.NewSimpleTokenizer()}
+	toolCalls, _, _, err := req.BuildRequestContext(runtime, common.Channel[*ResponseInfo]{}, 0, func() {}).createToolCalls()
+	Expect(err).NotTo(HaveOccurred())
+	return toolCalls
+}
+
 var _ = Describe("Chat completions raw tools", func() {
 	const tools = `[{"type":"function","function":{"name":"f","strict":true,"parameters":{"properties":{"z":{},"a":{}}}}}]`
 	const messages = `"messages":[{"role":"user","content":"hi"}]`
@@ -129,6 +139,28 @@ var _ = Describe("Chat completions raw tools", func() {
 		Entry("empty tools, none", `,"tools":[],"tool_choice":"none"`, BeNil()),
 		Entry("no tools, auto", `,"tool_choice":"auto"`, BeNil()),
 	)
+
+	DescribeTable("limits a response to one tool call when parallel_tool_calls is false",
+		func(field string, calls int) {
+			twoTools, err := json.Marshal(makeTools(2))
+			Expect(err).NotTo(HaveOccurred())
+			var req ChatCompletionsRequest
+			Expect(req.Unmarshal([]byte(`{"model":"m",` + messages + `,"tools":` + string(twoTools) +
+				`,"tool_choice":"required"` + field + `}`))).To(Succeed())
+			Expect(createdToolCalls(&req)).To(HaveLen(calls))
+		},
+		Entry("false", `,"parallel_tool_calls":false`, 1),
+		Entry("a false string", `,"parallel_tool_calls":"false"`, 1),
+		Entry("true", `,"parallel_tool_calls":true`, 2),
+		Entry("null", `,"parallel_tool_calls":null`, 2),
+		Entry("omitted", ``, 2),
+	)
+
+	It("rejects a parallel_tool_calls that is not a boolean", func() {
+		var req ChatCompletionsRequest
+		Expect(req.Unmarshal([]byte(`{"model":"m",` + messages + `,"parallel_tool_calls":"maybe"}`))).To(
+			MatchError("parallel_tool_calls must be a boolean"))
+	})
 
 	DescribeTable("rejects tool_choice required without tools",
 		func(fields string) {

@@ -25,6 +25,7 @@ import (
 	"github.com/buaazp/fasthttprouter"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/valyala/fasthttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -77,6 +78,8 @@ func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.Tool
 
 func (f fakeTransport) KeepsCutNamedToolCall() bool { return f.keepsCutNamedToolCall }
 
+func (fakeTransport) AcceptsEchoOnly() bool { return true }
+
 func (fakeTransport) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
 func (fakeTransport) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
@@ -97,6 +100,10 @@ func (fakeTransport) ReasoningFieldName() string    { return api.ReasoningField 
 func (fakeTransport) DataParallelRankLabel() string { return "engine" }
 
 func (fakeTransport) DataParallelRankRoutes() []string { return nil }
+
+func (fakeTransport) DataParallelRank(string, *fasthttp.Request, *common.Configuration) (*int, *api.Error) {
+	return nil, nil
+}
 
 func (fakeTransport) ChatReasoningUsage() bool { return false }
 

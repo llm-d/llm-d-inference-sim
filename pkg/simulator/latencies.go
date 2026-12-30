@@ -36,7 +36,12 @@ type InterTokenParams struct {
 type latencyCalculator interface {
 	// GetTimeToFirstToken returns time to first token. The simulator will wait
 	// this amount of time before generating the first token.
+	// After a remote prefill, that is one decode step: GetKVTransferTime covers
+	// the transfer.
 	GetTimeToFirstToken(params *TTFTParams) time.Duration
+	// GetKVTransferTime returns the time to transfer the KV cache of a prompt of
+	// promptTokens tokens from a remote prefill.
+	GetKVTransferTime(promptTokens int) time.Duration
 	// GetInterTokenLatency returns inter-token latency. The simulator will wait
 	// this amount of time before generating each response token (except the first one).
 	GetInterTokenLatency(params *InterTokenParams) time.Duration
@@ -44,6 +49,9 @@ type latencyCalculator interface {
 	// omni mode. The simulator will wait this amount of time before sending the
 	// image chunk.
 	GetImageGenerationLatency() time.Duration
+	// GetEncodeLatency returns the time the multimodal encoder takes to produce
+	// the given number of embeddings.
+	GetEncodeLatency(embeddings int) time.Duration
 }
 
 type baseCalculator struct {
@@ -52,6 +60,7 @@ type baseCalculator struct {
 	timeFactorUnderLoad       float64
 	timeToGenerateImage       time.Duration
 	timeToGenerateImageStdDev time.Duration
+	encodeTimePerToken        time.Duration
 	maxNumSeqs                int
 	random                    *common.Random
 }
@@ -69,6 +78,12 @@ func (b *baseCalculator) GetImageGenerationLatency() time.Duration {
 		return 0
 	}
 	return b.random.RandomNormDuration(b.timeToGenerateImage, b.timeToGenerateImageStdDev)
+}
+
+// returns the encode time; not affected by calculator strategy or load, like
+// GetImageGenerationLatency.
+func (b *baseCalculator) GetEncodeLatency(embeddings int) time.Duration {
+	return time.Duration(embeddings) * b.encodeTimePerToken
 }
 
 func (b *baseCalculator) getCurrLoadFactor(nRunningReqs int64) float64 {
@@ -102,6 +117,7 @@ func newDefaultCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ran
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},
@@ -117,16 +133,21 @@ func newDefaultCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ran
 	}
 }
 
+// returns KV cache transfer time
+func (d *defaultCalculator) GetKVTransferTime(promptTokens int) time.Duration {
+	if d.kVCacheTransferLatency == 0 && d.kVCacheTransferLatencyStdDev == 0 {
+		// calculated using number of prompt tokens
+		kvCacheTransT := d.kVCacheTransferTimePerToken * time.Duration(promptTokens)
+		return d.random.RandomNormDuration(kvCacheTransT, d.kVCacheTransferTimeStdDev)
+	}
+	// *not* using number of prompt tokens
+	return d.random.RandomNormDuration(d.kVCacheTransferLatency, d.kVCacheTransferLatencyStdDev)
+}
+
 // returns time to first token
 func (d *defaultCalculator) GetTimeToFirstToken(params *TTFTParams) time.Duration {
 	if params.DoRemotePrefill {
-		if d.kVCacheTransferLatency == 0 && d.kVCacheTransferLatencyStdDev == 0 {
-			// is disaggregated PD and ttft is calculated using number of prompt tokens
-			kvCacheTransT := d.kVCacheTransferTimePerToken * time.Duration(params.PromptTokens)
-			return d.random.RandomNormDuration(kvCacheTransT, d.kVCacheTransferTimeStdDev)
-		}
-		// is disaggregated PD and *not* using number of prompt tokens
-		return d.random.RandomNormDuration(d.kVCacheTransferLatency, d.kVCacheTransferLatencyStdDev)
+		return d.GetInterTokenLatency(&InterTokenParams{RunningReqs: params.RunningReqs})
 	}
 	if d.timeToFirstToken == 0 && d.timeToFirstTokenStdDev == 0 {
 		// is aggregated PD and ttft is calculated using number of prompt tokens that are not in kv cache
@@ -159,6 +180,7 @@ func newConstantCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},
@@ -169,11 +191,15 @@ func newConstantCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 	}
 }
 
+// returns KV cache transfer time, *not* using number of prompt tokens
+func (c *constantCalculator) GetKVTransferTime(int) time.Duration {
+	return c.random.RandomNormDuration(c.kVCacheTransferLatency, c.kVCacheTransferLatencyStdDev)
+}
+
 // returns time to first token
 func (c *constantCalculator) GetTimeToFirstToken(params *TTFTParams) time.Duration {
 	if params.DoRemotePrefill {
-		// is disaggregated PD and *not* using number of prompt tokens
-		return c.random.RandomNormDuration(c.kVCacheTransferLatency, c.kVCacheTransferLatencyStdDev)
+		return c.GetInterTokenLatency(&InterTokenParams{RunningReqs: params.RunningReqs})
 	}
 	// is aggregated PD and *not* using number of prompt tokens
 	ttft := time.Duration(float64(c.timeToFirstToken) * c.getCurrLoadFactor(params.RunningReqs))
@@ -198,6 +224,7 @@ func newPerTokenCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 			timeFactorUnderLoad:       latencies.TimeFactorUnderLoad,
 			timeToGenerateImage:       latencies.TimeToGenerateImage,
 			timeToGenerateImageStdDev: latencies.TimeToGenerateImageStdDev,
+			encodeTimePerToken:        latencies.EncodeTimePerToken,
 			maxNumSeqs:                maxNumSeqs,
 			random:                    random,
 		},
@@ -209,12 +236,16 @@ func newPerTokenCalculator(latencies *common.LatenciesConfig, maxNumSeqs int, ra
 	}
 }
 
+// returns KV cache transfer time, calculated using number of prompt tokens
+func (p *perTokenCalculator) GetKVTransferTime(promptTokens int) time.Duration {
+	kvCacheTransT := p.kVCacheTransferTimePerToken * time.Duration(promptTokens)
+	return p.random.RandomNormDuration(kvCacheTransT, p.kVCacheTransferTimeStdDev)
+}
+
 // returns time to first token
 func (p *perTokenCalculator) GetTimeToFirstToken(params *TTFTParams) time.Duration {
 	if params.DoRemotePrefill {
-		// is disaggregated PD and ttft is calculated using number of prompt tokens
-		kvCacheTransT := p.kVCacheTransferTimePerToken * time.Duration(params.PromptTokens)
-		return p.random.RandomNormDuration(kvCacheTransT, p.kVCacheTransferTimeStdDev)
+		return p.GetInterTokenLatency(&InterTokenParams{RunningReqs: params.RunningReqs})
 	}
 	// is aggregated PD and ttft is calculated using number of prompt tokens that are not in kv cache
 	prefillOverhead := time.Duration(float64(p.prefillOverhead) * p.getCurrLoadFactor(params.RunningReqs))

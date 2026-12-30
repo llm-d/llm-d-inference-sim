@@ -48,7 +48,7 @@ var _ = Describe("Generated blocks", func() {
 				cached:         0,
 			},
 			{
-				requestTokens:  []uint32{1, 2, 3, 4, 5, 6, 7, 8},
+				requestTokens:  []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9},
 				responseTokens: []uint32{},
 				model:          "model-a",
 				salt:           `"tenant-a"`,
@@ -83,7 +83,7 @@ var _ = Describe("Generated blocks", func() {
 				cached:         0,
 			},
 			{
-				requestTokens:  []uint32{1, 2, 3, 4, 5, 6, 7, 8},
+				requestTokens:  []uint32{1, 2, 3, 4, 5, 6, 7, 8, 9},
 				responseTokens: []uint32{},
 				model:          "model-a",
 				salt:           `"tenant-c"`,

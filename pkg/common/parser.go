@@ -132,7 +132,7 @@ func rejectSeparateBoolValue(f *pflag.FlagSet, args []string) error {
 // arguments it consumes follows from its NoOptDefVal, the same field that
 // drives pflag's own parsing: "true" for a boolean-style flag (none), the
 // dummy sentinel for the several-values flags (every following argument up
-// to the next "--flag"), and anything else for an ordinary flag (exactly
+// to the next flag), and anything else for an ordinary flag (exactly
 // one).
 func strayArgs(f *pflag.FlagSet, args []string) []string {
 	var stray []string
@@ -140,8 +140,15 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		arg := args[i]
 		rest, isLong := strings.CutPrefix(arg, "--")
 		if !isLong {
-			if arg != "" && !strings.HasPrefix(arg, "-") {
+			shorthand, isShort := strings.CutPrefix(arg, "-")
+			if !isShort && arg != "" {
 				stray = append(stray, arg)
+			}
+			if isShort && len(shorthand) == 1 {
+				// "-v 5": only a shorthand on its own takes the next argument
+				if flag := f.ShorthandLookup(shorthand); flag != nil && flag.NoOptDefVal == "" {
+					i++
+				}
 			}
 			continue
 		}
@@ -154,7 +161,7 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		case boolNoOptDefVal:
 			// boolean-style flag: takes no value
 		case dummy:
-			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
 		default:
@@ -297,7 +304,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.DPSize, "data-parallel-size", config.DPSize, "Number of ranks to run")
 	f.IntVar(&config.Rank, "data-parallel-rank", config.Rank, "The rank when running each rank in a process. If set, data-parallel-size is ignored")
-	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, picking each request's rank from its x-data-parallel-rank header")
+	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, sending each request to the rank it names")
 
 	f.StringVar(&config.Dataset.DatasetPath, "dataset-path", config.Dataset.DatasetPath, "Local path to the sqlite db file for response generation from a dataset")
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")
@@ -373,6 +380,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.IntVar(&config.ImageEmissionRate, "image-emission-rate", config.ImageEmissionRate, "Probability (0-100) of emitting a synthetic image chunk per chat completion request in omni mode")
 	f.DurationVar(&config.Latencies.TimeToGenerateImage, "time-to-generate-image", config.Latencies.TimeToGenerateImage, "Simulated time to generate an image in omni mode, e.g. 500ms")
 	f.DurationVar(&config.Latencies.TimeToGenerateImageStdDev, "time-to-generate-image-std-dev", config.Latencies.TimeToGenerateImageStdDev, "Standard deviation for time to generate an image in omni mode, e.g. 50ms")
+	f.DurationVar(&config.Latencies.EncodeTimePerToken, "encode-time-per-token", config.Latencies.EncodeTimePerToken, "Simulated time to encode one embedding of a multimodal item that is not in the encoder cache, in encoder-only mode, e.g. 30us")
 
 	// These values were manually parsed above in GetParamValueFromArgs, we leave this in order to get these flags in --help
 	var dummyString string
@@ -476,7 +484,7 @@ func GetParamValueFromArgs(param string) []string {
 	var readValues bool
 	for _, arg := range os.Args[1:] {
 		if readValues {
-			if strings.HasPrefix(arg, "--") {
+			if strings.HasPrefix(arg, "-") {
 				break
 			}
 			if arg != "" {

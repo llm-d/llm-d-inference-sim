@@ -179,6 +179,25 @@ var _ = Describe("Request tracing", withEngine(vllmEngine, func() {
 				common.TestModelName), 2),
 	)
 
+	It("should export the span of a request ID that is not valid UTF-8, and those next to it", func() {
+		collector := startTraceCollector()
+		sim, _, client, err := startServerHandle(context.TODO(), "", tracedArgs(collector.address),
+			map[string]string{"OTEL_BSP_SCHEDULE_DELAY": "3600000"})
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, id := range []string{"valid", "\xff-invalid"} {
+			postTraced(client, "/v1/chat/completions", chatBody(""), map[string]string{communication.RequestIDHeader: id})
+		}
+
+		// Both spans are in the batch that is exported on shutdown.
+		sim.Stop()
+		ids := make([]any, 0, 2)
+		for _, span := range collector.received() {
+			ids = append(ids, spanAttributes(span)["gen_ai.request.id"])
+		}
+		Expect(ids).To(ConsistOf("valid", "\uFFFD-invalid"))
+	})
+
 	It("should split the end-to-end latency into queue, prefill and decode", func() {
 		collector := startTraceCollector()
 		client, err := startServerWithArgsAndEnv(context.TODO(), "",
@@ -313,5 +332,65 @@ var _ = Describe("Request tracing", withEngine(vllmEngine, func() {
 			close(stopped)
 		}()
 		Eventually(stopped).WithTimeout(5 * time.Second).Should(BeClosed())
+	})
+}))
+
+var _ = Describe("SGLang request tracing", withEngine("sglang", func() {
+	chatBody := func(extra string) string {
+		return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}]%s}`,
+			common.TestModelName, testUserMessage, extra)
+	}
+
+	It("should export a span that joins the caller's trace", func() {
+		collector := startTraceCollector()
+		client, err := startServerWithArgsAndEnv(context.TODO(), "",
+			tracedArgs("http://"+collector.address, "--enable-trace", "--enable-request-id-headers"), quickExport)
+		Expect(err).NotTo(HaveOccurred())
+
+		postTraced(client, "/v1/chat/completions", chatBody(""), map[string]string{
+			"traceparent": sampledTraceparent, communication.RequestIDHeader: "0123456789"})
+
+		Eventually(collector.received).Should(HaveLen(1))
+		span := collector.received()[0]
+		Expect(span.GetName()).To(Equal(" Req 01234567"))
+		Expect(hex.EncodeToString(span.GetTraceId())).To(Equal(callerTraceID))
+		Expect(hex.EncodeToString(span.GetParentSpanId())).To(Equal(callerSpanID))
+		attrs := spanAttributes(span)
+		Expect(attrs).To(HaveKeyWithValue("gen_ai.request.id", "0123456789"))
+		Expect(attrs).To(HaveKeyWithValue("gen_ai.usage.input_tokens", userMsgChatTokens))
+		Expect(attrs).To(HaveKeyWithValue("gen_ai.usage.output_tokens", userMsgTokens))
+	})
+
+	It("should count the time in the queue as prefill", func() {
+		collector := startTraceCollector()
+		client, err := startServerWithArgsAndEnv(context.TODO(), "",
+			tracedArgs(collector.address, "--enable-trace", "--max-running-requests", "1",
+				"--time-to-first-token", "100ms"), quickExport)
+		Expect(err).NotTo(HaveOccurred())
+
+		postTraced(client, "/v1/chat/completions", chatBody(`,"n":2`), nil)
+
+		Eventually(collector.received).Should(HaveLen(2))
+		prefills := make([]float64, 0, 2)
+		for _, span := range collector.received() {
+			attrs := spanAttributes(span)
+			prefill := latencyAttribute(attrs, "time_in_model_prefill")
+			Expect(prefill).To(BeNumerically("~", latencyAttribute(attrs, "time_to_first_token"), 0.05))
+			Expect(latencyAttribute(attrs, "time_in_model_inference")).To(
+				BeNumerically("~", latencyAttribute(attrs, "e2e"), 0.05))
+			prefills = append(prefills, prefill)
+		}
+		Expect(slices.Max(prefills)).To(BeNumerically(">=", 0.15))
+	})
+
+	It("should export nothing without --enable-trace", func() {
+		collector := startTraceCollector()
+		sim, _, client, err := startServerHandle(context.TODO(), "", tracedArgs(collector.address), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		postTraced(client, "/v1/chat/completions", chatBody(""), nil)
+
+		sim.Stop()
+		Expect(collector.received()).To(BeEmpty())
 	})
 }))

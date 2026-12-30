@@ -120,6 +120,7 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 	var raw struct {
 		Tools                json.RawMessage `json:"tools"`
 		ToolChoice           json.RawMessage `json:"tool_choice"`
+		ParallelToolCalls    json.RawMessage `json:"parallel_tool_calls"`
 		ResponseFormat       json.RawMessage `json:"response_format"`
 		AddGenerationPrompt  json.RawMessage `json:"add_generation_prompt"`
 		ContinueFinalMessage json.RawMessage `json:"continue_final_message"`
@@ -131,6 +132,11 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	parallelToolCalls, err := api.UnmarshalParallelToolCalls(raw.ParallelToolCalls)
+	if err != nil {
+		return err
+	}
+	c.ParallelToolCalls = parallelToolCalls
 	c.renderTools = api.RenderTools{
 		Tools:                present(raw.Tools),
 		ToolChoice:           present(raw.ToolChoice),
@@ -362,6 +368,7 @@ func (c *ChatCompletionsRequest) createResponseContext(reqCtx RequestContext, di
 	if mmEncoderOnlyMode {
 		if features := c.MMFeatures(); features != nil {
 			ecParams = buildECTransferParams(features.MMHashes)
+			base.mmItems = mmItems(features)
 		}
 	}
 
@@ -449,8 +456,12 @@ func (c *chatCompletionReqCtx) createToolCalls() ([]api.ToolCall, int, string, e
 		tools = nil
 	}
 	if !isToolChoiceNone(toolChoice) && tools != nil {
+		create := createToolCalls
+		if parallel := c.req.ParallelToolCalls; parallel != nil && !*parallel {
+			create = createSingleToolCall
+		}
 		toolCalls, completionTokens, err :=
-			createToolCalls(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
+			create(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
 		finishReason := common.ToolsFinishReason
 		return toolCalls, completionTokens, finishReason, err
 	}

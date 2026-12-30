@@ -176,8 +176,8 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 			var wg sync.WaitGroup
 			var finishedLora1, finishedLora2, finishedLora3 time.Time
 			send := func(params openai.ChatCompletionNewParams, finished *time.Time) {
-				defer GinkgoRecover()
 				defer wg.Done()
+				defer GinkgoRecover()
 				_, err := openaiclient.Chat.Completions.New(ctx, params)
 				Expect(err).NotTo(HaveOccurred())
 				*finished = time.Now()
@@ -345,6 +345,12 @@ var _ = Describe("LoRAs", withEngine(vllmEngine, func() {
 			`{"prompt":"This is a test"}`, http.StatusOK),
 		Entry("tokenize, unknown model", "/tokenize",
 			`{"prompt":"This is a test","model":"unknown-model"}`, http.StatusNotFound),
+		Entry("detokenize, LoRA adapter", "/detokenize",
+			`{"tokens":[1],"model":"lora1"}`, http.StatusOK),
+		Entry("detokenize, no model", "/detokenize",
+			`{"tokens":[1]}`, http.StatusOK),
+		Entry("detokenize, unknown model", "/detokenize",
+			`{"tokens":[1],"model":"unknown-model"}`, http.StatusNotFound),
 		Entry("embeddings, LoRA adapter", "/v1/embeddings",
 			`{"input":"This is a test","model":"lora1"}`, http.StatusOK),
 		Entry("embeddings, no model", "/v1/embeddings",

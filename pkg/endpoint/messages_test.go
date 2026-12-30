@@ -54,6 +54,26 @@ var _ = Describe("Messages render tools", func() {
 		Expect(string(tk.tools.ToolChoice)).To(Equal(`"none"`))
 	})
 
+	DescribeTable("limits a response to one tool call when disable_parallel_tool_use is true",
+		func(field string, calls int) {
+			var req MessagesRequest
+			Expect(req.Unmarshal([]byte(`{"model":"m",` + messages + `,"tools":[{"name":"a"},{"name":"b"}]` +
+				`,"tool_choice":{"type":"any"` + field + `}}`))).To(Succeed())
+			Expect(createdToolCalls(&req)).To(HaveLen(calls))
+		},
+		Entry("true", `,"disable_parallel_tool_use":true`, 1),
+		Entry("a true string", `,"disable_parallel_tool_use":"true"`, 1),
+		Entry("false", `,"disable_parallel_tool_use":false`, 2),
+		Entry("null", `,"disable_parallel_tool_use":null`, 2),
+		Entry("omitted", ``, 2),
+	)
+
+	It("rejects a disable_parallel_tool_use that is not a boolean", func() {
+		var req MessagesRequest
+		Expect(req.Unmarshal([]byte(`{"model":"m",` + messages + `,"tool_choice":{"type":"any","disable_parallel_tool_use":"maybe"}}`))).To(
+			MatchError("tool_choice.disable_parallel_tool_use must be a boolean"))
+	})
+
 	It("accepts tool_choice any without tools", func() {
 		var req MessagesRequest
 		Expect(req.Unmarshal([]byte(`{"model":"m","max_tokens":5,` + messages + `,"tool_choice":{"type":"any"}}`))).To(Succeed())

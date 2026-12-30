@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -259,6 +260,8 @@ var _ = Describe("ApplyAdminUpdate", func() {
 			`{"failure-injection-rate": 0, "prefill-overhead": "1ms"}`, true),
 		Entry("time-to-generate-image -> true",
 			`{"time-to-generate-image": "500ms"}`, true),
+		Entry("encode-time-per-token -> true",
+			`{"latencies": {"encode-time-per-token": "30us"}}`, true),
 		Entry("time-to-generate-image-std-dev -> true",
 			`{"time-to-generate-image": "500ms", "time-to-generate-image-std-dev": "50ms"}`, true),
 	)
@@ -557,6 +560,7 @@ var _ = Describe("admin struct tags", func() {
 			"latency-calculator":                "latency",
 			"time-to-generate-image":            "latency",
 			"time-to-generate-image-std-dev":    "latency",
+			"encode-time-per-token":             "latency",
 			"failure-injection-rate":            "",
 			"failure-types":                     "",
 			"stream-failure-injection-rate":     "",
@@ -927,4 +931,22 @@ var _ = Describe("DeclareConfigIntField", func() {
 		raw["context-length"] = "wide"
 		Expect(declare()).NotTo(Succeed())
 	})
+})
+
+var _ = Describe("the -v shorthand", func() {
+	const configFile = "../../manifests/basic-config.yaml"
+
+	DescribeTable("is not taken for a value of the flag before it",
+		func(verbosity ...string) {
+			config, err := parseArgs(slices.Concat([]string{"cmd", "--config", configFile}, verbosity,
+				[]string{"--served-model-name", "alias"}, verbosity))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.Model).To(Equal("Qwen/Qwen2-VL-2B-Instruct"))
+			Expect(config.ServedModelNames).To(Equal([]string{"alias"}))
+		},
+		Entry("long form", "--v=2"),
+		Entry("with an equals sign", "-v=2"),
+		Entry("without a separator", "-v2"),
+		Entry("with a separate value", "-v", "2"),
+	)
 })

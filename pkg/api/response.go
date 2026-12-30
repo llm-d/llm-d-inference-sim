@@ -591,13 +591,17 @@ const (
 	// ErrorRouteResponses is the OpenAI Responses API, whose errors are nested
 	// under an "error" key whatever the engine.
 	ErrorRouteResponses
+	// ErrorRouteNative is a generation route of the engine's own API.
+	ErrorRouteNative
 )
 
 // ErrorCodeToType maps error code to error type according to https://www.npmjs.com/package/openai
 func ErrorCodeToType(code int) string {
 	errorType := ""
 	switch code {
-	case fasthttp.StatusBadRequest:
+	case fasthttp.StatusBadRequest,
+		// the openai package has no type for these two
+		fasthttp.StatusRequestEntityTooLarge, fasthttp.StatusRequestHeaderFieldsTooLarge:
 		errorType = "BadRequestError"
 	case fasthttp.StatusUnauthorized:
 		errorType = "AuthenticationError"

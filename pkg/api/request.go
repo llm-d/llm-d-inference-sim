@@ -575,6 +575,10 @@ type ChatCompletionsRequest struct {
 	// It can be a string ("none", "auto", "required") or an object specifying the function.
 	ToolChoice ToolChoice `json:"tool_choice,omitzero"`
 
+	// ParallelToolCalls set to false limits the response to one tool call.
+	// Read with UnmarshalParallelToolCalls.
+	ParallelToolCalls *bool `json:"-"`
+
 	// Logprobs controls whether log probabilities are included in the response
 	Logprobs bool `json:"logprobs,omitempty"`
 
@@ -640,8 +644,9 @@ func (c *ChatCompletionsRequest) GetLogprobs() *int {
 	if c.TopLogprobs != nil {
 		return c.TopLogprobs // Return the top_logprobs value
 	}
-	// Default to 1 if logprobs=true but no top_logprobs specified
-	defaultVal := 1
+	// top_logprobs defaults to 0 in vLLM and SGLang: each token keeps its own
+	// logprob and gets no alternatives.
+	defaultVal := 0
 	return &defaultVal
 }
 
@@ -843,7 +848,16 @@ func (b *baseTextCompletionsRequest) GetToolChoice() ToolChoice {
 	return ToolChoice{}
 }
 
+// IsEchoOnly reports whether the client wants the prompt without a completion.
+func (b *baseTextCompletionsRequest) IsEchoOnly() bool {
+	return b.Echo && b.MaxTokens != nil && *b.MaxTokens == 0
+}
+
 func (b *baseTextCompletionsRequest) GetMaxCompletionTokens() *int64 {
+	// vLLM validates echo-only requests with a one-token sampling budget.
+	if b.IsEchoOnly() {
+		return new(int64(1))
+	}
 	return b.MaxTokens
 }
 
@@ -1143,7 +1157,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
-	parallelToolCalls, err := unmarshalParallelToolCalls(a.ParallelToolCalls)
+	parallelToolCalls, err := UnmarshalParallelToolCalls(a.ParallelToolCalls)
 	if err != nil {
 		return err
 	}
@@ -1206,8 +1220,8 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
-func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+// UnmarshalParallelToolCalls reads parallel_tool_calls as a nullable Pydantic bool.
+func UnmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
 	if value, ok := PydanticBool(data); ok {
 		return value, nil
 	}
@@ -1454,7 +1468,8 @@ type SamplingExtraArgs struct {
 }
 
 type EncodeMMFeatures struct {
-	MMHashes map[string][]string `json:"mm_hashes"`
+	MMHashes       map[string][]string            `json:"mm_hashes"`
+	MMPlaceholders map[string][]RenderPlaceholder `json:"mm_placeholders"`
 }
 
 var _ Request = (*GenerateRequest)(nil)
@@ -1500,8 +1515,17 @@ type AnthropicImageSource struct {
 	URL       string `json:"url,omitempty"`        // present for url sources
 }
 
+// imageBlock returns the chat completions form of the image; base64 sources become data URLs.
+func (s *AnthropicImageSource) imageBlock() ChatComplContentBlock {
+	url := s.URL
+	if s.Type == "base64" {
+		url = "data:" + s.MediaType + ";base64," + s.Data
+	}
+	return ChatComplContentBlock{Type: "image_url", ImageURL: &ChatComplURLBlock{Url: url}}
+}
+
 // AnthropicToolResultContent is the content field inside a "tool_result" block.
-// It can be a plain string or an array of text blocks.
+// It can be a plain string or an array of text and image blocks.
 type AnthropicToolResultContent struct {
 	Raw    string
 	Blocks []AnthropicContentBlock
@@ -1631,6 +1655,27 @@ type AnthropicTool struct {
 type AnthropicToolChoice struct {
 	Type string `json:"type"`
 	Name string `json:"name,omitempty"` // only for type "tool"
+	// DisableParallelToolUse limits the response to one tool call
+	DisableParallelToolUse bool `json:"-"`
+}
+
+// UnmarshalJSON reads disable_parallel_tool_use as a nullable Pydantic bool.
+func (t *AnthropicToolChoice) UnmarshalJSON(data []byte) error {
+	type alias AnthropicToolChoice
+	raw := struct {
+		alias
+		DisableParallelToolUse json.RawMessage `json:"disable_parallel_tool_use"`
+	}{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	disable, ok := PydanticBool(raw.DisableParallelToolUse)
+	if !ok {
+		return errors.New("tool_choice.disable_parallel_tool_use must be a boolean")
+	}
+	*t = AnthropicToolChoice(raw.alias)
+	t.DisableParallelToolUse = disable != nil && *disable
+	return nil
 }
 
 // MessagesRequest defines the structure of an Anthropic /v1/messages request.
@@ -1702,6 +1747,30 @@ func systemBlocksText(blocks []AnthropicContentBlock) string {
 	return b.String()
 }
 
+// toolResultMessages converts a "tool_result" block. A tool message carries text only,
+// so the images follow it in a user message, as in vLLM.
+func toolResultMessages(block AnthropicContentBlock) []Message {
+	msg := Message{Role: "tool", ToolCallID: block.ToolUseID}
+	if block.Content == nil {
+		return []Message{msg}
+	}
+	msg.Content = ChatComplContent{Raw: block.Content.PlainText()}
+
+	var images []ChatComplContentBlock
+	for _, b := range block.Content.Blocks {
+		if b.Type != "image" || b.Source == nil {
+			continue
+		}
+		if image := b.Source.imageBlock(); image.ImageURL.Url != "" {
+			images = append(images, image)
+		}
+	}
+	if len(images) == 0 {
+		return []Message{msg}
+	}
+	return []Message{msg, {Role: RoleUser, Content: ChatComplContent{Structured: images}}}
+}
+
 // ToChatCompletionsRequest converts this Anthropic Messages request to an
 // equivalent ChatCompletionsRequest for processing by the existing pipeline.
 //
@@ -1713,7 +1782,8 @@ func systemBlocksText(blocks []AnthropicContentBlock) string {
 //   - "text" block  -> ChatComplContentBlock{Type: "text"}
 //   - "image" block -> ChatComplContentBlock{Type: "image_url"} (base64 sources become data URLs)
 //   - "tool_use" block (assistant) -> Message.ToolCalls entry
-//   - "tool_result" block (user) -> separate Message{Role: "tool", ToolCallID: ...}
+//   - "tool_result" block (user) -> separate Message{Role: "tool", ToolCallID: ...}, followed by
+//     a user message with its images; both precede the message's other blocks, as in vLLM
 //   - AnthropicTool -> Tool with function.parameters = input_schema
 func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 	msgs := make([]Message, 0, len(m.Messages)+1)
@@ -1746,7 +1816,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 
 		var contentBlocks []ChatComplContentBlock
 		var toolCalls []ToolCall
-		var toolResults []AnthropicContentBlock
+		var toolResults []Message
 
 		for _, b := range am.Content.Blocks {
 			switch b.Type {
@@ -1757,16 +1827,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 				})
 			case "image":
 				if b.Source != nil {
-					var url string
-					if b.Source.Type == "base64" {
-						url = "data:" + b.Source.MediaType + ";base64," + b.Source.Data
-					} else {
-						url = b.Source.URL
-					}
-					contentBlocks = append(contentBlocks, ChatComplContentBlock{
-						Type:     "image_url",
-						ImageURL: &ChatComplURLBlock{Url: url},
-					})
+					contentBlocks = append(contentBlocks, b.Source.imageBlock())
 				}
 			case ContentTypeToolUse:
 				var args []byte
@@ -1786,11 +1847,16 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 					},
 				})
 			case "tool_result":
-				toolResults = append(toolResults, b)
+				toolResults = append(toolResults, toolResultMessages(b)...)
 			default:
 				// unknown block types (e.g. "document", "thinking") are skipped to
 				// allow forward compatibility with new Anthropic block types
 			}
+		}
+
+		if am.Role == RoleUser {
+			msgs = append(msgs, toolResults...)
+			toolResults = nil
 		}
 
 		// Emit the message itself when it carries content or tool calls.
@@ -1801,19 +1867,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 			}
 			msgs = append(msgs, msg)
 		}
-
-		// Each tool_result block becomes a separate "tool" role message.
-		for _, tr := range toolResults {
-			var content string
-			if tr.Content != nil {
-				content = tr.Content.PlainText()
-			}
-			msgs = append(msgs, Message{
-				Role:       "tool",
-				Content:    ChatComplContent{Raw: content},
-				ToolCallID: tr.ToolUseID,
-			})
-		}
+		msgs = append(msgs, toolResults...)
 	}
 
 	// Convert Anthropic tools to OpenAI format (input_schema -> parameters).
@@ -1833,7 +1887,9 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 	}
 
 	var toolChoice ToolChoice
+	var parallelToolCalls *bool
 	if m.ToolChoice != nil {
+		parallelToolCalls = new(!m.ToolChoice.DisableParallelToolUse)
 		switch m.ToolChoice.Type {
 		case "any":
 			toolChoice = NewToolChoiceRequired()
@@ -1854,6 +1910,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 		MaxCompletionTokens: m.MaxTokens,
 		Tools:               tools,
 		ToolChoice:          toolChoice,
+		ParallelToolCalls:   parallelToolCalls,
 	}
 }
 

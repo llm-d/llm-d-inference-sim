@@ -6,7 +6,7 @@ The simulator determines the content and length of its responses based on the co
 In this mode, the simulator acts as a loopback mechanism.
 - **Response Content:** Mirrors the echoed text of the input request.
   - For `/v1/completions`: The echoed text is the `prompt` field.
-  - For `/v1/chat/completions`: The echoed text is the content of the last message in the `messages` list.
+  - For `/v1/chat/completions`: The echoed text is the content of the last message in the `messages` list. If that content is empty, any padding required by `min_tokens` or `ignore_eos` supplies the entire response text, including in streams.
 - **Maximum length:** `max_tokens` / `max_completion_tokens` capped by `<context_window> - <input_length>`, or `<context_window> - <input_length>` if neither is set, where `<input_length>` is the token count of the full input (for chat, all messages).
 - **Truncation:** If the echoed text is longer than the maximum length, the response is truncated to the first maximum length tokens.
 - **`ignore_eos`:** If `true`, `max_tokens` is set, and the maximum length is longer than the echoed text, the echoed text is padded up to the maximum length with predefined text (see [Predefined Text](#predefined-text-default)). Otherwise it has no effect.
