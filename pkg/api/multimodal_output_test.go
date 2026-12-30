@@ -87,6 +87,29 @@ var _ = Describe("Chat completion reasoning JSON", func() {
 	})
 })
 
+var _ = Describe("Chat completion stream delta JSON", func() {
+	streamRole := func(m Message) Message {
+		m.SetStreamRole(RoleAssistant)
+		return m
+	}
+	think := "think"
+	DescribeTable("marshals content",
+		func(msg Message, want string) {
+			data, err := json.Marshal(msg)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(data)).To(MatchJSON(want))
+		},
+		Entry("opening role delta writes empty content", streamRole(Message{}), `{"role":"assistant","content":""}`),
+		Entry("opening role delta keeps non-empty content", streamRole(Message{Content: ChatComplContent{Raw: "hi"}}),
+			`{"role":"assistant","content":"hi"}`),
+		Entry("opening role delta with reasoning keeps null content", streamRole(Message{Reasoning: &think}),
+			`{"role":"assistant","reasoning":"think","content":null}`),
+		Entry("finish-reason-only delta stays empty", Message{}, `{}`),
+		Entry("role without SetStreamRole omits empty content", Message{Role: RoleAssistant}, `{"role":"assistant"}`),
+		Entry("content delta is unchanged", Message{Content: ChatComplContent{Raw: "hi"}}, `{"content":"hi"}`),
+	)
+})
+
 var _ = Describe("ChatAudio in Message", func() {
 	It("marshals message.audio when Audio is set", func() {
 		msg := Message{
