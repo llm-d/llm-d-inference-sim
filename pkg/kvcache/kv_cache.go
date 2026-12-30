@@ -138,7 +138,7 @@ func (h *KVCacheHelper) OnRequestStart(req api.Request, minHitRate float64) (sta
 	// vLLM always recomputes the last prompt token to produce logits, and hits
 	// are block-aligned, so a fully cached prompt whose length is a multiple of
 	// the block size counts one block fewer than the blocks resident in the cache
-	maxCachedTokens := (len(tokens) - 1) / h.blockSize * h.blockSize
+	maxCachedTokens := max(0, len(tokens)-1) / h.blockSize * h.blockSize
 
 	started = true
 	nBlocksAlreadyInCache := 0
