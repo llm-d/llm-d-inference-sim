@@ -354,6 +354,11 @@ type Configuration struct {
 	// like MMEncoderOnly.
 	EncoderCacheSize int `yaml:"-" json:"encoder-cache-size"`
 
+	// SSEKeepAliveInterval is the number of seconds after which an idle
+	// streamed response gets a keep-alive comment. Default is 0, no comments.
+	// Engine-owned (yaml:"-"), like MMEncoderOnly.
+	SSEKeepAliveInterval int `yaml:"-" json:"sse-keep-alive-interval"`
+
 	// Omni enables omni mode: the simulator will emit a synthetic image chunk
 	// after the token stream when the X-Send-Image request header is present,
 	// or randomly based on ImageEmissionRate.

@@ -521,11 +521,22 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 // that fails before producing any content (e.g. queue full, or a validation
 // error caught only once processing starts) still be reported with its real
 // HTTP status instead of being forced into a 200 SSE error frame, unless the
-// engine sends that error in band. It reports whether it handed the response
-// to sendStream.
+// engine sends that error in band or a keep-alive comment is due first. It
+// reports whether it handed the response to sendStream.
 func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
 	respBuilder responseBuilder, numChoices int, failure *api.StreamFailure, abort context.CancelFunc) bool {
-	first := <-channel.Channel
+	var first *endpoint.ResponseInfo
+	var idle <-chan time.Time
+	if c.sseKeepAlive > 0 {
+		timer := time.NewTimer(time.Until(ctx.Time().Add(c.sseKeepAlive)))
+		defer timer.Stop()
+		idle = timer.C
+	}
+	select {
+	case first = <-channel.Channel:
+	case <-idle:
+		// The keep-alive comment that is due commits the reply to a 200 stream.
+	}
 	if first != nil && first.Err != nil {
 		releaseStreamFailure(failure)
 		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(ctx)) {
@@ -702,6 +713,7 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, failure *api.StreamFailure,
 	abort context.CancelFunc) {
 	pr, pw := io.Pipe()
+	out := &streamWriter{Writer: pw, lastWrite: ctx.Time()}
 	route := errorRoute(ctx)
 	failAt := 0
 	var shutdown <-chan struct{}
@@ -715,7 +727,7 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 	}
 
 	go func() {
-		w := bufio.NewWriter(pw)
+		w := bufio.NewWriter(out)
 		var respCtx endpoint.ResponseContext
 		state := newStreamState(numChoices)
 		var closeErr error
@@ -731,7 +743,11 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 			if first != nil {
 				response, first = first, nil
 			} else {
-				r, ok := <-channel.Channel
+				r, ok, err := out.receive(channel.Channel, c.sseKeepAlive)
+				if err != nil {
+					c.chunkSendFailed("Sending keep-alive comment failed", err)
+					return
+				}
 				if !ok {
 					break
 				}

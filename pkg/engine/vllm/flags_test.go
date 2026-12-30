@@ -656,6 +656,11 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "encoder cache size cannot be negative",
 		},
 		{
+			name:          "invalid (negative) sse-keep-alive-interval",
+			args:          []string{"cmd", "--model", common.TestModelName, "--sse-keep-alive-interval", "-1"},
+			expectedError: "SSE keep-alive interval cannot be negative",
+		},
+		{
 			name:          "encoder-cache-size without mm-encoder-only",
 			args:          []string{"cmd", "--model", common.TestModelName, "--encoder-cache-size", "1024"},
 			expectedError: "the encoder cache is supported only in --mm-encoder-only mode",
@@ -1635,6 +1640,22 @@ var _ = Describe("unclaimed YAML keys", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.EncoderCacheSize).To(BeZero())
 		Expect(config.Latencies.EncodeTimePerToken).To(BeZero())
+	})
+
+	It("reads the SSE keep-alive interval", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.SSEKeepAliveInterval).To(BeZero())
+
+		path := filepath.Join(GinkgoT().TempDir(), "config.yaml")
+		Expect(os.WriteFile(path, []byte("model: test-model\nsse-keep-alive-interval: 10\n"), 0o644)).To(Succeed())
+		config, err = createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.SSEKeepAliveInterval).To(Equal(10))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--sse-keep-alive-interval", "15"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.SSEKeepAliveInterval).To(Equal(15))
 	})
 
 	It("lets a flag override the standalone boolean keys", func() {
