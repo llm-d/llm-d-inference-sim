@@ -157,7 +157,7 @@ func (bc *blockCache) discard() {
 		bc.logger)
 	// finishRequest reports no usage for the requests that held these blocks.
 	if bc.metrics != nil {
-		common.WriteToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{}, bc.logger)
+		common.WriteLatestToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{})
 	}
 }
 
@@ -398,9 +398,9 @@ func (bc *blockCache) storeBlocks(req Request, parent *uint64, firstBlock int, b
 
 	if bc.metrics != nil {
 		perc := float64(len(bc.usedBlocks)) / float64(bc.maxBlocks)
-		common.WriteToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{
+		common.WriteLatestToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{
 			KVCacheUsagePerc: perc,
-		}, bc.logger)
+		})
 	}
 	return len(blockAlreadyInUse) + len(blockToMoveToUsed), nil
 }
@@ -442,9 +442,9 @@ func (bc *blockCache) finishRequest(requestID string) error {
 
 	if bc.metrics != nil {
 		perc := float64(len(bc.usedBlocks)) / float64(bc.maxBlocks)
-		common.WriteToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{
+		common.WriteLatestToChannel(bc.metrics.KVCacheUsage, metrics.KVCacheUsageChanged{
 			KVCacheUsagePerc: perc,
-		}, bc.logger)
+		})
 	}
 
 	// Remove the request mapping

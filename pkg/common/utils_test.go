@@ -52,4 +52,21 @@ var _ = Describe("Utils", Ordered, func() {
 		Entry("min tokens below the echo truncated to max len", 10, new(int64(3)), 5, false, 5),
 	)
 
+	It("WriteLatestToChannel keeps the order and the last value while a reader is active", func() {
+		channel := NewChannel[int]("test", 2, nil)
+		go func() {
+			defer GinkgoRecover()
+			defer close(channel.Channel)
+			for i := range 1000 {
+				WriteLatestToChannel(channel, i)
+			}
+		}()
+
+		last := -1
+		for value := range channel.Channel {
+			Expect(value).To(BeNumerically(">", last))
+			last = value
+		}
+		Expect(last).To(Equal(999))
+	})
 })

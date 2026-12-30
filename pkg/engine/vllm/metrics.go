@@ -452,7 +452,7 @@ func (m *vllmMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChange
 	if m.fake.Load() != nil {
 		return
 	}
-	common.WriteToChannel(m.kvCacheUsageChan, metrics.GaugeAdd(ev.KVCacheUsagePerc), m.logger)
+	common.WriteLatestToChannel(m.kvCacheUsageChan, metrics.GaugeAdd(ev.KVCacheUsagePerc))
 }
 
 // change in prefix cache utilization
@@ -1282,7 +1282,7 @@ func (m *vllmMetricsAdapter) applyFakeMetrics(update *VLLMFakeMetrics) {
 		}
 		if update.KVCacheUsagePercentage != nil {
 			gens.Set(VLLMKVCacheUsageMetricName, update.KVCacheUsagePercentage, func(upd metrics.GaugeUpdate) {
-				common.WriteToChannel(m.kvCacheUsageChan, upd, m.logger)
+				common.WriteLatestToChannel(m.kvCacheUsageChan, upd)
 			}, false)
 		}
 	})

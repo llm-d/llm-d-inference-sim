@@ -203,6 +203,27 @@ func WriteToChannel[T any](channel Channel[T], object T, logger logr.Logger) {
 	}
 }
 
+// WriteLatestToChannel writes object without blocking, removing the oldest queued
+// value when the channel is full. It suits absolute values, where a reader only
+// needs to end up with the last one written. The channel must be buffered; a
+// zero-value channel discards the write.
+func WriteLatestToChannel[T any](channel Channel[T], object T) {
+	if channel.Channel == nil {
+		return
+	}
+	for {
+		select {
+		case channel.Channel <- object:
+			return
+		default:
+		}
+		select {
+		case <-channel.Channel:
+		default:
+		}
+	}
+}
+
 // Subscribe reads events from ch and dispatches them to fn until ctx is done.
 func Subscribe[E any](ctx context.Context, ch Channel[E], fn func(E)) {
 	for {

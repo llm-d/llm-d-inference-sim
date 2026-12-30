@@ -31,6 +31,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
@@ -347,6 +348,36 @@ var _ = Describe("reported prefix cache hits", func() {
 		Entry("admits empty prompt at block size 2 with minHitRate 0", 2, 0.0, true),
 		Entry("admits empty prompt at block size 16 with minHitRate 0", defaultBlockSize, 0.0, true),
 	)
+})
+
+var _ = Describe("reported cache usage", func() {
+	It("ends at zero when requests finish faster than the usage is read", func() {
+		config := &common.Configuration{
+			IP: localhost, Model: common.TestModelName, MaxNumSeqs: 1, MaxWaitingQueueLength: 1, MaxModelLen: 64,
+			KVCache: common.KVCacheConfig{KVCacheSize: 8, TokenBlockSize: 16, EventBatchSize: 1},
+		}
+		// The bus is not started, so nothing reads the usage before the requests end.
+		bus, err := metrics.NewMetricsBus(context.Background(), *config, prometheus.NewRegistry(), logr.Discard(),
+			metrics.NewStubAdapter)
+		Expect(err).NotTo(HaveOccurred())
+		bc, err := newBlockCache(context.Background(), config, logr.Discard(), bus, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		for i, id := range []string{req1ID, req2ID} {
+			req := &api.ChatCompletionsRequest{}
+			req.SetRequestID(id)
+			_, err := bc.startRequest(req, []uint64{uint64(i)}, [][]uint32{{1}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(bc.finishRequest(req1ID)).To(Succeed())
+		Expect(bc.finishRequest(req2ID)).To(Succeed())
+
+		last := -1.0
+		for len(bus.KVCacheUsage.Channel) > 0 {
+			last = (<-bus.KVCacheUsage.Channel).KVCacheUsagePerc
+		}
+		Expect(last).To(BeZero())
+	})
 })
 
 var _ = Describe("KV cache", Ordered, func() {
