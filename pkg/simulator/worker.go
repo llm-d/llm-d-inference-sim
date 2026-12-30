@@ -18,12 +18,14 @@ package simulator
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 )
@@ -63,16 +65,7 @@ type requestProcessor interface {
 func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	req := reqCtx.Request()
 	if responseAbandoned(reqCtx) {
-		// Abandoned before it started, e.g. while queued: release it without running it.
-		s.Context.logger.V(logging.DEBUG).Info("Dropped request, its response is no longer read",
-			"id", req.GetRequestID())
-		// Only a request that waited in the queue holds a LoRA waiting reference to release.
-		if req.IsModelLoRA() && reqCtx.Queued() {
-			common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
-				metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
-				s.Context.logger)
-		}
-		reqCtx.SignalDone()
+		s.dropAbandoned(reqCtx)
 		return
 	}
 	startTime := time.Now()
@@ -100,6 +93,12 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	defer s.onResponseProcessingFinished(reqCtx)
 	if err != nil {
+		if respCtx != nil {
+			// The response has started, so a stream gets the error in band.
+			common.WriteToChannel(reqCtx.ResponseChannel(),
+				&endpoint.ResponseInfo{RespCtx: respCtx, Status: endpoint.ResponseStatusCreated, ChoiceIdx: reqCtx.ChoiceIndex()},
+				s.Context.logger)
+		}
 		common.WriteToChannel(reqCtx.ResponseChannel(),
 			&endpoint.ResponseInfo{RespCtx: respCtx, Err: err, ChoiceIdx: reqCtx.ChoiceIndex()},
 			s.Context.logger)
@@ -110,7 +109,8 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		return
 	}
 
-	if generated, completed := s.simulateResponseProcessing(respCtx); !completed {
+	generated, completed := s.simulateResponseProcessing(respCtx)
+	if !completed {
 		s.Context.logger.V(logging.DEBUG).Info("Aborted request, its response is no longer read",
 			"id", req.GetRequestID())
 		reportFailed(metrics.RequestFailed{
@@ -128,20 +128,55 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 	}
 	responseMaxLen, _ := api.ResponseMaxLen(req, s.Context.Config().MaxModelLen)
 	maxTokens := int64(responseMaxLen)
+	endTime := time.Now()
+	e2eLatency := endTime.Sub(reqCtx.StartProcessingTime()).Seconds()
+	inferenceTime := endTime.Sub(startTime).Seconds()
+	// The first token of each tool call after the first has no event of its own.
+	reported := generated - max(len(respCtx.ToolCalls())-1, 0)
 	common.WriteToChannel(s.Context.metricsBus.RequestSucceeded,
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
 			DoRemotePrefill:    respCtx.DoRemotePrefill(),
 			GenerationTokens:   respCtx.UsageData().CompletionTokens,
+			UnreportedTokens:   max(respCtx.UsageData().CompletionTokens-reported, 0),
 			GenTokensPerChoice: []int{respCtx.UsageData().CompletionTokens},
 			MaxTokens:          &maxTokens,
 			FinishReason:       finishReason,
-			E2ELatency:         time.Since(reqCtx.StartProcessingTime()).Seconds(),
-			InferenceTime:      time.Since(startTime).Seconds(),
+			E2ELatency:         e2eLatency,
+			InferenceTime:      inferenceTime,
 			QueueTime:          reqCtx.QueueTime(),
 			IsStreaming:        req.IsStream(),
 		}, s.Context.logger)
+	if s.Context.requestTracer != nil {
+		s.Context.requestTracer.TraceRequest(&tracing.FinishedRequest{
+			// A string that is not valid UTF-8 fails the export of its whole batch.
+			ID:               strings.ToValidUTF8(respCtx.RequestID(), "\uFFFD"),
+			TraceContext:     req.TraceContext(),
+			Arrival:          reqCtx.StartProcessingTime(),
+			PromptTokens:     respCtx.UsageData().PromptTokens,
+			CompletionTokens: respCtx.UsageData().CompletionTokens,
+			QueueTime:        reqCtx.QueueTime(),
+			TimeToFirstToken: reqCtx.TimeToFirstToken(),
+			InferenceTime:    inferenceTime,
+			E2ELatency:       e2eLatency,
+		})
+	}
+}
+
+// dropAbandoned releases a request abandoned before it started, e.g. while
+// queued, without running it.
+func (s *Simulator) dropAbandoned(reqCtx endpoint.RequestContext) {
+	req := reqCtx.Request()
+	s.Context.logger.V(logging.DEBUG).Info("Dropped request, its response is no longer read",
+		"id", req.GetRequestID())
+	// Only a request that waited in the queue holds a LoRA waiting reference to release.
+	if req.IsModelLoRA() && reqCtx.Queued() {
+		common.WriteToChannel(s.Context.metricsBus.LoRAChanged,
+			metrics.LoRAChanged{Model: req.GetDisplayedModel(), State: metrics.LoRADropped, Queued: true},
+			s.Context.logger)
+	}
+	reqCtx.SignalDone()
 }
 
 // responseAbandoned reports whether reqCtx's response channel is done.

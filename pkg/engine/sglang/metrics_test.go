@@ -239,8 +239,9 @@ var _ = Describe("Metrics adapter", func() {
 		It("observes time to first token", func() {
 			adapter, registry := newTestAdapter()
 
-			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.1, TimeToFirstToken: 0.3, IsStreaming: true})
 			Eventually(histogramCount(registry, SGLangTTFTMetricName, streaming)).Should(Equal(uint64(1)))
+			Eventually(histogramSum(registry, SGLangTTFTMetricName, streaming)).Should(Equal(0.3))
 		})
 
 		It("observes inter-token latency per generated token", func() {
@@ -377,7 +378,7 @@ var _ = Describe("Metrics adapter", func() {
 			Eventually(metrics.GaugeValue(adapter.kvAvailableTokens)).Should(Equal(float64(kvCapacityTokens) * 0.75))
 		})
 
-		It("accumulates cached tokens and a cumulative hit rate", func() {
+		It("accumulates cached tokens and reports the last lookup's hit rate", func() {
 			adapter, _ := newTestAdapter()
 
 			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 100, CachedPromptTokens: 40})
@@ -385,7 +386,7 @@ var _ = Describe("Metrics adapter", func() {
 
 			Eventually(metrics.CounterValue(adapter.cachedTokensTotal, common.TestModelName, cacheSourceTotal)).
 				Should(Equal(float64(50)))
-			Eventually(metrics.GaugeValue(adapter.cacheHitRate)).Should(Equal(0.25))
+			Eventually(metrics.GaugeValue(adapter.cacheHitRate)).Should(Equal(0.1))
 		})
 	})
 
@@ -497,7 +498,7 @@ var _ = Describe("Metrics adapter", func() {
 			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			adapter.OnRequestRunning(metrics.RequestRunning{})
 			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
-			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{TimeToFirstToken: 0.3, IsStreaming: true})
 			adapter.OnTokenGenerated(metrics.TokenGenerated{InterTokenLatency: 0.01})
 			adapter.OnDecodeEnded(metrics.DecodeEnded{
 				GenerationTokens: 4, DecodeDuration: 0.4, FinishReason: common.StopFinishReason})
@@ -572,7 +573,7 @@ var _ = Describe("Metrics adapter", func() {
 
 			adapter.OnRequestDequeued(metrics.RequestDequeued{})
 			adapter.OnPrefillStarted(metrics.PrefillStarted{QueueTime: 0.1})
-			adapter.OnPrefillEnded(metrics.PrefillEnded{PrefillDuration: 0.3, IsStreaming: true})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{TimeToFirstToken: 0.3, IsStreaming: true})
 
 			Consistently(histogramCount(registry, SGLangQueueTimeMetricName, "")).Should(BeZero())
 			Consistently(histogramCount(registry, SGLangTTFTMetricName, streaming)).Should(BeZero())

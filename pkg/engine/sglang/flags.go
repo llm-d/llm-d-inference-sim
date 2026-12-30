@@ -26,21 +26,82 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
+// kvEventsConfig holds the fields of sglang's KVEventsConfig
+// (python/sglang/srt/disaggregation/kv_events.py).
+type kvEventsConfig struct {
+	Publisher      string `json:"publisher"`
+	Endpoint       string `json:"endpoint"`
+	ReplayEndpoint string `json:"replay_endpoint"`
+	BufferSteps    int    `json:"buffer_steps"`
+	HWM            int    `json:"hwm"`
+	MaxQueueSize   int    `json:"max_queue_size"`
+	Topic          string `json:"topic"`
+	// Bind is nil when it was not given: the endpoint then decides.
+	Bind   *bool  `json:"bind"`
+	Format string `json:"format"`
+}
+
+// newKVEventsConfig returns sglang's defaults, which publish nothing.
+func newKVEventsConfig() *kvEventsConfig {
+	return &kvEventsConfig{Publisher: "null", Endpoint: "tcp://*:5557", BufferSteps: 10000, Format: "default"}
+}
+
+// Apply implements common.KVEventsConfig.
+func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
+	if c.Publisher != "zmq" && c.Publisher != "null" {
+		return fmt.Errorf("publisher must be \"zmq\" or \"null\", got %q", c.Publisher)
+	}
+	if c.Format != "default" {
+		return fmt.Errorf("format %q is not supported: events are sent in SGLang's default format", c.Format)
+	}
+	if c.BufferSteps < 1 {
+		return errors.New("buffer_steps must be at least 1")
+	}
+	if c.Publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
+		kv.ZMQEndpoint = ""
+		kv.KVEventsReplayEndpoint = ""
+		return nil
+	}
+	if c.Endpoint == "" {
+		return errors.New("endpoint must not be empty with the zmq publisher")
+	}
+	if binds := common.EndpointBinds(c.Endpoint); c.Bind != nil && *c.Bind != binds {
+		mode := "dials"
+		if binds {
+			mode = "binds"
+		}
+		return fmt.Errorf("bind is %t, but the publisher %s %s: it binds only when the endpoint contains * or ::, or starts with ipc:// or inproc://",
+			*c.Bind, mode, c.Endpoint)
+	}
+	kv.ZMQEndpoint = c.Endpoint
+	kv.ZMQTopic = c.Topic
+	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
+	kv.KVEventsReplayQueueSize = c.BufferSteps
+	return nil
+}
+
 // BindFlags registers this engine's own CLI flags and builds the config groups
 // whose wire format it owns. Must be called before f.Parse.
 //
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, and the fake-metrics flags. LoRA is not among them: its
-// flags are spelled per engine, so this engine registers none until it has its
-// own.
+// defaults to off, request tracing, request header overrides, and the fake-metrics
+// flags. LoRA flags are spelled per engine, so this engine registers none until
+// it has its own.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned as vLLM mode does it, though this engine
+	// registers none of the flags it maps onto.
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
 
 	if err := claimYAMLKeys(cfg, rawYAML); err != nil {
+		return err
+	}
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, newKVEventsConfig()); err != nil {
 		return err
 	}
 
@@ -56,6 +117,13 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"Number of tokens in a KV-cache page, the block size of the simulated KV cache")
 	common.AddToggle(f, &cfg.EnableMetrics,
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
+	common.AddToggle(f, &cfg.EnableTrace,
+		"enable-trace", "Enable exporting request trace spans", "Disable exporting request trace spans")
+	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint,
+		"OTLP/gRPC endpoint to export request trace spans to with --enable-trace")
+
+	f.BoolVar(&cfg.EnableRequestHeaderOverrides, headerOverridesFlag, cfg.EnableRequestHeaderOverrides,
+		"Let the x-override-routed-dp-rank header replace routed_dp_rank on /generate")
 
 	if fakeMetricsStrings != nil {
 		if len(fakeMetricsStrings) == 0 {
@@ -75,6 +143,11 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 
 	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
 		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
+
+	// Declared only so it appears in --help; its value was pre-scanned above.
+	var kvEventsConfig string
+	f.StringVar(&kvEventsConfig, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as SGLang's --kv-events-config; events are published only with \"publisher\": \"zmq\"")
 
 	return nil
 }
@@ -132,9 +205,9 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 }
 
 // claimYAMLKeys reads this engine's own flat config-file keys out of a config
-// file's raw tree: the two toggles whose flags BindFlags registers, page-size,
-// and the fake-metrics block. rawYAML is nil when no --config file was given;
-// indexing and deleting a nil map are both no-ops.
+// file's raw tree: the booleans whose flags BindFlags registers, page-size,
+// otlp-traces-endpoint, and the fake-metrics block. rawYAML is nil when no
+// --config file was given; indexing and deleting a nil map are both no-ops.
 //
 // Only the flat enable-kvcache and page-size keys are claimed. A nested kvcache
 // block carries the rest of the group, whose names this engine cannot commit to
@@ -144,6 +217,17 @@ func claimYAMLKeys(cfg *common.Configuration, rawYAML map[string]any) error {
 		return err
 	}
 	if err := claimBool(rawYAML, "enable-metrics", &cfg.EnableMetrics); err != nil {
+		return err
+	}
+	if err := claimBool(rawYAML, "enable-trace", &cfg.EnableTrace); err != nil {
+		return err
+	}
+	if err := common.UnmarshalYAMLKey(rawYAML, "otlp-traces-endpoint", &cfg.OTLPTracesEndpoint); err != nil {
+		return err
+	}
+	delete(rawYAML, "otlp-traces-endpoint")
+
+	if err := claimBool(rawYAML, headerOverridesFlag, &cfg.EnableRequestHeaderOverrides); err != nil {
 		return err
 	}
 

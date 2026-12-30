@@ -27,6 +27,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
+	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -207,6 +209,146 @@ var _ = Describe("configured ZMQ topic", func() {
 	})
 })
 
+var _ = Describe("reported prefix cache hits", func() {
+	const defaultBlockSize = 16
+
+	newHelper := func(blockSize int, bus *metrics.MetricsBus) *KVCacheHelper {
+		helper, err := NewKVCacheHelper(context.Background(), &common.Configuration{
+			IP: localhost, Model: common.TestModelName,
+			KVCache: common.KVCacheConfig{KVCacheSize: 64, TokenBlockSize: blockSize, EventBatchSize: 1},
+		}, logr.Discard(), nil, bus, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return helper
+	}
+
+	promptTokens := func(n int) []uint32 {
+		tokens := make([]uint32, n)
+		for i := range tokens {
+			tokens[i] = uint32(i + 1)
+		}
+		return tokens
+	}
+
+	newRequest := func(id string, tokens []uint32) *api.ChatCompletionsRequest {
+		req := &api.ChatCompletionsRequest{}
+		req.SetDisplayedModel(common.TestModelName)
+		req.SetRequestID(id)
+		req.SetTokenizedPrompt(&api.Tokenized{Tokens: tokens})
+		return req
+	}
+
+	start := func(helper *KVCacheHelper, id string, tokens []uint32, minHitRate float64) (int, bool) {
+		req := newRequest(id, tokens)
+		stats, started, err := helper.OnRequestStart(req, minHitRate)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(req.GetNumberOfCachedPromptTokens()).To(Equal(stats.CachedPromptTokens))
+		if started {
+			Expect(helper.OnRequestEnd(id)).To(Succeed())
+		}
+		return stats.CachedPromptTokens, started
+	}
+
+	DescribeTable("caps a full hit at one block below the prompt length",
+		func(blockSize, nTokens, expected int) {
+			helper := newHelper(blockSize, nil)
+			tokens := promptTokens(nTokens)
+			cached, started := start(helper, "first", tokens, 0)
+			Expect(started).To(BeTrue())
+			Expect(cached).To(BeZero())
+			cached, started = start(helper, "second", tokens, 0)
+			Expect(started).To(BeTrue())
+			Expect(cached).To(Equal(expected))
+		},
+		Entry("32-token prompt, both blocks resident", defaultBlockSize, 32, 16),
+		Entry("40-token prompt, trailing partial block", defaultBlockSize, 40, 32),
+		Entry("33-token prompt, last token in a partial block", defaultBlockSize, 33, 32),
+		Entry("16-token prompt, single resident block", defaultBlockSize, 16, 0),
+		Entry("1-token prompt at block size 1, single resident block", 1, 1, 0),
+		Entry("2-token prompt at block size 1, both blocks resident", 1, 2, 1),
+		Entry("empty prompt at block size 1", 1, 0, 0),
+		Entry("empty prompt at block size 2", 2, 0, 0),
+		Entry("empty prompt at block size 16", defaultBlockSize, 0, 0),
+	)
+
+	DescribeTable("applies the cache-hit threshold to the capped hit",
+		func(minHitRate float64, expectStarted bool) {
+			helper := newHelper(defaultBlockSize, nil)
+			tokens := promptTokens(32)
+			_, started := start(helper, "first", tokens, 0)
+			Expect(started).To(BeTrue())
+			// both blocks are resident, but only 16 of 32 tokens count as cached
+			cached, started := start(helper, "second", tokens, minHitRate)
+			Expect(started).To(Equal(expectStarted))
+			Expect(cached).To(Equal(defaultBlockSize))
+		},
+		Entry("rejects when only the uncapped hit meets the threshold", 0.75, false),
+		Entry("accepts when the capped hit meets the threshold", 0.5, true),
+	)
+
+	DescribeTable("handles empty prompts without negative cached tokens",
+		func(blockSize int, minHitRate float64, expectStarted bool) {
+			bus := &metrics.MetricsBus{
+				PrefixCacheQuery: common.NewChannel[metrics.PrefixCacheQueried]("test", 4, nil),
+			}
+			helper := newHelper(blockSize, bus)
+			req := newRequest("empty", promptTokens(0))
+
+			stats, started, err := helper.OnRequestStart(req, minHitRate)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(started).To(Equal(expectStarted))
+			Expect(stats).To(Equal(metrics.PrefixCacheQueried{}))
+			Expect(req.GetNumberOfCachedPromptTokens()).To(BeZero())
+			Expect(bus.PrefixCacheQuery.Channel).To(Receive(Equal(metrics.PrefixCacheQueried{})))
+			Expect(bus.PrefixCacheQuery.Channel).NotTo(Receive())
+
+			if !expectStarted {
+				activeReqs, totalBlocks, unusedBlocks := helper.blockCache.getStats()
+				Expect(activeReqs).To(BeZero())
+				Expect(totalBlocks).To(BeZero())
+				Expect(unusedBlocks).To(BeZero())
+				_, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+				Expect(exists).To(BeFalse())
+				return
+			}
+
+			activeReqs, totalBlocks, unusedBlocks := helper.blockCache.getStats()
+			Expect(activeReqs).To(Equal(1))
+			Expect(totalBlocks).To(BeZero())
+			Expect(unusedBlocks).To(BeZero())
+			numBlocks, _, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeTrue())
+			Expect(numBlocks).To(BeZero())
+
+			Expect(helper.OnTokenGenerated(req, promptTokens(blockSize))).To(Succeed())
+			numBlocks, lastHash, exists := helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeTrue())
+			Expect(numBlocks).To(Equal(1))
+			activeReqs, totalBlocks, unusedBlocks = helper.blockCache.getStats()
+			Expect(activeReqs).To(Equal(1))
+			Expect(totalBlocks).To(Equal(1))
+			Expect(unusedBlocks).To(BeZero())
+			refCount, inCache := helper.blockCache.getBlockInfo(blockKey{hash: lastHash, modelName: common.TestModelName})
+			Expect(inCache).To(BeTrue())
+			Expect(refCount).To(Equal(1))
+
+			Expect(helper.OnRequestEnd(req.GetRequestID())).To(Succeed())
+			_, _, exists = helper.blockCache.requestBlocks(req.GetRequestID())
+			Expect(exists).To(BeFalse())
+			activeReqs, totalBlocks, unusedBlocks = helper.blockCache.getStats()
+			Expect(activeReqs).To(BeZero())
+			Expect(totalBlocks).To(Equal(1))
+			Expect(unusedBlocks).To(Equal(1))
+			refCount, inCache = helper.blockCache.getBlockInfo(blockKey{hash: lastHash, modelName: common.TestModelName})
+			Expect(inCache).To(BeTrue())
+			Expect(refCount).To(BeZero())
+		},
+		Entry("admits empty prompt at block size 1 with minHitRate 0", 1, 0.0, true),
+		Entry("rejects empty prompt at block size 1 with minHitRate 0.25", 1, 0.25, false),
+		Entry("admits empty prompt at block size 2 with minHitRate 0", 2, 0.0, true),
+		Entry("admits empty prompt at block size 16 with minHitRate 0", defaultBlockSize, 0.0, true),
+	)
+})
+
 var _ = Describe("KV cache", Ordered, func() {
 	random := common.NewRandom(time.Now().UnixNano(), 8080)
 
@@ -319,7 +461,8 @@ var _ = Describe("KV cache", Ordered, func() {
 			wg.Wait() // wait for goroutine to exit
 		}()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that the subscriber listens before the events are published
 			time.Sleep(time.Second)
 
@@ -372,7 +515,7 @@ var _ = Describe("KV cache", Ordered, func() {
 					}
 				}
 			}
-		}()
+		})
 
 		storedCount := 0
 		removedCount := 0
@@ -387,6 +530,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		}
 		Expect(removedCount).To(Equal(test.expectedRemovedBlocks))
 		Expect(storedCount).To(Equal(test.expectedStoredBlocks))
+		senders.Wait()
 	}
 	DescribeTable("general tests", append([]any{generalTestFunc}, generalTestEntries...)...)
 
@@ -427,7 +571,8 @@ var _ = Describe("KV cache", Ordered, func() {
 		expectedRemovedBlocks := []uint64{2, 4}
 		expectedStoredBlocks := []uint64{1, 2, 3, 4, 5, 6}
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			// Make sure that the subscriber listens before the events are published
 			time.Sleep(time.Second)
 
@@ -463,7 +608,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			alreadyInCache, err = blockCache.startRequest(&req4, req4.blockHashes, req4.tokens)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(alreadyInCache).To(Equal(0))
-		}()
+		})
 
 		removedBlocks := make([]uint64, 0)
 		storedBlocks := make([]uint64, 0)
@@ -488,6 +633,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		}
 		Expect(removedBlocks).To(Equal(expectedRemovedBlocks))
 		Expect(storedBlocks).To(Equal(expectedStoredBlocks))
+		senders.Wait()
 	})
 
 	It("events / should set the parent hash correctly", func() {
@@ -525,7 +671,8 @@ var _ = Describe("KV cache", Ordered, func() {
 			wg.Wait()
 		}()
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			time.Sleep(time.Second)
 
 			// req1: blocks 1,2,3 all new, no cached prefix -> parent should be EmptyBlockHash
@@ -540,7 +687,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			req2 := testRequest{id: "req2", blockHashes: []uint64{1, 2, 3, 4}, tokens: [][]uint32{{1}, {2}, {3}, {4}}}
 			_, err = blockCache.startRequest(&req2, req2.blockHashes, req2.tokens)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// collect req1 store event (3 new blocks, no parent)
 		msg, err := sub.Recv()
@@ -557,6 +704,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(events).To(HaveLen(1))
 		Expect(events[0].Hashes).To(Equal([]uint64{4}))
 		Expect(events[0].ParentHash).To(HaveValue(Equal(uint64(3)))) // hash of last cached block
+		senders.Wait()
 	})
 
 	DescribeTable("thread safety",
@@ -579,6 +727,7 @@ var _ = Describe("KV cache", Ordered, func() {
 				wg.Add(1)
 				go func(id int) {
 					defer wg.Done()
+					defer GinkgoRecover()
 
 					for j := range testCase.numOperations {
 						reqID := fmt.Sprintf("req_%d_%d", id, j)
@@ -1056,7 +1205,8 @@ var _ = Describe("KV cache", Ordered, func() {
 		loraName := "lora1"
 		loraID := 1
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			time.Sleep(time.Second)
 
 			// base model request - no lora info
@@ -1080,7 +1230,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			}
 			_, err = blockCache.startRequest(&reqLora, reqLora.blockHashes, reqLora.tokens)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// collect 2 store events
 		storedEvents := make([]Event, 0)
@@ -1101,6 +1251,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].LoraName).To(HaveValue(Equal(loraName)))
 		Expect(storedEvents[1].LoraID).To(HaveValue(Equal(loraID)))
 		Expect(storedEvents[1].Hashes).To(Equal([]uint64{3, 4}))
+		senders.Wait()
 	})
 
 	It("lora fields in events / same prompt with base model and lora should produce separate events", func() {
@@ -1141,7 +1292,8 @@ var _ = Describe("KV cache", Ordered, func() {
 		loraName := "lora1"
 		loraID := 1
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			time.Sleep(time.Second)
 
 			// same hashes, different models
@@ -1164,7 +1316,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			}
 			_, err = blockCache.startRequest(&req2, req2.blockHashes, req2.tokens)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		// both requests store new blocks (4 total) since models differ
 		storedEvents := make([]Event, 0)
@@ -1192,6 +1344,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].LoraName).To(HaveValue(Equal(loraName)))
 		Expect(storedEvents[1].LoraID).To(HaveValue(Equal(loraID)))
 		Expect(storedEvents[1].Hashes).To(Equal([]uint64{10, 20}))
+		senders.Wait()
 	})
 
 	It("cache salt in events / only the store event starting at the request's first block carries the salt", func() {
@@ -1231,7 +1384,8 @@ var _ = Describe("KV cache", Ordered, func() {
 
 		salt := "tenant-a"
 
-		go func() {
+		var senders eventtest.Senders
+		senders.Go(sub, func() {
 			time.Sleep(time.Second)
 
 			first := testRequest{
@@ -1252,7 +1406,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			}
 			_, err = blockCache.startRequest(&continuation, continuation.blockHashes, continuation.tokens)
 			Expect(err).NotTo(HaveOccurred())
-		}()
+		})
 
 		storedEvents := make([]Event, 0)
 		seq := uint64(0)
@@ -1269,6 +1423,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(storedEvents[1].Hashes).To(Equal([]uint64{3}))
 		Expect(storedEvents[1].ParentHash).To(HaveValue(Equal(uint64(2))))
 		Expect(storedEvents[1].CacheSalt).To(BeNil())
+		senders.Wait()
 	})
 
 	It("multimodal extra keys in events / each stored block lists the items it overlaps with their block offsets", func() {
@@ -1490,6 +1645,123 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(stored[0].Hashes).To(Equal([]uint64{1}))
 	})
 
+	It("events / does not add up kv-event-delay over batches published back to back", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		const batches = 10
+		publishDelay := 100 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          batches,
+				EventBatchSize:       1,
+				KVEventFlushInterval: 0,
+				KVEventDelay:         publishDelay,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		start := time.Now()
+		for i := range batches {
+			req := testRequest{
+				id:          fmt.Sprintf("req-%d", i),
+				blockHashes: []uint64{uint64(i + 1)},
+				tokens:      [][]uint32{{uint32(i + 1)}},
+			}
+			_, err := blockCache.startRequest(&req, req.blockHashes, req.tokens)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		for i := range batches {
+			msg, err := sub.Recv()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(binary.BigEndian.Uint64(msg.Frames[1])).To(Equal(uint64(i)))
+		}
+		// Each batch is delayed once, so the last one arrives about one delay after the first event.
+		Expect(time.Since(start)).To(And(BeNumerically(">=", publishDelay), BeNumerically("<", 5*publishDelay)))
+	})
+
+	It("events / flushes partial batches every kv-event-flush-interval while kv-event-delay is set", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		flushInterval := 50 * time.Millisecond
+		config := &common.Configuration{
+			IP:    localhost,
+			Port:  1234,
+			Model: "model",
+			KVCache: common.KVCacheConfig{
+				KVCacheSize:          16,
+				EventBatchSize:       16,
+				KVEventFlushInterval: flushInterval,
+				KVEventDelay:         300 * time.Millisecond,
+			},
+		}
+
+		topic := CreateKVEventsTopic(localhost, config.Port, config.Model)
+		sub, endpoint := common.CreateSub(ctx, topic)
+		config.KVCache.ZMQEndpoint = endpoint
+		//nolint
+		defer sub.Close()
+
+		blockCache, err := newBlockCache(ctx, config, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+
+		wg := sync.WaitGroup{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blockCache.start(ctx)
+		}()
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+
+		for i := range 3 {
+			req := testRequest{
+				id:          fmt.Sprintf("req-%d", i),
+				blockHashes: []uint64{uint64(i + 1)},
+				tokens:      [][]uint32{{uint32(i + 1)}},
+			}
+			_, err := blockCache.startRequest(&req, req.blockHashes, req.tokens)
+			Expect(err).NotTo(HaveOccurred())
+			time.Sleep(3 * flushInterval)
+		}
+
+		// Events come in three flush intervals apart, so each is flushed alone
+		// unless the delay holds up the flush timer.
+		for seq := range 2 {
+			msg, err := sub.Recv()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decodeStubStoredEvents(msg.Frames, topic, uint64(seq))).To(HaveLen(1))
+		}
+	})
+
 	It("events / drops live frames deterministically by seed while advancing sequence numbers and populating replay", func() {
 		collectSeqs := func(seed int64, dropRate float64, totalEvents int) ([]uint64, int) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1551,6 +1823,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			recvDone := make(chan struct{})
 			go func() {
 				defer close(recvDone)
+				defer GinkgoRecover()
 				for {
 					msg, err := sub.Recv()
 					if err != nil {

@@ -23,9 +23,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -50,6 +52,10 @@ type Request interface {
 	GetRequestID() string
 	// SetRequestID sets the request id
 	SetRequestID(id string)
+	// TraceContext returns the caller's trace context, invalid when it sent none
+	TraceContext() trace.SpanContext
+	// SetTraceContext sets the caller's trace context
+	SetTraceContext(traceContext trace.SpanContext)
 	// IsStream returns boolean that defines is response should be streamed
 	IsStream() bool
 	// GetModel returns model name as defined in the request
@@ -98,6 +104,9 @@ type Request interface {
 	// when the field is true, the prefill phase should be done on remote pod,
 	// whereas decode phase is done on local pod, thus this is a decode request
 	IsDoRemotePrefill() bool
+	// IsKVLeaseExpired returns true if this is a decode request and the lease on
+	// its remote KV blocks has run out by the given time
+	IsKVLeaseExpired(at time.Time) bool
 	// ExtractMaxTokens extracts the max tokens from the request:
 	// for chat completions - max_completion_tokens field is used
 	// for text completions - max_tokens field is used
@@ -132,6 +141,10 @@ type Request interface {
 	CacheThresholdFinishReason() bool
 	// SetCacheThresholdFinishReason sets cacheThresholdFinishReason
 	SetCacheThresholdFinishReason(bool)
+	// AcceptsStreamFailure reports whether a mid-stream failure can be injected
+	// into the request when it is streamed. Only true for chat and text
+	// completions.
+	AcceptsStreamFailure() bool
 	// SetSendImage records whether an image will be emitted with this response.
 	// Only meaningful for chat completions in omni mode; no-op for all other request types.
 	SetSendImage(bool)
@@ -145,12 +158,38 @@ type Request interface {
 	// ReasoningPercentageOverride returns the reasoning share this request
 	// carries, or nil when it carries none.
 	ReasoningPercentageOverride() *int
+	// SetUsesForwardedPromptTokenIDs records whether the request uses
+	// kv_transfer_params.prompt_token_ids as the prompt instead of rendering
+	// it. Call it before Unmarshal, which reads the field only when it is used.
+	// Requests that do not read the field ignore it.
+	SetUsesForwardedPromptTokenIDs(bool)
+	// SetStreamFailure records the mid-stream failure injected into this
+	// request. Only meaningful for chat and text completions; no-op for all
+	// other request types.
+	SetStreamFailure(*StreamFailure)
+	// StreamFailure returns the mid-stream failure injected into this request,
+	// or nil when there is none.
+	StreamFailure() *StreamFailure
+}
+
+// StreamFailure is a failure injected into a streamed response once a choice
+// has streamed AfterTokens tokens.
+type StreamFailure struct {
+	// Type is the failure type, one of common.ValidStreamFailureTypes.
+	Type string
+	// AfterTokens is the number of tokens a choice streams before it fails.
+	AfterTokens int
+	// HeaderValue is the X-Stream-Failure value the failure came from, empty
+	// for a failure drawn from the configuration.
+	HeaderValue string
 }
 
 // baseRequest contains base completions request related information
 type baseRequest struct {
 	// RequestID is the unique id of this request
 	RequestID string
+	// traceContext is the caller's trace context
+	traceContext trace.SpanContext
 	// Model defines Model name to use for "inference",
 	// could be base Model name or one of available LoRA adapters
 	Model string `json:"model"`
@@ -196,6 +235,8 @@ type baseCompletionsRequest struct {
 	// cacheThresholdFinishReason is a boolean value extracted from the request's HTTP header,
 	//  when true, forces a cache_threshold finish reason
 	cacheThresholdFinishReason bool
+	// streamFailure is the mid-stream failure injected into this request, or nil.
+	streamFailure *StreamFailure
 	// N is the number of completion choices to generate for each prompt.
 	// Optional and defaults to 1.
 	N *int `json:"n,omitempty"`
@@ -219,6 +260,9 @@ type KVTransferParams struct {
 	RemotePort int `json:"remote_port"`
 	// TPSize is the tensor parallelism size for KV cache transfer
 	TPSize int `json:"tp_size" default:"1"`
+	// RemoteBlocksExpiryUnixMs is when the lease on the remote blocks runs out, in
+	// Unix milliseconds, 0 when they have no lease.
+	RemoteBlocksExpiryUnixMs int64 `json:"remote_blocks_expiry_unix_ms,omitempty"`
 }
 
 // StreamOptions defines streaming options for streaming requests
@@ -276,6 +320,14 @@ func (b *baseRequest) GetRequestID() string {
 
 func (b *baseRequest) SetRequestID(id string) {
 	b.RequestID = id
+}
+
+func (b *baseRequest) TraceContext() trace.SpanContext {
+	return b.traceContext
+}
+
+func (b *baseRequest) SetTraceContext(traceContext trace.SpanContext) {
+	b.traceContext = traceContext
 }
 
 func (b *baseRequest) IsStream() bool {
@@ -341,6 +393,11 @@ func (b *baseRequest) IsDoRemotePrefill() bool {
 	return b.KVParams != nil && b.KVParams.DoRemotePrefill
 }
 
+func (b *baseRequest) IsKVLeaseExpired(at time.Time) bool {
+	return b.IsDoRemotePrefill() && b.KVParams.RemoteBlocksExpiryUnixMs != 0 &&
+		at.UnixMilli() >= b.KVParams.RemoteBlocksExpiryUnixMs
+}
+
 // GetNumberOfCachedPromptTokens returns the number of tokens in the prompt that are
 // in the local KV Cache
 func (b *baseRequest) GetNumberOfCachedPromptTokens() int {
@@ -393,6 +450,16 @@ func (b *baseRequest) CacheThresholdFinishReason() bool {
 func (b *baseRequest) SetCacheThresholdFinishReason(value bool) {
 }
 
+// AcceptsStreamFailure returns false: a mid-stream failure is not injected
+// into this request
+func (b *baseRequest) AcceptsStreamFailure() bool {
+	return false
+}
+
+func (b *baseRequest) SetStreamFailure(*StreamFailure) {}
+
+func (b *baseRequest) StreamFailure() *StreamFailure { return nil }
+
 // TokenizedPrompt returns the tokenized prompt
 func (b *baseRequest) TokenizedPrompt() *Tokenized {
 	return b.tokenizedPrompt
@@ -427,6 +494,7 @@ func (b *baseRequest) SetSendImage(bool)                   {}
 func (b *baseRequest) SendImage() bool                     { return false }
 func (b *baseRequest) SetReasoningPercentageOverride(*int) {}
 func (b *baseRequest) ReasoningPercentageOverride() *int   { return nil }
+func (b *baseRequest) SetUsesForwardedPromptTokenIDs(bool) {}
 
 func (b *baseCompletionsRequest) IncludeUsage() bool {
 	return !b.Stream || (b.StreamOptions != nil && b.StreamOptions.IncludeUsage)
@@ -466,6 +534,20 @@ func (b *baseCompletionsRequest) SetCacheThresholdFinishReason(value bool) {
 	b.cacheThresholdFinishReason = value
 }
 
+// AcceptsStreamFailure returns true: a streamed chat or text completion can
+// fail mid-stream
+func (b *baseCompletionsRequest) AcceptsStreamFailure() bool {
+	return true
+}
+
+func (b *baseCompletionsRequest) SetStreamFailure(failure *StreamFailure) {
+	b.streamFailure = failure
+}
+
+func (b *baseCompletionsRequest) StreamFailure() *StreamFailure {
+	return b.streamFailure
+}
+
 // ChatCompletionsRequest defines structure of /chat/completions request
 type ChatCompletionsRequest struct {
 	baseCompletionsRequest
@@ -492,6 +574,10 @@ type ChatCompletionsRequest struct {
 	// ToolChoice controls which (if any) tool is called by the model.
 	// It can be a string ("none", "auto", "required") or an object specifying the function.
 	ToolChoice ToolChoice `json:"tool_choice,omitzero"`
+
+	// ParallelToolCalls set to false limits the response to one tool call.
+	// Read with UnmarshalParallelToolCalls.
+	ParallelToolCalls *bool `json:"-"`
 
 	// Logprobs controls whether log probabilities are included in the response
 	Logprobs bool `json:"logprobs,omitempty"`
@@ -558,8 +644,9 @@ func (c *ChatCompletionsRequest) GetLogprobs() *int {
 	if c.TopLogprobs != nil {
 		return c.TopLogprobs // Return the top_logprobs value
 	}
-	// Default to 1 if logprobs=true but no top_logprobs specified
-	defaultVal := 1
+	// top_logprobs defaults to 0 in vLLM and SGLang: each token keeps its own
+	// logprob and gets no alternatives.
+	defaultVal := 0
 	return &defaultVal
 }
 
@@ -590,6 +677,9 @@ type baseTextCompletionsRequest struct {
 	// always return the logprob of the sampled token, so there may be up to
 	// logprobs+1 elements in the response.
 	Logprobs *int `json:"logprobs,omitempty"`
+
+	// Echo makes each choice's text start with the prompt.
+	Echo bool `json:"echo,omitempty"`
 }
 
 func (t *baseTextCompletionsRequest) GetMinTokens() *int64 {
@@ -758,7 +848,16 @@ func (b *baseTextCompletionsRequest) GetToolChoice() ToolChoice {
 	return ToolChoice{}
 }
 
+// IsEchoOnly reports whether the client wants the prompt without a completion.
+func (b *baseTextCompletionsRequest) IsEchoOnly() bool {
+	return b.Echo && b.MaxTokens != nil && *b.MaxTokens == 0
+}
+
 func (b *baseTextCompletionsRequest) GetMaxCompletionTokens() *int64 {
+	// vLLM validates echo-only requests with a one-token sampling budget.
+	if b.IsEchoOnly() {
+		return new(int64(1))
+	}
 	return b.MaxTokens
 }
 
@@ -1058,7 +1157,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
-	parallelToolCalls, err := unmarshalParallelToolCalls(a.ParallelToolCalls)
+	parallelToolCalls, err := UnmarshalParallelToolCalls(a.ParallelToolCalls)
 	if err != nil {
 		return err
 	}
@@ -1121,35 +1220,46 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
-func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+// UnmarshalParallelToolCalls reads parallel_tool_calls as a nullable Pydantic bool.
+func UnmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+	if value, ok := PydanticBool(data); ok {
+		return value, nil
+	}
+	return nil, errors.New("parallel_tool_calls must be a boolean")
+}
+
+// PydanticBool reads data as a nullable Pydantic bool, the type vLLM and
+// SGLang give their boolean request fields: true and false, the strings
+// Pydantic reads as them in any case, and the numbers 1 and 0. The value is nil
+// when data is absent or null; ok is false when data is none of these.
+func PydanticBool(data json.RawMessage) (value *bool, ok bool) {
 	if len(data) == 0 || string(data) == nullString {
-		return nil, nil
+		return nil, true
 	}
 
-	var value bool
-	if err := json.Unmarshal(data, &value); err == nil {
-		return &value, nil
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		return &b, true
 	}
 
 	var text string
 	if err := json.Unmarshal(data, &text); err == nil {
 		switch strings.ToLower(text) {
 		case "0", "f", "false", "n", "no", "off":
-			return &value, nil
+			return &b, true
 		case "1", "t", "true", "y", "yes", "on":
-			value = true
-			return &value, nil
+			b = true
+			return &b, true
 		}
 	} else {
 		var number float64
 		if err := json.Unmarshal(data, &number); err == nil && (number == 0 || number == 1) {
-			value = number == 1
-			return &value, nil
+			b = number == 1
+			return &b, true
 		}
 	}
 
-	return nil, errors.New("parallel_tool_calls must be a boolean")
+	return nil, false
 }
 
 // unmarshalInputItem dispatches a single Responses input array element by its type field.
@@ -1330,6 +1440,7 @@ type GenerateRequest struct {
 	Features       *EncodeMMFeatures     `json:"features"`
 	ContentParts   []GenerateContentPart `json:"content_parts"`
 	StreamOptions  *StreamOptions        `json:"stream_options,omitempty"`
+	ReturnTokenIDs bool                  `json:"return_token_ids,omitempty"`
 }
 
 type GenerateContentPart struct {
@@ -1357,7 +1468,8 @@ type SamplingExtraArgs struct {
 }
 
 type EncodeMMFeatures struct {
-	MMHashes map[string][]string `json:"mm_hashes"`
+	MMHashes       map[string][]string            `json:"mm_hashes"`
+	MMPlaceholders map[string][]RenderPlaceholder `json:"mm_placeholders"`
 }
 
 var _ Request = (*GenerateRequest)(nil)
@@ -1389,6 +1501,10 @@ func (g *GenerateRequest) GetLogprobs() *int {
 	return nil
 }
 
+func (g *GenerateRequest) GetReturnTokenIDs() bool {
+	return g.ReturnTokenIDs
+}
+
 // Anthropic Messages API
 
 // AnthropicImageSource is the source payload for an "image" content block.
@@ -1399,8 +1515,17 @@ type AnthropicImageSource struct {
 	URL       string `json:"url,omitempty"`        // present for url sources
 }
 
+// imageBlock returns the chat completions form of the image; base64 sources become data URLs.
+func (s *AnthropicImageSource) imageBlock() ChatComplContentBlock {
+	url := s.URL
+	if s.Type == "base64" {
+		url = "data:" + s.MediaType + ";base64," + s.Data
+	}
+	return ChatComplContentBlock{Type: "image_url", ImageURL: &ChatComplURLBlock{Url: url}}
+}
+
 // AnthropicToolResultContent is the content field inside a "tool_result" block.
-// It can be a plain string or an array of text blocks.
+// It can be a plain string or an array of text and image blocks.
 type AnthropicToolResultContent struct {
 	Raw    string
 	Blocks []AnthropicContentBlock
@@ -1530,6 +1655,27 @@ type AnthropicTool struct {
 type AnthropicToolChoice struct {
 	Type string `json:"type"`
 	Name string `json:"name,omitempty"` // only for type "tool"
+	// DisableParallelToolUse limits the response to one tool call
+	DisableParallelToolUse bool `json:"-"`
+}
+
+// UnmarshalJSON reads disable_parallel_tool_use as a nullable Pydantic bool.
+func (t *AnthropicToolChoice) UnmarshalJSON(data []byte) error {
+	type alias AnthropicToolChoice
+	raw := struct {
+		alias
+		DisableParallelToolUse json.RawMessage `json:"disable_parallel_tool_use"`
+	}{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	disable, ok := PydanticBool(raw.DisableParallelToolUse)
+	if !ok {
+		return errors.New("tool_choice.disable_parallel_tool_use must be a boolean")
+	}
+	*t = AnthropicToolChoice(raw.alias)
+	t.DisableParallelToolUse = disable != nil && *disable
+	return nil
 }
 
 // MessagesRequest defines the structure of an Anthropic /v1/messages request.
@@ -1601,6 +1747,30 @@ func systemBlocksText(blocks []AnthropicContentBlock) string {
 	return b.String()
 }
 
+// toolResultMessages converts a "tool_result" block. A tool message carries text only,
+// so the images follow it in a user message, as in vLLM.
+func toolResultMessages(block AnthropicContentBlock) []Message {
+	msg := Message{Role: "tool", ToolCallID: block.ToolUseID}
+	if block.Content == nil {
+		return []Message{msg}
+	}
+	msg.Content = ChatComplContent{Raw: block.Content.PlainText()}
+
+	var images []ChatComplContentBlock
+	for _, b := range block.Content.Blocks {
+		if b.Type != "image" || b.Source == nil {
+			continue
+		}
+		if image := b.Source.imageBlock(); image.ImageURL.Url != "" {
+			images = append(images, image)
+		}
+	}
+	if len(images) == 0 {
+		return []Message{msg}
+	}
+	return []Message{msg, {Role: RoleUser, Content: ChatComplContent{Structured: images}}}
+}
+
 // ToChatCompletionsRequest converts this Anthropic Messages request to an
 // equivalent ChatCompletionsRequest for processing by the existing pipeline.
 //
@@ -1612,7 +1782,8 @@ func systemBlocksText(blocks []AnthropicContentBlock) string {
 //   - "text" block  -> ChatComplContentBlock{Type: "text"}
 //   - "image" block -> ChatComplContentBlock{Type: "image_url"} (base64 sources become data URLs)
 //   - "tool_use" block (assistant) -> Message.ToolCalls entry
-//   - "tool_result" block (user) -> separate Message{Role: "tool", ToolCallID: ...}
+//   - "tool_result" block (user) -> separate Message{Role: "tool", ToolCallID: ...}, followed by
+//     a user message with its images; both precede the message's other blocks, as in vLLM
 //   - AnthropicTool -> Tool with function.parameters = input_schema
 func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 	msgs := make([]Message, 0, len(m.Messages)+1)
@@ -1645,7 +1816,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 
 		var contentBlocks []ChatComplContentBlock
 		var toolCalls []ToolCall
-		var toolResults []AnthropicContentBlock
+		var toolResults []Message
 
 		for _, b := range am.Content.Blocks {
 			switch b.Type {
@@ -1656,16 +1827,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 				})
 			case "image":
 				if b.Source != nil {
-					var url string
-					if b.Source.Type == "base64" {
-						url = "data:" + b.Source.MediaType + ";base64," + b.Source.Data
-					} else {
-						url = b.Source.URL
-					}
-					contentBlocks = append(contentBlocks, ChatComplContentBlock{
-						Type:     "image_url",
-						ImageURL: &ChatComplURLBlock{Url: url},
-					})
+					contentBlocks = append(contentBlocks, b.Source.imageBlock())
 				}
 			case ContentTypeToolUse:
 				var args []byte
@@ -1685,11 +1847,16 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 					},
 				})
 			case "tool_result":
-				toolResults = append(toolResults, b)
+				toolResults = append(toolResults, toolResultMessages(b)...)
 			default:
 				// unknown block types (e.g. "document", "thinking") are skipped to
 				// allow forward compatibility with new Anthropic block types
 			}
+		}
+
+		if am.Role == RoleUser {
+			msgs = append(msgs, toolResults...)
+			toolResults = nil
 		}
 
 		// Emit the message itself when it carries content or tool calls.
@@ -1700,19 +1867,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 			}
 			msgs = append(msgs, msg)
 		}
-
-		// Each tool_result block becomes a separate "tool" role message.
-		for _, tr := range toolResults {
-			var content string
-			if tr.Content != nil {
-				content = tr.Content.PlainText()
-			}
-			msgs = append(msgs, Message{
-				Role:       "tool",
-				Content:    ChatComplContent{Raw: content},
-				ToolCallID: tr.ToolUseID,
-			})
-		}
+		msgs = append(msgs, toolResults...)
 	}
 
 	// Convert Anthropic tools to OpenAI format (input_schema -> parameters).
@@ -1732,7 +1887,9 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 	}
 
 	var toolChoice ToolChoice
+	var parallelToolCalls *bool
 	if m.ToolChoice != nil {
+		parallelToolCalls = new(!m.ToolChoice.DisableParallelToolUse)
 		switch m.ToolChoice.Type {
 		case "any":
 			toolChoice = NewToolChoiceRequired()
@@ -1753,6 +1910,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 		MaxCompletionTokens: m.MaxTokens,
 		Tools:               tools,
 		ToolChoice:          toolChoice,
+		ParallelToolCalls:   parallelToolCalls,
 	}
 }
 

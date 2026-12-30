@@ -27,6 +27,7 @@ import (
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
@@ -64,6 +65,9 @@ type Engine interface {
 	// QueueFullStatus is the HTTP status of a request rejected because the
 	// waiting queue is full.
 	QueueFullStatus() int
+	// QueuesKVTransfer reports whether a request waits in the waiting queue,
+	// rather than on a worker, while its KV blocks arrive from a remote prefill.
+	QueuesKVTransfer() bool
 	// NewMetricsAdapter builds the engine's own metrics adapter, registering
 	// its collectors on registry. ctx must match the one passed to
 	// metrics.NewMetricsBus.
@@ -72,6 +76,9 @@ type Engine interface {
 	// NewKVEventEncoder builds the encoder that turns the block cache's
 	// engine-independent events into this engine's KV-event wire format.
 	NewKVEventEncoder(config common.Configuration) (kvcache.EventEncoder, error)
+	// NewRequestTracer builds the tracer that exports this engine's span for
+	// each finished request, or returns nil when config does not enable it.
+	NewRequestTracer(config common.Configuration) (tracing.RequestTracer, error)
 	// NewFakeMetrics returns a zero-valued FakeMetrics for this engine so
 	// POST /admin/config can enable fake metrics at runtime when the process
 	// was started without --fake-metrics. Engines that do not support fake

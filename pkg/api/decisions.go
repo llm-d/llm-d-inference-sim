@@ -69,13 +69,13 @@ type DecisionUsage struct {
 }
 
 type SystemOneAnswer struct {
-	Type          string             `json:"type"`
-	Noul          *float64           `json:"noul,omitempty"`
-	Choice        *string            `json:"choice,omitempty"`
-	Score         *float64           `json:"score,omitempty"`
-	Confidence    *float64           `json:"confidence,omitempty"`
-	Legend        map[string]string  `json:"legend,omitempty"`
-	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Type          string                     `json:"type"`
+	Noul          *float64                   `json:"noul,omitempty"`
+	Choice        *string                    `json:"choice,omitempty"`
+	Score         *float64                   `json:"score,omitempty"`
+	Confidence    *float64                   `json:"confidence,omitempty"`
+	Legend        map[string]json.RawMessage `json:"legend,omitempty"`
+	Probabilities map[string]float64         `json:"probabilities,omitempty"`
 }
 
 type DecisionDiagnostics struct {

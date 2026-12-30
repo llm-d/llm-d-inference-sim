@@ -22,12 +22,17 @@ import (
 )
 
 // StartHTTPServer starts the HTTP server on the given listener and blocks until it exits.
-// Intended for use in tests with a custom listener. Shutdown is driven by closing the listener.
+// Intended for use in tests with a custom listener. The server shuts down when ctx is done,
+// as in Start, or when the listener is closed.
 // transport adds the active engine's own routes on top of the common ones.
 func (c *Communication) StartHTTPServer(ctx context.Context, listener net.Listener, transport Transport) error {
-	_, errCh, err := c.startHTTPServer(ctx, listener, transport)
+	server, errCh, err := c.startHTTPServer(ctx, listener, transport)
 	if err != nil {
 		return err
 	}
+	go func() {
+		<-ctx.Done()
+		server.Shutdown() //nolint:errcheck
+	}()
 	return <-errCh
 }

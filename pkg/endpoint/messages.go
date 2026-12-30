@@ -37,6 +37,13 @@ type MessagesRequest struct {
 	body []byte              // the body as the client sent it, for rendering
 }
 
+// AcceptsStreamFailure returns false: mid-stream failures are injected into
+// chat and text completions only, not into the chat completion that a
+// /v1/messages request is converted to.
+func (m *MessagesRequest) AcceptsStreamFailure() bool {
+	return false
+}
+
 // Unmarshal parses the Anthropic Messages API body and converts it to a
 // ChatCompletionsRequest for the existing processing pipeline.
 func (m *MessagesRequest) Unmarshal(data []byte) error {

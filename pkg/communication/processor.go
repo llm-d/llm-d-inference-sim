@@ -42,8 +42,8 @@ type Processor interface {
 	Stop()
 	// MetricsRegistry returns the simulator's Prometheus registry.
 	MetricsRegistry() *prometheus.Registry
-	// LoadLoraAdaptor loads a LoRA adapter described by body.
-	LoadLoraAdaptor(body []byte) *api.Error
-	// UnloadLoraAdaptor unloads a LoRA adapter described by body.
-	UnloadLoraAdaptor(body []byte) *api.Error
+	// LoadLoraAdaptor loads a LoRA adapter described by body and returns the success message.
+	LoadLoraAdaptor(body []byte) (string, *api.Error)
+	// UnloadLoraAdaptor unloads a LoRA adapter described by body and returns the success message.
+	UnloadLoraAdaptor(body []byte) (string, *api.Error)
 }

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -110,6 +111,22 @@ var _ = Describe("ApplyAdminUpdate", func() {
 		Expect(next.FailureTypes).To(Equal([]string{FailureTypeServerError, FailureTypeModelNotFound}))
 		Expect(next.FailureInjectionRate).To(Equal(10))
 		Expect(base.FailureTypes).To(Equal([]string{FailureTypeRateLimit}))
+	})
+
+	It("updates the stream failure fields", func() {
+		next, _, _, err := base.Update([]byte(`{"stream-failure-injection-rate": 30, "stream-failure-types": ["stall"], ` +
+			`"stream-failure-after-tokens": 4, "stream-failure-after-tokens-max": 6}`))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(next.StreamFailureInjectionRate).To(Equal(30))
+		Expect(next.StreamFailureTypes).To(Equal([]string{StreamFailureTypeStall}))
+		Expect(next.StreamFailureAfterTokens).To(Equal(4))
+		Expect(next.StreamFailureAfterTokensMax).To(Equal(6))
+		Expect(next.FailureInjectionRate).To(Equal(10))
+	})
+
+	It("rejects an invalid stream failure type", func() {
+		_, _, _, err := base.Update([]byte(`{"stream-failure-types": ["drop"]}`))
+		Expect(err).To(MatchError(ContainSubstring("invalid stream failure type 'drop'")))
 	})
 
 	It("updates both fields at once", func() {
@@ -243,6 +260,8 @@ var _ = Describe("ApplyAdminUpdate", func() {
 			`{"failure-injection-rate": 0, "prefill-overhead": "1ms"}`, true),
 		Entry("time-to-generate-image -> true",
 			`{"time-to-generate-image": "500ms"}`, true),
+		Entry("encode-time-per-token -> true",
+			`{"latencies": {"encode-time-per-token": "30us"}}`, true),
 		Entry("time-to-generate-image-std-dev -> true",
 			`{"time-to-generate-image": "500ms", "time-to-generate-image-std-dev": "50ms"}`, true),
 	)
@@ -541,8 +560,13 @@ var _ = Describe("admin struct tags", func() {
 			"latency-calculator":                "latency",
 			"time-to-generate-image":            "latency",
 			"time-to-generate-image-std-dev":    "latency",
+			"encode-time-per-token":             "latency",
 			"failure-injection-rate":            "",
 			"failure-types":                     "",
+			"stream-failure-injection-rate":     "",
+			"stream-failure-types":              "",
+			"stream-failure-after-tokens":       "",
+			"stream-failure-after-tokens-max":   "",
 			"fake-metrics":                      "",
 			"image-emission-rate":               "",
 			"max-n-sequences":                   "",
@@ -907,4 +931,22 @@ var _ = Describe("DeclareConfigIntField", func() {
 		raw["context-length"] = "wide"
 		Expect(declare()).NotTo(Succeed())
 	})
+})
+
+var _ = Describe("the -v shorthand", func() {
+	const configFile = "../../manifests/basic-config.yaml"
+
+	DescribeTable("is not taken for a value of the flag before it",
+		func(verbosity ...string) {
+			config, err := parseArgs(slices.Concat([]string{"cmd", "--config", configFile}, verbosity,
+				[]string{"--served-model-name", "alias"}, verbosity))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.Model).To(Equal("Qwen/Qwen2-VL-2B-Instruct"))
+			Expect(config.ServedModelNames).To(Equal([]string{"alias"}))
+		},
+		Entry("long form", "--v=2"),
+		Entry("with an equals sign", "-v=2"),
+		Entry("without a separator", "-v2"),
+		Entry("with a separate value", "-v", "2"),
+	)
 })

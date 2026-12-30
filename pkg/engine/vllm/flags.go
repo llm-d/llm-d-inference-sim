@@ -19,6 +19,8 @@ package vllm
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -71,6 +73,64 @@ var kvCacheLegacyFlatKeys = []string{
 	"kv-event-flush-interval", "kv-event-delay", "kv-event-drop-rate",
 }
 
+// kvEventsConfig holds the fields of vLLM's KVEventsConfig
+// (vllm/config/kv_events.py).
+type kvEventsConfig struct {
+	EnableKVCacheEvents bool   `json:"enable_kv_cache_events"`
+	Publisher           string `json:"publisher"`
+	Endpoint            string `json:"endpoint"`
+	ReplayEndpoint      string `json:"replay_endpoint"`
+	BufferSteps         int    `json:"buffer_steps"`
+	HWM                 int    `json:"hwm"`
+	MaxQueueSize        int    `json:"max_queue_size"`
+	Topic               string `json:"topic"`
+}
+
+// newKVEventsConfig returns vLLM's defaults. An unset publisher means "zmq"
+// when the events are enabled, and has no effect when they are not.
+func newKVEventsConfig() *kvEventsConfig {
+	return &kvEventsConfig{Publisher: "zmq", Endpoint: "tcp://*:5557", BufferSteps: 10000}
+}
+
+// Apply implements common.KVEventsConfig.
+func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
+	if c.Publisher != "zmq" && c.Publisher != "null" {
+		return fmt.Errorf("publisher must be \"zmq\" or \"null\", got %q", c.Publisher)
+	}
+	if c.BufferSteps < 1 {
+		return errors.New("buffer_steps must be at least 1")
+	}
+	if !c.EnableKVCacheEvents || c.Publisher == "null" {
+		// An empty ZMQEndpoint turns the publisher off.
+		kv.ZMQEndpoint = ""
+		kv.KVEventsReplayEndpoint = ""
+		return nil
+	}
+	if c.Endpoint == "" {
+		return errors.New("endpoint must not be empty with the zmq publisher")
+	}
+	kv.ZMQEndpoint = c.Endpoint
+	kv.ZMQTopic = c.Topic
+	kv.KVEventsReplayEndpoint = c.ReplayEndpoint
+	kv.KVEventsReplayQueueSize = c.BufferSteps
+	return nil
+}
+
+// deprecatedKVEventsKeys returns the settings kv-events-config replaces that the
+// command line or the config file sets, in either layout of the file.
+func deprecatedKVEventsKeys(rawYAML map[string]any) []string {
+	kvcache, _ := rawYAML["kvcache"].(map[string]any)
+	var keys []string
+	for _, key := range []string{"zmq-endpoint", "zmq-topic", "kv-events-replay-endpoint", "kv-events-replay-queue-size"} {
+		_, flat := rawYAML[key]
+		_, nested := kvcache[key]
+		if flat || nested || common.GetParamValueFromArgs(key) != nil {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // BindFlags registers the vLLM-specific CLI flags on f and builds the config
 // groups whose wire format this engine owns. The YAML is read before the flags
 // that bind to it are registered, so each flag's pflag default reflects the
@@ -82,6 +142,14 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 	// os.Args.
 	loraModuleNames := common.GetParamValueFromArgs("lora-modules")
 	fakeMetricsStrings := common.GetParamValueFromArgs("fake-metrics")
+	// kv-events-config is pre-scanned too, so that it is applied before the
+	// flags it maps onto are registered and an explicit one still overrides it.
+	kvEventsConfigValues := common.KVEventsConfigFromArgs()
+
+	if keys := deprecatedKVEventsKeys(rawYAML); keys != nil {
+		cfg.Warnings = append(cfg.Warnings, "Deprecated settings in use: "+strings.Join(keys, ", ")+
+			". Use "+common.KVEventsConfigParam+" instead.")
+	}
 
 	if err := unmarshalYAMLGroups(cfg, rawYAML); err != nil {
 		return err
@@ -90,6 +158,9 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		return err
 	}
 	delete(rawYAML, "enable-reasoning-parser")
+	if err := common.ApplyKVEventsConfig(&cfg.KVCache, kvEventsConfigValues, rawYAML, newKVEventsConfig()); err != nil {
+		return err
+	}
 
 	registerFlags(f, cfg)
 
@@ -144,6 +215,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 		"strict", "Validate OpenAI completion requests against vLLM-compatible constraints", "Disable strict request validation")
 	common.AddToggle(f, &cfg.EnableReasoningParser,
 		"enable-reasoning-parser", "Include reasoning token details in chat completion usage", "Omit reasoning token details from chat completion usage")
+	common.AddToggle(f, &cfg.EnablePromptTokenIDs,
+		"enable-prompt-token-ids", "Use a chat completion's kv_transfer_params.prompt_token_ids as its prompt",
+		"Render a chat completion's messages even when it carries kv_transfer_params.prompt_token_ids")
 	f.IntVar(&cfg.Lora.MaxLoras, "max-loras", cfg.Lora.MaxLoras, "Maximum number of LoRAs in a single batch")
 	f.IntVar(&cfg.Lora.MaxCPULoras, "max-cpu-loras", cfg.Lora.MaxCPULoras, "Maximum number of LoRAs to store in CPU memory")
 
@@ -167,12 +241,15 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.Float64Var(&cfg.KVCache.KVEventDropRate, "kv-event-drop-rate", cfg.KVCache.KVEventDropRate, "Probability [0, 1] of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by --seed)")
 
 	common.AddToggle(f, &cfg.EnableSleepMode, "enable-sleep-mode", "Enable sleep mode", "Disable sleep mode")
+	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint, "OTLP/gRPC endpoint to export request trace spans to (empty disables)")
 
 	f.DurationVar(&cfg.FakeMetricsRefreshInterval, "fake-metrics-refresh-interval", cfg.FakeMetricsRefreshInterval,
 		"Defines how often function-based fake metrics are recalculated, defaults to 100ms")
 
 	common.AddToggle(f, &cfg.MMEncoderOnly,
 		"mm-encoder-only", "Skip the language component of the model", "Don't skip the language component of the model")
+	f.IntVar(&cfg.EncoderCacheSize, "encoder-cache-size", cfg.EncoderCacheSize,
+		"Size of the simulated multimodal encoder cache in encoder embeddings, used with --mm-encoder-only (0 disables the cache)")
 
 	// Accepted for vLLM command-line compatibility and ignored: nothing in the
 	// simulator reads them back, so they bind to one throwaway sink per type
@@ -186,6 +263,7 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 		"enforce-eager", "Always use eager-mode PyTorch, ignored", "Don't always use eager-mode PyTorch, ignored")
 	common.AddToggle(f, &dummyBool,
 		"enable-prefix-caching", "Enable prefix caching, ignored", "Disable prefix caching, ignored")
+	f.StringVar(&dummyString, "collect-detailed-traces", "", "Modules to collect detailed traces for, ignored")
 	f.IntVar(&dummyInt, "tensor-parallel-size", 0, "Number of tensor parallel replicas, ignored")
 
 	// Declared only so they appear in --help; BindFlags pre-scans their values.
@@ -196,6 +274,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.Var(&dummyMultiString, "fake-metrics", "A set of metrics to report to Prometheus instead of the real metrics")
 	f.Lookup("fake-metrics").NoOptDefVal = dummy
 	f.Lookup("fake-metrics").DefValue = ""
+	f.StringVar(&dummyString, common.KVEventsConfigParam, "",
+		"KV-cache event publisher settings as JSON, as vLLM's --kv-events-config: endpoint, topic, replay_endpoint "+
+			"and buffer_steps set zmq-endpoint, zmq-topic, kv-events-replay-endpoint and kv-events-replay-queue-size")
 }
 
 // unmarshalYAMLGroups builds the config groups whose YAML wire format this
@@ -257,16 +338,28 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 	// leave fake metrics unset, so it is claimed even though nothing was read.
 	delete(rawYAML, "fake-metrics")
 
-	// Two settings with no group of their own, whose flags this engine registers
+	// Settings with no group of their own, whose flags this engine registers
 	// and whose behavior it implements: sleep mode needs this engine's dev-mode
-	// env var and its /sleep routes, and the encoder-only mode is vLLM's spelling
-	// for skipping the language component.
+	// env var and its /sleep routes, the encoder-only mode is vLLM's spelling
+	// for skipping the language component, forwarded prompt ids are a vLLM
+	// kv_transfer_params field, and the exported trace span is vLLM's.
 	if err := claimBool(rawYAML, "enable-sleep-mode", &cfg.EnableSleepMode); err != nil {
 		return err
 	}
 	if err := claimBool(rawYAML, "mm-encoder-only", &cfg.MMEncoderOnly); err != nil {
 		return err
 	}
+	if err := claimBool(rawYAML, "enable-prompt-token-ids", &cfg.EnablePromptTokenIDs); err != nil {
+		return err
+	}
+	if err := common.UnmarshalYAMLKey(rawYAML, "otlp-traces-endpoint", &cfg.OTLPTracesEndpoint); err != nil {
+		return err
+	}
+	delete(rawYAML, "otlp-traces-endpoint")
+	if err := common.UnmarshalYAMLKey(rawYAML, "encoder-cache-size", &cfg.EncoderCacheSize); err != nil {
+		return err
+	}
+	delete(rawYAML, "encoder-cache-size")
 
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
 // sglang frames an error by three separate helpers, one per API family, and no
@@ -53,6 +54,9 @@ var _ = Describe("error bodies", func() {
 		// The Anthropic envelope, which has no field for the param or the status.
 		Entry("the Messages API", api.ErrorRouteMessages, badRequest,
 			`{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`),
+		Entry("/generate", api.ErrorRouteNative, badRequest, `{"error":{"message":"bad request"}}`),
+		Entry("/generate, on a 503", api.ErrorRouteNative, unavailable,
+			`{"object":"error","message":"queue is full","type":"503","param":null,"code":503}`),
 	)
 
 	DescribeTable("should frame a streaming frame",
@@ -71,6 +75,12 @@ var _ = Describe("error bodies", func() {
 			`{"error":{"message":"bad request","type":"BadRequestError","param":null,"code":400}}`),
 		Entry("the Messages API", api.ErrorRouteMessages, badRequest,
 			`{"type":"error","error":{"type":"invalid_request_error","message":"bad request"}}`),
+		Entry("/generate", api.ErrorRouteNative, badRequest,
+			`{"error":{"message":"bad request","type":"invalid_request_error","code":400,"retryable":false}}`),
+		// The scheduler's abort is an output event, not an error frame.
+		Entry("/generate, on a 503", api.ErrorRouteNative, unavailable,
+			`{"text":"","output_ids":[],"meta_info":{"finish_reason":`+
+				`{"type":"abort","message":"queue is full","status_code":503,"err_type":null}}}`),
 	)
 
 	// On /v1/messages the type is drawn from Anthropic's own vocabulary rather
@@ -116,6 +126,9 @@ var _ = Describe("full waiting queue", func() {
 		Entry("a 503 on the Messages API", 503, api.ErrorRouteMessages, false),
 		Entry("a 400 on an OpenAI-shaped route", 400, api.ErrorRouteDefault, false),
 		Entry("a 500 on an OpenAI-shaped route", 500, api.ErrorRouteDefault, false),
+		Entry("a 503 on /generate", 503, api.ErrorRouteNative, true),
+		Entry("a 400 on /generate", 400, api.ErrorRouteNative, true),
+		Entry("a 500 on /generate", 500, api.ErrorRouteNative, false),
 	)
 })
 
@@ -148,6 +161,13 @@ var _ = Describe("choice decoration", func() {
 	It("should set matched_stop to null on a text choice", func() {
 		choice := api.CreateTextRespChoice(api.CreateBaseResponseChoice(0, nil), "hello")
 		Expect(New().DecorateTextChoice(choice).MatchedStop).To(MatchJSON("null"))
+	})
+})
+
+var _ = Describe("forwarded prompt token ids", func() {
+	It("should be ignored, since sglang has no kv_transfer_params", func() {
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{})).To(BeFalse())
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{EnablePromptTokenIDs: true})).To(BeFalse())
 	})
 })
 
@@ -185,4 +205,16 @@ var _ = Describe("chat return_token_ids", func() {
 	It("should be off", func() {
 		Expect(New().ChatReturnTokenIDs()).To(BeFalse())
 	})
+})
+
+// sglang does not read X-Request-Id.
+var _ = Describe("request ID header", func() {
+	DescribeTable("should be read without --enable-request-id-headers",
+		func(route api.ErrorRoute, expected bool) {
+			Expect(New().ReadsRequestIDHeader(route)).To(Equal(expected))
+		},
+		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, false),
+		Entry("the Messages API", api.ErrorRouteMessages, false),
+		Entry("the Responses API", api.ErrorRouteResponses, false),
+	)
 })

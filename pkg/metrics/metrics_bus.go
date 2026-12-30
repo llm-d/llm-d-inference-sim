@@ -246,18 +246,28 @@ type RequestDequeued struct{}
 type RequestRunning struct {
 }
 
-// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds.
+// PrefillStarted fires at the start of simulated prefill. Drives sglang:queue_time_seconds
+// (QueueTime) and vLLM's external_prefix_cache counters (RemotePrefillTokens).
 type PrefillStarted struct {
 	QueueTime float64 // seconds in the waiting queue, zero for a directly dispatched request
+	// RemotePrefillTokens is the number of prompt tokens transferred from a
+	// remote prefill instance, zero without a remote prefill.
+	RemotePrefillTokens int
 }
 
 // PrefillEnded fires after the simulated prefill delay. Drives
-// request_prefill_time_seconds (PrefillDuration) and
-// time_to_first_token_seconds (TimeToFirstToken).
+// request_prefill_time_seconds (PrefillDuration),
+// time_to_first_token_seconds (TimeToFirstToken) and, as in vLLM, the
+// vllm: prompt-token counters and the first token of generation_tokens_total.
 type PrefillEnded struct {
-	PrefillDuration  float64 // seconds
-	TimeToFirstToken float64 // seconds since the request arrived, queue time included
-	IsStreaming      bool
+	PromptTokens int
+	// CachedPromptTokens and DoRemotePrefill are as in RequestSucceeded.
+	CachedPromptTokens int
+	DoRemotePrefill    bool
+	GenerationTokens   int     // 1, or 0 for an empty response
+	PrefillDuration    float64 // seconds
+	TimeToFirstToken   float64 // seconds since the request arrived, queue time included
+	IsStreaming        bool
 }
 
 // DecodeStarted fires before the per-token generation loop. State marker.
@@ -297,8 +307,12 @@ type RequestSucceeded struct {
 	CachedPromptTokens int
 	// DoRemotePrefill is true when a remote prefill instance computed the
 	// prompt, so the tokens beyond CachedPromptTokens were transferred.
-	DoRemotePrefill    bool
-	GenerationTokens   int
+	DoRemotePrefill  bool
+	GenerationTokens int
+	// UnreportedTokens is the part of GenerationTokens that no PrefillEnded or
+	// TokenGenerated event stood for: the name, id and type of each tool call,
+	// and the first token of each tool call after the first.
+	UnreportedTokens   int
 	GenTokensPerChoice []int
 	MaxTokens          *int64 // limit the request ran with: max_tokens capped by the context window, or what is left of it
 	FinishReason       string

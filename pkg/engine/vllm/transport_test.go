@@ -21,10 +21,21 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 )
+
+var _ = Describe("gRPC services", func() {
+	It("should serve vllm.Inference next to VllmEngine", func() {
+		server := grpc.NewServer()
+		Expect(Engine{}.BindGRPC(server, &communication.Communication{})).To(BeTrue())
+		Expect(server.GetServiceInfo()).To(HaveKey("vllm.Inference"))
+		Expect(server.GetServiceInfo()).To(HaveKey("vllm.grpc.engine.VllmEngine"))
+	})
+})
 
 // vLLM frames an error the same way everywhere except the Messages API, where it
 // answers in the Anthropic envelope with Anthropic's error types. The OpenAI
@@ -114,6 +125,13 @@ var _ = Describe("chat tool-call finish reason", func() {
 	})
 })
 
+var _ = Describe("forwarded prompt token ids", func() {
+	It("should be used as the prompt only with --enable-prompt-token-ids", func() {
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{})).To(BeFalse())
+		Expect(New().ForwardedPromptTokenIDs(&common.Configuration{EnablePromptTokenIDs: true})).To(BeTrue())
+	})
+})
+
 var _ = Describe("messages count_tokens decoration", func() {
 	It("should add context_management with the original input tokens", func() {
 		resp := New().DecorateMessagesCountTokens(api.MessagesCountTokensResponse{InputTokens: 7})
@@ -150,4 +168,16 @@ var _ = Describe("chat return_token_ids", func() {
 	It("should be on", func() {
 		Expect(New().ChatReturnTokenIDs()).To(BeTrue())
 	})
+})
+
+// vLLM takes the ID of a Responses API request from its body alone.
+var _ = Describe("request ID header", func() {
+	DescribeTable("should be read without --enable-request-id-headers",
+		func(route api.ErrorRoute, expected bool) {
+			Expect(New().ReadsRequestIDHeader(route)).To(Equal(expected))
+		},
+		Entry("an OpenAI-shaped route", api.ErrorRouteDefault, true),
+		Entry("the Messages API", api.ErrorRouteMessages, true),
+		Entry("the Responses API", api.ErrorRouteResponses, false),
+	)
 })

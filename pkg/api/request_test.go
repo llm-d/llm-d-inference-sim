@@ -576,3 +576,53 @@ var _ = Describe("MessagesRequest system", func() {
 		Expect(msgs[0].Role).To(Equal("user"))
 	})
 })
+
+var _ = Describe("MessagesRequest tool_result", func() {
+	convertAs := func(role, content string) []Message {
+		var req MessagesRequest
+		Expect(json.Unmarshal([]byte(`{"messages":[{"role":"`+role+`","content":[`+content+`]}]}`), &req)).To(Succeed())
+		return req.ToChatCompletionsRequest().Messages
+	}
+	convert := func(content string) []Message { return convertAs(RoleUser, content) }
+	image := func(url string) ChatComplContentBlock {
+		return ChatComplContentBlock{Type: "image_url", ImageURL: &ChatComplURLBlock{Url: url}}
+	}
+	text := ChatComplContent{Structured: []ChatComplContentBlock{{Type: ContentTypeText, Text: "next"}}}
+
+	It("should come before the rest of the user message", func() {
+		msgs := convert(`{"type":"tool_result","tool_use_id":"t1","content":"Sunny"},` +
+			`{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"7C"}]},` +
+			`{"type":"text","text":"next"}`)
+		Expect(msgs).To(Equal([]Message{
+			{Role: "tool", ToolCallID: "t1", Content: ChatComplContent{Raw: "Sunny"}},
+			{Role: "tool", ToolCallID: "t2", Content: ChatComplContent{Raw: "7C"}},
+			{Role: RoleUser, Content: text},
+		}))
+	})
+
+	It("should keep its images in a user message after the tool message", func() {
+		msgs := convert(`{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a cat"},` +
+			`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}},` +
+			`{"type":"image","source":{"type":"url","url":"https://example.com/cat.png"}}]},` +
+			`{"type":"text","text":"next"}`)
+		Expect(msgs).To(Equal([]Message{
+			{Role: "tool", ToolCallID: "t1", Content: ChatComplContent{Raw: "a cat"}},
+			{Role: RoleUser, Content: ChatComplContent{Structured: []ChatComplContentBlock{
+				image("data:image/png;base64,aGk="), image("https://example.com/cat.png")}}},
+			{Role: RoleUser, Content: text},
+		}))
+	})
+
+	It("should skip an image without a URL", func() {
+		msgs := convert(`{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"url"}}]}`)
+		Expect(msgs).To(Equal([]Message{{Role: "tool", ToolCallID: "t1"}}))
+	})
+
+	It("should stay behind the tool call of the same assistant message", func() {
+		msgs := convertAs("assistant", `{"type":"tool_use","id":"t1","name":"f","input":{}},`+
+			`{"type":"tool_result","tool_use_id":"t1","content":"Sunny"}`)
+		Expect(msgs).To(HaveLen(2))
+		Expect(msgs[0].ToolCalls).To(HaveLen(1))
+		Expect(msgs[1]).To(Equal(Message{Role: "tool", ToolCallID: "t1", Content: ChatComplContent{Raw: "Sunny"}}))
+	})
+})

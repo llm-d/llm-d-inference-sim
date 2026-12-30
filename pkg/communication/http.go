@@ -39,6 +39,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 )
 
@@ -72,6 +73,10 @@ const (
 	messagesRenderRoute = messagesRoute + "/render"
 )
 
+// nativeRouteKey is the user value that marks a request on a route of the
+// engine's own API, whose path only the engine knows.
+type nativeRouteKey struct{}
+
 // chatCompletionsRoute is the only route whose responses carry a reasoning
 // prefix, so it is also the only one that reads X-Reasoning-Percentage.
 const chatCompletionsRoute = "/v1/chat/completions"
@@ -81,6 +86,22 @@ const chatCompletionsRoute = "/v1/chat/completions"
 // transport adds the active engine's own routes on top of the common ones registered here.
 func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listener, transport Transport) (*fasthttp.Server, <-chan error, error) {
 	// Held for the lifetime of the server: error bodies are framed by the engine.
+	c.transport = transport
+
+	var handler fasthttp.RequestHandler
+	if c.ranks != nil {
+		handler = c.rankDispatcher(transport)
+	} else {
+		handler = c.routes(transport)
+	}
+	if c.runtime.Config().LogHTTP {
+		handler = c.logHTTPMiddleware(handler)
+	}
+	return c.serveHTTP(ctx, listener, handler)
+}
+
+// routes returns the handler of c's own routes, with transport's added.
+func (c *Communication) routes(transport Transport) fasthttp.RequestHandler {
 	c.transport = transport
 
 	r := fasthttprouter.New()
@@ -111,12 +132,11 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	r.POST("/admin/config", c.HandlePostAdminConfig)
 
 	transport.BindHTTP(r, c)
+	return r.Handler
+}
 
-	handler := r.Handler
-	if c.runtime.Config().LogHTTP {
-		handler = c.logHTTPMiddleware(handler)
-	}
-
+func (c *Communication) serveHTTP(ctx context.Context, listener net.Listener,
+	handler fasthttp.RequestHandler) (*fasthttp.Server, <-chan error, error) {
 	server := &fasthttp.Server{
 		ErrorHandler:       c.HandleError,
 		Handler:            handler,
@@ -142,9 +162,10 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 	return server, errCh, nil
 }
 
-// getRequestID retrieves the request ID from the X-Request-Id header or generates a new one if not present
+// getRequestID retrieves the request ID from the X-Request-Id header, if the engine or
+// --enable-request-id-headers has it read, or generates a new one
 func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
-	if c.runtime.Config().EnableRequestIDHeaders {
+	if c.runtime.Config().EnableRequestIDHeaders || c.transport.ReadsRequestIDHeader(errorRoute(ctx)) {
 		requestID := string(ctx.Request.Header.Peek(RequestIDHeader))
 		if requestID != "" {
 			return requestID
@@ -181,21 +202,25 @@ func (c *Communication) HandleGenerate(ctx *fasthttp.RequestCtx) {
 	c.handleHTTP(&endpoint.GenerateRequest{}, &generateHTTPRespBuilder{}, ctx)
 }
 
+// HandleSingleOutputRequest handles a request to a generation route of the
+// engine's own API that returns one output. output builds the response body, or
+// the body of each event of a stream: it gets the tokens generated since the
+// last event, nil if there are none, and the finish reason once there is one.
+// Errors are framed as api.ErrorRouteNative.
+func (c *Communication) HandleSingleOutputRequest(req endpoint.Request,
+	output func(endpoint.ResponseContext, *api.Tokenized, *string) any, ctx *fasthttp.RequestCtx) {
+	ctx.SetUserValue(nativeRouteKey{}, true)
+	c.handleHTTP(req, &singleOutputHTTPRespBuilder{output: output}, ctx)
+}
+
 // DecisionHandler shares request execution while the engine owns the response format.
-func (c *Communication) DecisionHandler(protocol endpoint.DecisionProtocol,
-	build func(*endpoint.DecisionRequest, string, api.OpenAIDecisionUsage) any,
+func (c *Communication) DecisionHandler(newProtocol func() endpoint.DecisionProtocol,
 	parseError func(*fasthttp.RequestCtx, error) bool,
 ) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		req := &endpoint.DecisionRequest{Protocol: protocol, DefaultModel: c.Config().DisplayModelName}
-		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, build: build, parseError: parseError}, ctx)
+		req := &endpoint.DecisionRequest{Protocol: newProtocol(), DefaultModel: c.Config().DisplayModelName}
+		c.handleHTTP(req, &decisionHTTPRespBuilder{request: req, parseError: parseError}, ctx)
 	}
-}
-
-func (c *Communication) HandleDecisions(ctx *fasthttp.RequestCtx) {
-	c.DecisionHandler(endpoint.DecisionsProtocol, func(req *endpoint.DecisionRequest, model string, usage api.OpenAIDecisionUsage) any {
-		return api.DecisionsResponse{Model: model, Answers: req.DecisionAnswers(), Usage: usage}
-	}, nil)(ctx)
 }
 
 // HandleChatCompletionsRender http handler for /v1/chat/completions/render
@@ -353,6 +378,9 @@ func (c *Communication) addResponseHeaders(ctx *fasthttp.RequestCtx, requestID s
 	if cfg.EnableRequestIDHeaders {
 		ctx.Response.Header.Add(RequestIDHeader, requestID)
 	}
+	if cfg.DPSinglePort {
+		ctx.Response.Header.Add(ServedDataParallelRankHeader, strconv.Itoa(cfg.Rank))
+	}
 }
 
 func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBuilder, ctx *fasthttp.RequestCtx) {
@@ -375,6 +403,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		}
 	}
 
+	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs(c.runtime.Config()))
 	if err := req.Unmarshal(ctx.Request.Body()); err != nil {
 		if decision, ok := respBuilder.(*decisionHTTPRespBuilder); ok &&
 			decision.parseError != nil && decision.parseError(ctx, err) {
@@ -388,6 +417,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 
 	requestID := c.getRequestID(ctx)
 	req.SetRequestID(requestID)
+	req.SetTraceContext(tracing.ExtractContext(&ctx.Request.Header))
 
 	// Check for X-Return-Error header - deterministic error trigger
 	if errCodeStr := string(ctx.Request.Header.Peek(XReturnErrorHeader)); errCodeStr != "" {
@@ -440,15 +470,33 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	defer func() {
 		if !handedOff {
 			abort()
+			releaseStreamFailure(req.StreamFailure())
 		}
 	}()
-	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(path)) && setsEmptyModel(ctx.Request.Body()) {
+	if value := string(ctx.Request.Header.Peek(XStreamFailureHeader)); value != "" && req.IsStream() &&
+		req.AcceptsStreamFailure() {
+		if errToSend := applyStreamFailureHeader(req, value); errToSend != nil {
+			c.sendError(ctx, errToSend, false)
+			return
+		}
+	}
+	if req.GetModel() == "" && c.transport.EmptyModelNotFound(errorRoute(ctx)) && setsEmptyModel(ctx.Request.Body()) {
 		errToSend := api.NewError("The model `` does not exist.", fasthttp.StatusNotFound, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	if text, ok := req.(*endpoint.TextCompletionsParsedRequest); ok && text.IsEchoOnly() && !c.transport.AcceptsEchoOnly() {
+		errToSend := api.NewError(common.InvalidMaxTokensErrMsg, fasthttp.StatusBadRequest, nil)
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
+		if route := errorRoute(ctx); !errInjected && req.IsStream() &&
+			c.transport.StreamErrorInBand(*err, route) {
+			c.sendErrorStream(ctx, route, respBuilder, err)
+			return
+		}
 		c.sendError(ctx, err, errInjected)
 		return
 	}
@@ -458,7 +506,7 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	c.addResponseHeaders(ctx, req.GetRequestID())
 
 	if isStream {
-		handedOff = c.handleStream(ctx, *channel, respBuilder, numChoices, abort)
+		handedOff = c.handleStream(ctx, *channel, respBuilder, numChoices, req.StreamFailure(), abort)
 	} else {
 		ctx.SetStatusCode(fasthttp.StatusOK)
 		ctx.SetContentType("application/json")
@@ -476,10 +524,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 // engine sends that error in band. It reports whether it handed the response
 // to sendStream.
 func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
-	respBuilder responseBuilder, numChoices int, abort context.CancelFunc) bool {
+	respBuilder responseBuilder, numChoices int, failure *api.StreamFailure, abort context.CancelFunc) bool {
 	first := <-channel.Channel
 	if first != nil && first.Err != nil {
-		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(string(ctx.Path()))) {
+		releaseStreamFailure(failure)
+		if !c.transport.StreamErrorInBand(*first.Err, errorRoute(ctx)) {
 			c.sendError(ctx, first.Err, false)
 			return false
 		}
@@ -491,7 +540,7 @@ func (c *Communication) handleStream(ctx *fasthttp.RequestCtx, channel common.Ch
 	ctx.SetStatusCode(fasthttp.StatusOK)
 	ctx.SetContentType("text/event-stream")
 
-	c.sendStream(ctx, channel, respBuilder, numChoices, first, abort)
+	c.sendStream(ctx, channel, respBuilder, numChoices, first, failure, abort)
 	return true
 }
 
@@ -551,20 +600,33 @@ func (c *Communication) sendStreamErrorAndDone(route api.ErrorRoute, w *bufio.Wr
 	}
 }
 
+// sendErrorStream answers a streaming request that failed before it was queued
+// with a stream of the error alone.
+func (c *Communication) sendErrorStream(ctx *fasthttp.RequestCtx, route api.ErrorRoute, respBuilder responseBuilder,
+	err *api.Error) {
+	c.logger.Error(nil, err.Message)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	c.sendStreamErrorAndDone(route, bufio.NewWriter(ctx.Response.BodyWriter()), respBuilder, err)
+}
+
 // errorBody returns the body of an error response to the request in ctx. The
 // Messages and Responses APIs each frame an error their own way whatever the
 // engine, so the route selects the family and the engine fills it in.
 func (c *Communication) errorBody(ctx *fasthttp.RequestCtx, err api.Error) any {
-	return c.transport.ErrorBody(err, errorRoute(string(ctx.Path())))
+	return c.transport.ErrorBody(err, errorRoute(ctx))
 }
 
-// errorRoute reports which family of routes path belongs to, for the purpose of
-// framing an error. Matched by prefix, so the sub-routes of an API family are
+// errorRoute reports which family of routes ctx belongs to, for the purpose of
+// framing an error. Paths are matched by prefix, so the sub-routes of an API family are
 // framed like the family (e.g. /v1/messages/count_tokens), except for
 // /v1/messages/render, which vLLM serves from the render router that frames
 // errors like the other render endpoints.
-func errorRoute(path string) api.ErrorRoute {
+func errorRoute(ctx *fasthttp.RequestCtx) api.ErrorRoute {
+	path := string(ctx.Path())
 	switch {
+	case ctx.UserValue(nativeRouteKey{}) != nil:
+		return api.ErrorRouteNative
 	case path == messagesRenderRoute:
 		return api.ErrorRouteDefault
 	case strings.HasPrefix(path, messagesRoute):
@@ -595,6 +657,8 @@ type streamState struct {
 	lastToolCall     []*api.ToolCall
 	toolCallIndex    []int
 	respCtxPerChoice []endpoint.ResponseContext
+	// streamedTokens counts the tokens each choice has streamed.
+	streamedTokens []int
 }
 
 // newStreamState allocates per-choice slices for numChoices choices. The
@@ -611,6 +675,7 @@ func newStreamState(numChoices int) streamState {
 		lastToolCall:     make([]*api.ToolCall, numChoices),
 		toolCallIndex:    make([]int, numChoices),
 		respCtxPerChoice: make([]endpoint.ResponseContext, numChoices),
+		streamedTokens:   make([]int, numChoices),
 	}
 }
 
@@ -631,21 +696,34 @@ func (c *Communication) sendOrFail(w *bufio.Writer, chunk sseChunk, failMsg stri
 // sendStream writes the response from a goroutine that outlives the handler.
 // Once the handler returns, fasthttp owns ctx and may recycle it for another
 // request, so the goroutine must not use ctx. The goroutine calls abort once it
-// stops writing.
+// stops writing. A failure other than an abort cuts the stream off once a
+// choice has streamed its AfterTokens tokens.
 func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Channel[*endpoint.ResponseInfo],
-	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, abort context.CancelFunc) {
+	respBuilder responseBuilder, numChoices int, first *endpoint.ResponseInfo, failure *api.StreamFailure,
+	abort context.CancelFunc) {
 	pr, pw := io.Pipe()
-	route := errorRoute(string(ctx.Path()))
+	route := errorRoute(ctx)
+	failAt := 0
+	var shutdown <-chan struct{}
+	if failure != nil && failure.Type != common.StreamFailureTypeAbort {
+		failAt = failure.AfterTokens
+		if failure.Type == common.StreamFailureTypeStall {
+			// Done is the server's own channel, closed when it shuts down, so it
+			// stays valid after ctx is recycled.
+			shutdown = ctx.Done()
+		}
+	}
 
 	go func() {
 		w := bufio.NewWriter(pw)
 		var respCtx endpoint.ResponseContext
 		state := newStreamState(numChoices)
+		var closeErr error
 
 		defer func() {
 			abort()
-			w.Flush()  //nolint:errcheck
-			pw.Close() //nolint:errcheck
+			w.Flush()                   //nolint:errcheck
+			pw.CloseWithError(closeErr) //nolint:errcheck
 		}()
 
 		for {
@@ -696,6 +774,13 @@ func (c *Communication) sendStream(ctx *fasthttp.RequestCtx, channel common.Chan
 
 			if !c.emitResponseChunks(route, w, respBuilder, response, respCtx, &state, response.Status == endpoint.ResponseEndOfTokens) {
 				return
+			}
+			if failAt != 0 && response.Tokens != nil {
+				state.streamedTokens[choiceIdx] += response.Tokens.Length()
+				if state.streamedTokens[choiceIdx] >= failAt {
+					closeErr = c.failStream(failure.Type, route, w, respBuilder, abort, shutdown)
+					return
+				}
 			}
 		}
 
@@ -759,16 +844,32 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 		}
 		// Each choice has its own reasoning budget because it can generate a
 		// different number of tokens.
+		// The chunk is built from this choice's own context: choices of one request can differ in their prompt.
 		return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, response.Tokens, nil, "", finishReason, choiceIdx),
 			"Sending stream chunk failed")
 	}
 
 	// Choices can end with different finish reasons, so check this choice's own.
 	if finishReason := response.RespCtx.FinishReason(); finishReason != nil && *finishReason == common.CacheThresholdFinishReason {
+		// A cache_threshold response skips Created and the first token. These streams
+		// need opening events before finalizeStream closes the empty output.
+		if route == api.ErrorRouteMessages || route == api.ErrorRouteResponses {
+			return c.sendOrFail(w, respBuilder.createInitialChunk(respCtx), "Sending initial stream chunk failed") &&
+				c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed")
+		}
 		// No tokens to stream but we still need to emit a finish chunk for cache_threshold.
 		// Build it from this choice's own context, whose prompt may differ from the first choice's.
 		return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", finishReason, choiceIdx),
 			"Sending finish chunk failed")
+	}
+
+	// An empty response arrives as one part without tokens, so it opens and finishes its choice.
+	if endpoint.RespIsEmpty(response.RespCtx) {
+		if respBuilder.sendFinishReasonWithTokens() {
+			return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", response.RespCtx.FinishReason(), choiceIdx),
+				"Sending finish chunk failed")
+		}
+		return c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed")
 	}
 
 	errToSend := api.NewError("unexpected response part in streaming", fasthttp.StatusInternalServerError, nil)
@@ -960,18 +1061,78 @@ func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
+// HandleDetokenize http handler for POST /detokenize
+func (c *Communication) HandleDetokenize(ctx *fasthttp.RequestCtx) {
+	c.logger.V(logging.TRACE).Info("Detokenize request received")
+	var req api.DetokenizeRequest
+	if err := json.Unmarshal(ctx.Request.Body(), &req); err != nil {
+		c.logger.Error(err, "failed to read and parse detokenize request body")
+		errToSend := api.NewError("Failed to read and parse detokenize request body, "+err.Error(), fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	if req.Tokens == nil {
+		errToSend := api.NewError("detokenize request must have a tokens field", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	// an empty model means the served model, matching vLLM and /tokenize
+	if req.Model != "" {
+		if err := c.runtime.ValidateModel(req.Model); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+	}
+
+	text, err := c.runtime.GetTokenizer().Detokenize(*req.Tokens)
+	if err != nil {
+		if badRequest := endpoint.RenderBadRequest(err); badRequest != nil {
+			c.sendError(ctx, badRequest, false)
+			return
+		}
+		c.logger.Error(err, "failed to detokenize")
+		errToSend := api.NewError("Failed to detokenize, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+
+	data, err := json.Marshal(api.DetokenizeResponse{Prompt: text})
+	if err != nil {
+		errToSend := api.NewError("Response body creation failed, "+err.Error(), fasthttp.StatusInternalServerError, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+	ctx.Response.Header.SetContentType("application/json")
+	ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
+	ctx.Response.SetBody(data)
+}
+
 func (c *Communication) HandleLoadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Load lora request received")
-	if err := c.processor.LoadLoraAdaptor(ctx.Request.Body()); err != nil {
-		c.sendError(ctx, err, false)
+	var message string
+	for _, rank := range c.served() {
+		msg, err := rank.processor.LoadLoraAdaptor(ctx.Request.Body())
+		if err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+		message = msg
 	}
+	ctx.Response.SetBodyString(message)
 }
 
 func (c *Communication) HandleUnloadLora(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.DEBUG).Info("Unload lora request received")
-	if err := c.processor.UnloadLoraAdaptor(ctx.Request.Body()); err != nil {
-		c.sendError(ctx, err, false)
+	var message string
+	for _, rank := range c.served() {
+		msg, err := rank.processor.UnloadLoraAdaptor(ctx.Request.Body())
+		if err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+		message = msg
 	}
+	ctx.Response.SetBodyString(message)
 }
 
 // HandleModels handles /v1/models request according the data stored in the simulator
@@ -992,8 +1153,21 @@ func (c *Communication) HandleModels(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
-func (c *Communication) HandleError(_ *fasthttp.RequestCtx, err error) {
+// HandleError answers a request the server failed to read. fasthttp sends 200
+// with an empty body unless this sets a status.
+func (c *Communication) HandleError(ctx *fasthttp.RequestCtx, err error) {
 	c.logger.Error(err, "simulator server error")
+
+	code := fasthttp.StatusBadRequest
+	var headersTooLarge *fasthttp.ErrSmallBuffer
+	switch {
+	case errors.As(err, &headersTooLarge):
+		code = fasthttp.StatusRequestHeaderFieldsTooLarge
+	case errors.Is(err, fasthttp.ErrBodyTooLarge):
+		code = fasthttp.StatusRequestEntityTooLarge
+	}
+	errToSend := api.NewError(fasthttp.StatusMessage(code), code, nil)
+	c.sendError(ctx, &errToSend, false)
 }
 
 // HandleHealth http handler for /health
@@ -1039,7 +1213,11 @@ func (c *Communication) HandleMooncakeQuery(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandleIsSleeping(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.TRACE).Info("/is_sleeping request received")
 
-	data, err := json.Marshal(map[string]bool{"is_sleeping": c.runtime.IsSleeping()})
+	sleeping := true
+	for _, rank := range c.served() {
+		sleeping = sleeping && rank.runtime.IsSleeping()
+	}
+	data, err := json.Marshal(map[string]bool{"is_sleeping": sleeping})
 	if err != nil {
 		c.logger.Error(err, "failed to marshal isSleeping response")
 		errToSend := api.NewError("Failed to marshal isSleeping response, "+err.Error(), fasthttp.StatusInternalServerError, nil)
@@ -1055,7 +1233,11 @@ func (c *Communication) HandleIsSleeping(ctx *fasthttp.RequestCtx) {
 // HandleSleep http handler for /sleep
 func (c *Communication) HandleSleep(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Sleep request received")
-	if !c.runtime.Sleep() {
+	slept := false
+	for _, rank := range c.served() {
+		slept = rank.runtime.Sleep() || slept
+	}
+	if !slept {
 		c.logger.V(logging.INFO).Info("Sleep request received, skipped since simulator not in dev mode or sleep support is not enabled")
 		ctx.Response.Header.SetStatusCode(fasthttp.StatusOK)
 		return
@@ -1079,8 +1261,12 @@ func (c *Communication) HandleWakeUp(ctx *fasthttp.RequestCtx) {
 		tags = append(tags, string(tag))
 	}
 
+	awake := true
+	for _, rank := range c.served() {
+		awake = rank.runtime.WakeUp(tags) && awake
+	}
 	resp := wakeUpResponse{Status: "sleeping"}
-	if c.runtime.WakeUp(tags) {
+	if awake {
 		resp.Status = "awake"
 	}
 	// vLLM reports null, not an empty list, when no tag is named
@@ -1378,10 +1564,12 @@ func (c *Communication) HandleGetAdminConfig(ctx *fasthttp.RequestCtx) {
 func (c *Communication) HandlePostAdminConfig(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.INFO).Info("Update admin config request received")
 
-	if err := c.runtime.ApplyConfigUpdate(ctx.Request.Body()); err != nil {
-		errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
-		c.sendError(ctx, &errToSend, false)
-		return
+	for _, rank := range c.served() {
+		if err := rank.runtime.ApplyConfigUpdate(ctx.Request.Body()); err != nil {
+			errToSend := api.NewError(err.Error(), fasthttp.StatusBadRequest, nil)
+			c.sendError(ctx, &errToSend, false)
+			return
+		}
 	}
 	c.writeAdminConfigResponse(ctx)
 }

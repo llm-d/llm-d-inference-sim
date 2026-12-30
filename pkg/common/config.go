@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,11 +46,22 @@ const (
 	FailureTypeInvalidRequest = "invalid_request"
 	FailureTypeModelNotFound  = "model_not_found"
 
+	// Policies for a decode request whose KV lease has run out
+	KVLeaseExpiredPolicyFail    = "fail"
+	KVLeaseExpiredPolicyCorrupt = "corrupt"
+
+	// Mid-stream failure type constants
+	StreamFailureTypeAbort      = "abort"
+	StreamFailureTypeDisconnect = "disconnect"
+	StreamFailureTypeErrorEvent = "error_event"
+	StreamFailureTypeStall      = "stall"
+
 	StopFinishReason           = "stop"
 	LengthFinishReason         = "length"
 	ToolsFinishReason          = "tool_calls"
 	RemoteDecodeFinishReason   = "remote_decode"
 	CacheThresholdFinishReason = "cache_threshold"
+	AbortFinishReason          = "abort"
 
 	ChatCmplToolIDPrefix = "chatcmpl-tool-"
 	MessagesToolIDPrefix = "toolu_"
@@ -70,12 +82,19 @@ const (
 )
 
 var (
+	// ValidStreamFailureTypes lists the mid-stream failure types, sorted so that
+	// a seeded run draws the same sequence of types.
+	ValidStreamFailureTypes = []string{
+		StreamFailureTypeAbort, StreamFailureTypeDisconnect, StreamFailureTypeErrorEvent, StreamFailureTypeStall,
+	}
+
 	RequiredFinishReasons = []string{
 		StopFinishReason,
 		LengthFinishReason,
 		ToolsFinishReason,
 		RemoteDecodeFinishReason,
 		CacheThresholdFinishReason,
+		AbortFinishReason,
 	}
 
 	ValidFinishReasons = map[string]struct{}{
@@ -84,6 +103,7 @@ var (
 		ToolsFinishReason:          {},
 		RemoteDecodeFinishReason:   {},
 		CacheThresholdFinishReason: {},
+		AbortFinishReason:          {},
 	}
 )
 
@@ -195,6 +215,13 @@ type Configuration struct {
 	// If a request specifies cache_hit_threshold, it takes precedence over this global value.
 	GlobalCacheHitThreshold float64 `yaml:"global-cache-hit-threshold" json:"global-cache-hit-threshold"`
 
+	// KVLeaseDuration is how long the KV blocks of a prefill stay readable by a
+	// decode request, 0 means without limit
+	KVLeaseDuration time.Duration `yaml:"kv-lease-duration" json:"kv-lease-duration"`
+	// KVLeaseExpiredPolicy is what a decode request gets when it arrives after
+	// the lease in its kv_transfer_params has run out: "fail" or "corrupt"
+	KVLeaseExpiredPolicy string `yaml:"kv-lease-expired-policy" json:"kv-lease-expired-policy"`
+
 	// KVCache groups KV-cache sizing, hashing, and ZMQ event settings. KV-cache
 	// transfer latencies and the global cache-hit threshold are configured
 	// separately. Constructed entirely by the active engine (see
@@ -214,12 +241,25 @@ type Configuration struct {
 	FailureInjectionRate int `yaml:"failure-injection-rate" json:"failure-injection-rate" admin:"configurable"`
 	// FailureTypes is a list of specific failure types to inject (empty means all types)
 	FailureTypes []string `yaml:"failure-types" json:"failure-types" admin:"configurable"`
+	// StreamFailureInjectionRate is the probability (0-100) that a streamed chat
+	// or text completion fails mid-stream
+	StreamFailureInjectionRate int `yaml:"stream-failure-injection-rate" json:"stream-failure-injection-rate" admin:"configurable"`
+	// StreamFailureTypes is a list of mid-stream failure types to inject (empty means all types)
+	StreamFailureTypes []string `yaml:"stream-failure-types" json:"stream-failure-types" admin:"configurable"`
+	// StreamFailureAfterTokens is the number of tokens a choice streams before it fails
+	StreamFailureAfterTokens int `yaml:"stream-failure-after-tokens" json:"stream-failure-after-tokens" admin:"configurable"`
+	// StreamFailureAfterTokensMax, when not 0, makes the number of tokens a choice
+	// streams before it fails a random value from StreamFailureAfterTokens to it
+	StreamFailureAfterTokensMax int `yaml:"stream-failure-after-tokens-max" json:"stream-failure-after-tokens-max" admin:"configurable"`
 
 	// DPSize is data parallel size - a number of ranks to run, minimum is 1, maximum is 8, default is 1
 	DPSize int `yaml:"data-parallel-size" json:"data-parallel-size"`
 	// Rank specifies the rank of this instance. Only used when running Data Parallel
 	// ranks as separate processes. If set, data-parallel-size is ignored
 	Rank int `yaml:"data-parallel-rank" json:"data-parallel-rank"`
+	// DPSinglePort serves all data-parallel-size ranks on port. The engine
+	// reads the rank of each request from it (see Transport.DataParallelRank).
+	DPSinglePort bool `yaml:"data-parallel-single-port" json:"data-parallel-single-port"`
 
 	// SSL groups the HTTPS certificate settings.
 	SSL SSLConfig `yaml:"ssl" json:"ssl"`
@@ -257,6 +297,10 @@ type Configuration struct {
 	// route is bound once at startup.
 	EnableMetrics bool `yaml:"-" json:"enable-metrics"`
 
+	// EnableRequestHeaderOverrides lets x-override-* request headers replace
+	// fields of the request body. Engine-owned (yaml:"-"), like EnableSleepMode.
+	EnableRequestHeaderOverrides bool `yaml:"-" json:"enable-request-header-overrides"`
+
 	// EnableRequestIDHeaders enables including X-Request-Id header in responses
 	EnableRequestIDHeaders bool `yaml:"enable-request-id-headers" json:"enable-request-id-headers"`
 
@@ -273,6 +317,15 @@ type Configuration struct {
 	// EnableReasoningParser controls vLLM-style completion token details.
 	// ReasoningPercentage controls the emitted split independently.
 	EnableReasoningParser bool `yaml:"-" json:"enable-reasoning-parser"`
+	// EnablePromptTokenIDs is vLLM's --enable-prompt-token-ids.
+	EnablePromptTokenIDs bool `yaml:"-" json:"enable-prompt-token-ids"`
+
+	// OTLPTracesEndpoint is where request trace spans are exported, under vLLM
+	// empty for no tracing. Engine-owned (yaml:"-"), like EnableSleepMode.
+	OTLPTracesEndpoint string `yaml:"-" json:"otlp-traces-endpoint"`
+	// EnableTrace is SGLang's --enable-trace, without which it exports no spans
+	// to OTLPTracesEndpoint.
+	EnableTrace bool `yaml:"-" json:"enable-trace"`
 
 	// DefaultEmbeddingDimensions is the default size of embedding vectors when the request does not specify dimensions.
 	// Used by the /v1/embeddings endpoint. Default is 384.
@@ -296,6 +349,11 @@ type Configuration struct {
 	// must report the key rather than honor it.
 	MMEncoderOnly bool `yaml:"-" json:"mm-encoder-only"`
 
+	// EncoderCacheSize is the size of the encoder cache in encoder embeddings,
+	// used in encoder-only mode. Default is 0, no cache. Engine-owned (yaml:"-"),
+	// like MMEncoderOnly.
+	EncoderCacheSize int `yaml:"-" json:"encoder-cache-size"`
+
 	// Omni enables omni mode: the simulator will emit a synthetic image chunk
 	// after the token stream when the X-Send-Image request header is present,
 	// or randomly based on ImageEmissionRate.
@@ -310,6 +368,10 @@ type Configuration struct {
 	// MaxRequestBodySizeMB sets the maximum allowed request body size in megabytes for the HTTP server.
 	// Default is 4 (matching the fasthttp built-in default). Must be between 1 and 512.
 	MaxRequestBodySizeMB int `yaml:"max-request-body-size-mb" json:"max-request-body-size-mb"`
+
+	// Warnings holds messages about the given settings, for the caller to log
+	// at startup: the log verbosity is not set yet while they are read.
+	Warnings []string `yaml:"-" json:"-"`
 }
 
 type LoraModule struct {
@@ -515,6 +577,10 @@ type LatenciesConfig struct {
 	// Optional, default is 0, can't be more than 30% of TimeToGenerateImage.
 	TimeToGenerateImageStdDev time.Duration `yaml:"time-to-generate-image-std-dev" json:"time-to-generate-image-std-dev" admin:"configurable" rebuild:"latency"`
 
+	// EncodeTimePerToken is the time the multimodal encoder takes per embedding of
+	// an item that is not in the encoder cache, used in encoder-only mode.
+	EncodeTimePerToken time.Duration `yaml:"encode-time-per-token" json:"encode-time-per-token" admin:"configurable" rebuild:"latency"`
+
 	// TimeFactorUnderLoad is a multiplicative factor that affects the overall time taken for requests when parallel
 	// requests are being processed.
 	// The value of this factor must be >= 1.0, with a default of 1.0.
@@ -549,6 +615,7 @@ func NewConfig() *Configuration {
 			ObjectToolCallNotRequiredParamProbability: 50,
 			ToolCallExtraCallProbability:              45,
 		},
+		KVLeaseExpiredPolicy:       KVLeaseExpiredPolicyFail,
 		DPSize:                     1,
 		Rank:                       -1,
 		Dataset:                    DatasetConfig{DatasetTableName: DefaultDSTableName},
@@ -558,6 +625,7 @@ func NewConfig() *Configuration {
 		MaxCompletionPrompts:       128,
 		MaxEmbeddingDimensions:     65536,
 		MaxLogprobs:                20,
+		StreamFailureAfterTokens:   1,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
 		RenderURL:                  "",
@@ -783,6 +851,13 @@ func (c *Configuration) validate() error {
 	// length n and is unknown at config time. Runtime clamping in
 	// RandomNormDuration handles oversized std-devs.
 
+	if c.KVLeaseDuration < 0 {
+		return errors.New("kv-lease-duration cannot be negative")
+	}
+	if c.KVLeaseExpiredPolicy != KVLeaseExpiredPolicyFail && c.KVLeaseExpiredPolicy != KVLeaseExpiredPolicyCorrupt {
+		return fmt.Errorf("invalid kv-lease-expired-policy '%s', valid values are 'fail' and 'corrupt'", c.KVLeaseExpiredPolicy)
+	}
+
 	if c.Latencies.TimeToGenerateImage < 0 {
 		return errors.New("time to generate image cannot be negative")
 	}
@@ -791,6 +866,10 @@ func (c *Configuration) validate() error {
 	}
 	if float32(c.Latencies.TimeToGenerateImageStdDev) > 0.3*float32(c.Latencies.TimeToGenerateImage) {
 		return errors.New("time to generate image standard deviation cannot be more than 30% of time to generate image")
+	}
+
+	if c.Latencies.EncodeTimePerToken < 0 {
+		return errors.New("encode time per token cannot be negative")
 	}
 
 	if c.Latencies.PrefillOverhead < 0 {
@@ -874,6 +953,22 @@ func (c *Configuration) validate() error {
 		}
 	}
 
+	if c.StreamFailureInjectionRate < 0 || c.StreamFailureInjectionRate > 100 {
+		return errors.New("stream failure injection rate should be between 0 and 100")
+	}
+	for _, ft := range c.StreamFailureTypes {
+		if !slices.Contains(ValidStreamFailureTypes, ft) {
+			return fmt.Errorf("invalid stream failure type '%s', valid types are: %s", ft,
+				strings.Join(ValidStreamFailureTypes, ", "))
+		}
+	}
+	if c.StreamFailureAfterTokens < 1 {
+		return errors.New("stream failure after tokens should be at least 1")
+	}
+	if c.StreamFailureAfterTokensMax != 0 && c.StreamFailureAfterTokensMax < c.StreamFailureAfterTokens {
+		return errors.New("stream failure after tokens max should be 0 or at least stream failure after tokens")
+	}
+
 	if c.DPSize < 1 || c.DPSize > 8 {
 		return errors.New("data parallel size must be between 1 and 8")
 	}
@@ -884,7 +979,7 @@ func (c *Configuration) validate() error {
 
 	// In data-parallel-size mode each rank after the first listens on port + rank,
 	// so the highest port in use must stay within the valid TCP range.
-	if c.Rank < 0 && c.Port+c.DPSize-1 > 65535 {
+	if c.Rank < 0 && !c.DPSinglePort && c.Port+c.DPSize-1 > 65535 {
 		return fmt.Errorf("port '%d' is too high for data parallel size %d: the last rank would listen on port %d",
 			c.Port, c.DPSize, c.Port+c.DPSize-1)
 	}

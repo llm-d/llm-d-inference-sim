@@ -106,8 +106,14 @@ func (g *GenerateRequest) createResponseContext(reqCtx RequestContext, displayMo
 	if mmEncoderOnlyMode {
 		if g.Features != nil {
 			ecParams = buildECTransferParams(g.Features.MMHashes)
+			base.mmItems = mmItems(&api.RenderMMFeatures{MMHashes: g.Features.MMHashes, MMPlaceholders: g.Features.MMPlaceholders})
 		} else if hashes := tokenizer.ContentPartsMMHashes(g.ContentParts); hashes != nil {
 			ecParams = buildECTransferParams(hashes)
+			features := g.MMFeatures()
+			if features == nil {
+				features = &api.RenderMMFeatures{MMHashes: hashes}
+			}
+			base.mmItems = mmItems(features)
 		}
 	}
 

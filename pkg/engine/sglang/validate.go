@@ -27,6 +27,10 @@ import (
 // common fields have already been validated, and again on every admin-config
 // update.
 func (Engine) ValidateConfig(cfg *common.Configuration) error {
+	if _, _, err := headerOverridesFromEnv(); err != nil {
+		return err
+	}
+
 	// page_size is published even when the cache is off, so it is checked
 	// regardless of EnableKVCache.
 	if cfg.KVCache.TokenBlockSize < 1 {

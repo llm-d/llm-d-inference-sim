@@ -39,6 +39,35 @@ type ChatCompletionsRequest struct {
 	// which takes precedence over the configured --reasoning-percentage for this
 	// request alone. nil when the header was absent.
 	reasoningPercentageOverride *int
+	// forwardedPrompt holds kv_transfer_params.prompt_token_ids as received,
+	// and whether vLLM would ignore them for this request.
+	forwardedPrompt forwardedPrompt
+	// usesForwardedPromptTokenIDs records whether kv_transfer_params.prompt_token_ids
+	// is used as the prompt, as vLLM does with --enable-prompt-token-ids.
+	usesForwardedPromptTokenIDs bool
+	// forwardedPromptTokenIDs is the prompt Validate accepted from
+	// kv_transfer_params.prompt_token_ids, to be used instead of rendering the
+	// messages. nil when the request does not use forwarded ids.
+	forwardedPromptTokenIDs []uint32
+}
+
+func (c *ChatCompletionsRequest) SetUsesForwardedPromptTokenIDs(v bool) {
+	c.usesForwardedPromptTokenIDs = v
+}
+
+// usesForwardedPrompt reports whether the prompt is the forwarded ids rather
+// than the rendered messages.
+func (c *ChatCompletionsRequest) usesForwardedPrompt() bool {
+	return c.forwardedPromptTokenIDs != nil
+}
+
+// checkForwardedPromptLength returns the error vLLM gives a chat completion
+// whose forwarded prompt does not fit max-model-len, or nil.
+func (c *ChatCompletionsRequest) checkForwardedPromptLength(maxModelLen int) *api.Error {
+	if !c.usesForwardedPrompt() {
+		return nil
+	}
+	return forwardedPromptLengthError(len(c.forwardedPromptTokenIDs), maxModelLen)
 }
 
 func (c *ChatCompletionsRequest) SetSendImage(v bool) { c.willSendImage = v }
@@ -91,6 +120,7 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 	var raw struct {
 		Tools                json.RawMessage `json:"tools"`
 		ToolChoice           json.RawMessage `json:"tool_choice"`
+		ParallelToolCalls    json.RawMessage `json:"parallel_tool_calls"`
 		ResponseFormat       json.RawMessage `json:"response_format"`
 		AddGenerationPrompt  json.RawMessage `json:"add_generation_prompt"`
 		ContinueFinalMessage json.RawMessage `json:"continue_final_message"`
@@ -102,6 +132,11 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	parallelToolCalls, err := api.UnmarshalParallelToolCalls(raw.ParallelToolCalls)
+	if err != nil {
+		return err
+	}
+	c.ParallelToolCalls = parallelToolCalls
 	c.renderTools = api.RenderTools{
 		Tools:                present(raw.Tools),
 		ToolChoice:           present(raw.ToolChoice),
@@ -113,6 +148,9 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 		ChatTemplateKwargs:   present(raw.ChatTemplateKwargs),
 	}
 	c.responseFormat = present(raw.ResponseFormat)
+	if c.usesForwardedPromptTokenIDs {
+		c.forwardedPrompt = readForwardedPrompt(data)
+	}
 	return nil
 }
 
@@ -157,7 +195,29 @@ func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.E
 	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
 		return err
 	}
-	return validateRequest(c)
+	if err := validateRequest(c); err != nil {
+		return err
+	}
+	// vLLM checks forwarded prompt ids when it builds the prompt, after it
+	// validated the request body but before it checks the sampling params, so a
+	// request with errors in both gets the sampling error here and the ids error
+	// from vLLM.
+	return c.acceptForwardedPromptTokenIDs()
+}
+
+// acceptForwardedPromptTokenIDs sets forwardedPromptTokenIDs when the engine
+// uses kv_transfer_params.prompt_token_ids as the prompt and the request
+// carries valid ones. Like vLLM, it does not check ids it ignores.
+func (c *ChatCompletionsRequest) acceptForwardedPromptTokenIDs() *api.Error {
+	if !c.usesForwardedPromptTokenIDs || c.forwardedPrompt.ids == nil || c.forwardedPrompt.ignored {
+		return nil
+	}
+	ids, err := parseForwardedPromptTokenIDs(c.forwardedPrompt.ids)
+	if err != nil {
+		return err
+	}
+	c.forwardedPromptTokenIDs = ids
+	return nil
 }
 
 // validateToolChoice applies the checks of vLLM's chat completions tool_choice
@@ -308,6 +368,7 @@ func (c *ChatCompletionsRequest) createResponseContext(reqCtx RequestContext, di
 	if mmEncoderOnlyMode {
 		if features := c.MMFeatures(); features != nil {
 			ecParams = buildECTransferParams(features.MMHashes)
+			base.mmItems = mmItems(features)
 		}
 	}
 
@@ -378,6 +439,12 @@ func (c *chatCompletionReqCtx) Request() Request {
 }
 
 func (c *chatCompletionReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
+	if c.req.usesForwardedPrompt() {
+		// vLLM feeds forwarded ids to the engine as they are, without rendering
+		// the messages through the chat template. --mode echo still echoes the
+		// last message, as the ids have no text.
+		return c.req.forwardedPromptTokenIDs, nil, nil, nil
+	}
 	return c.runtime.GetTokenizer().RenderMessages(c.req.Messages, c.req.renderTools, "")
 }
 
@@ -389,8 +456,12 @@ func (c *chatCompletionReqCtx) createToolCalls() ([]api.ToolCall, int, string, e
 		tools = nil
 	}
 	if !isToolChoiceNone(toolChoice) && tools != nil {
+		create := createToolCalls
+		if parallel := c.req.ParallelToolCalls; parallel != nil && !*parallel {
+			create = createSingleToolCall
+		}
 		toolCalls, completionTokens, err :=
-			createToolCalls(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
+			create(tools, toolChoice, &c.runtime.Config().ToolCalls, c.runtime.GetRandom(), c.runtime.GetTokenizer(), c.toolIDPrefix)
 		finishReason := common.ToolsFinishReason
 		return toolCalls, completionTokens, finishReason, err
 	}

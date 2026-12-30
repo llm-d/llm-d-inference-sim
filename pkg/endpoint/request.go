@@ -20,12 +20,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
 	"github.com/valyala/fasthttp"
@@ -81,11 +83,14 @@ type RequestContext interface {
 	Request() Request
 	StartProcessingTime() time.Time
 	tokenize() *api.Error
+	kvLeaseDuration() time.Duration
 	kvCacheOnRequestStart(minHitRate float64) (stats metrics.PrefixCacheQueried, started bool, serverError *api.Error)
 	KVCacheOnTokenGenerated(outputTokens []uint32)
 	KVCacheOnRequestEnd()
 	createToolCalls() ([]api.ToolCall, int, string, error)
 	createStructuredOutput() (*api.Tokenized, string, error)
+	// HandleRequest runs the request. It returns both a response context and an
+	// error for a request that fails after its response has started.
 	HandleRequest() (ResponseContext, *api.Error)
 	// Started reports whether HandleRequest got past the checks that reject a
 	// request before it runs, and so recorded it as started.
@@ -100,6 +105,22 @@ type RequestContext interface {
 	// QueueTime returns the seconds the request spent in the waiting queue, 0
 	// for a request a free worker took right away.
 	QueueTime() float64
+	// SetTimeToFirstToken records the seconds from StartProcessingTime to the
+	// first token.
+	SetTimeToFirstToken(seconds float64)
+	// TimeToFirstToken returns the seconds from StartProcessingTime to the first
+	// token, 0 for a request that has not produced one.
+	TimeToFirstToken() float64
+	// RemotePrefillTokens tokenizes the prompt and returns the number of tokens
+	// whose KV blocks a remote prefill transfers to this instance. It returns
+	// false for a request without a remote prefill, and for one known to end
+	// without reading the blocks.
+	RemotePrefillTokens() (int, bool)
+	// SetKVTransferTime records how long the request waits in the queue for its
+	// KV blocks before a worker may take it.
+	SetKVTransferTime(d time.Duration)
+	// KVTransferTime returns the time set by SetKVTransferTime, 0 by default.
+	KVTransferTime() time.Duration
 	ResponseChannel() common.Channel[*ResponseInfo]
 	tokenizedPromptForEcho() (*api.Tokenized, error)
 	encode() ([]uint32, []string, *api.RenderMMFeatures, error)
@@ -118,6 +139,8 @@ type baseRequestContext struct {
 	started         bool
 	queued          bool
 	queueTime       float64
+	ttft            float64
+	kvTransferTime  time.Duration
 	// kvCacheKey tells this context apart in the KV cache from others with the
 	// same request ID, which clients choose and may repeat.
 	kvCacheKey string
@@ -153,6 +176,10 @@ func (b *baseRequestContext) StartProcessingTime() time.Time {
 	return b.startProcessing
 }
 
+func (b *baseRequestContext) kvLeaseDuration() time.Duration {
+	return b.runtime.Config().KVLeaseDuration
+}
+
 func (b *baseRequestContext) Started() bool {
 	return b.started
 }
@@ -171,6 +198,38 @@ func (b *baseRequestContext) SetQueueTime(seconds float64) {
 
 func (b *baseRequestContext) QueueTime() float64 {
 	return b.queueTime
+}
+
+func (b *baseRequestContext) SetTimeToFirstToken(seconds float64) {
+	b.ttft = seconds
+}
+
+func (b *baseRequestContext) TimeToFirstToken() float64 {
+	return b.ttft
+}
+
+func (b *baseRequestContext) SetKVTransferTime(d time.Duration) {
+	b.kvTransferTime = d
+}
+
+func (b *baseRequestContext) KVTransferTime() time.Duration {
+	return b.kvTransferTime
+}
+
+func (b *baseRequestContext) RemotePrefillTokens() (int, bool) {
+	req := b.Request()
+	if !req.IsDoRemotePrefill() || req.CacheThresholdFinishReason() {
+		return 0, false
+	}
+	if b.runtime.Config().KVLeaseExpiredPolicy == common.KVLeaseExpiredPolicyFail &&
+		req.IsKVLeaseExpired(b.StartProcessingTime()) {
+		return 0, false
+	}
+	// HandleRequest runs the same steps and answers with their error.
+	if b.tokenizePrompt() != nil || b.checkPromptLength() != nil {
+		return 0, false
+	}
+	return getNumberOfPromptTokens(req), true
 }
 
 // start records the request as started, once it passed the checks that reject
@@ -196,7 +255,8 @@ func RenderBadRequest(err error) *api.Error {
 	return &apiErr
 }
 
-func (b *baseRequestContext) tokenize() *api.Error {
+// tokenizePrompt tokenizes the prompt unless that is already done.
+func (b *baseRequestContext) tokenizePrompt() *api.Error {
 	req := b.Request()
 
 	if tokens := req.TokenizedPrompt(); tokens == nil {
@@ -219,6 +279,14 @@ func (b *baseRequestContext) tokenize() *api.Error {
 		req.SetMMFeatures(mmFeatures)
 	}
 
+	return nil
+}
+
+func (b *baseRequestContext) tokenize() *api.Error {
+	if err := b.tokenizePrompt(); err != nil {
+		return err
+	}
+
 	if b.runtime.Config().Mode == common.ModeEcho {
 		// in echo mode need to calculate which part of input will be sent back,
 		// e.g. in /chat/completions we send back only the last message's content
@@ -229,7 +297,7 @@ func (b *baseRequestContext) tokenize() *api.Error {
 			return &serverErr
 		}
 
-		req.SetTokenizedPromptForEcho(echoTokenized)
+		b.Request().SetTokenizedPromptForEcho(echoTokenized)
 	}
 
 	return nil
@@ -262,6 +330,29 @@ func validatePromptLength(req api.Request, promptTokens int, maxModelLen int) (s
 	return "", fasthttp.StatusOK
 }
 
+// forwardedPromptLengthChecker is implemented by requests that answer a
+// forwarded prompt that does not fit max-model-len with errors of their own,
+// rather than with the check every request gets once it is tokenized.
+type forwardedPromptLengthChecker interface {
+	checkForwardedPromptLength(maxModelLen int) *api.Error
+}
+
+// checkPromptLength returns the error of a request whose tokenized prompt does
+// not fit max-model-len or leaves no room for min_tokens.
+func (b *baseRequestContext) checkPromptLength() *api.Error {
+	if forwarded, ok := b.Request().(forwardedPromptLengthChecker); ok {
+		if err := forwarded.checkForwardedPromptLength(b.runtime.Config().MaxModelLen); err != nil {
+			return err
+		}
+	}
+
+	if errMsg, errCode := b.validateTokenizedRequest(); errMsg != "" {
+		oaiServerError := api.NewError(errMsg, errCode, nil)
+		return &oaiServerError
+	}
+	return nil
+}
+
 func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) {
 	req := reqCtx.Request()
 	dispModel := req.GetDisplayedModel()
@@ -270,9 +361,8 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 		return nil, err
 	}
 
-	if errMsg, errCode := reqCtx.validateTokenizedRequest(); errMsg != "" {
-		oaiServerError := api.NewError(errMsg, errCode, nil)
-		return nil, &oaiServerError
+	if err := reqCtx.checkPromptLength(); err != nil {
+		return nil, err
 	}
 
 	reqCtx.start()
@@ -323,6 +413,22 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 			completionTokens += responseTokens.Length()
 		}
 	}
+	// The lease is checked against the arrival time, so time in the waiting queue
+	// does not count, KV transfer included: vLLM's decode renews the lease until
+	// the transfer completes.
+	leaseExpired := req.IsKVLeaseExpired(reqCtx.StartProcessingTime())
+	policy := reqCtx.runtime.Config().KVLeaseExpiredPolicy
+	if leaseExpired {
+		reqCtx.logger.V(logging.DEBUG).Info("KV lease ran out before the decode request arrived",
+			"id", req.GetRequestID(), "policy", policy)
+	}
+	if err == nil && leaseExpired && policy == common.KVLeaseExpiredPolicyCorrupt {
+		toolCalls = nil
+		if finishReason == common.ToolsFinishReason {
+			finishReason = common.StopFinishReason
+		}
+		responseTokens, err = reqCtx.corruptedTokens(completionTokens)
+	}
 	if err != nil {
 		prefix := "failed to create response for " + req.AsString() + " "
 		reqCtx.logger.Error(err, prefix)
@@ -356,8 +462,24 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 
 	respCtx := req.createResponseContext(reqCtx, dispModel, responseTokens, &finishReason,
 		&usageData, sendUsageData, logprobs, toolCalls, reqCtx.runtime.Config().MMEncoderOnly, reqCtx.runtime)
+	applyStreamAbort(req, respCtx)
 
+	if leaseExpired && policy == common.KVLeaseExpiredPolicyFail {
+		// A decode whose lease ran out fails with an internal server error.
+		oaiServerError := api.NewError("Internal server error", fasthttp.StatusInternalServerError, nil)
+		return respCtx, &oaiServerError
+	}
 	return respCtx, nil
+}
+
+// corruptedTokens returns n tokens of "!", which stand for the output of a model
+// that decodes from KV blocks of other requests.
+func (reqCtx *baseRequestContext) corruptedTokens(n int) (*api.Tokenized, error) {
+	tokens, strs, err := reqCtx.runtime.GetTokenizer().RenderOutputText("!")
+	if err != nil {
+		return nil, err
+	}
+	return &api.Tokenized{Tokens: slices.Repeat(tokens[:1], n), Strings: slices.Repeat(strs[:1], n)}, nil
 }
 
 // cacheHitThreshold returns the minimum fraction of req's prompt that must be in

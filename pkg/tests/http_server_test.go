@@ -43,6 +43,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/engine"
+	"github.com/llm-d/llm-d-inference-sim/pkg/eventtest"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
 	"github.com/llm-d/llm-d-inference-sim/pkg/simulator"
 	"github.com/llm-d/llm-d-inference-sim/pkg/tokenizer"
@@ -518,6 +519,35 @@ var _ = Describe("Server", forEachEngine(func() {
 					var resp map[string]any
 					Expect(json.Unmarshal(body, &resp)).To(Succeed())
 					Expect(resp["id"]).To(Equal("cmpl-body-test-998"))
+				},
+			),
+			Entry("uses request ID in response body ID field without the response header on vLLM only",
+				false,
+				"/v1/chat/completions",
+				`{"messages": [{"role": "user", "content": "Hello"}], "model": "`+common.TestModelName+`", "max_tokens": 20}`,
+				"body-test-997",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					if currentEngine == vllmEngine {
+						Expect(resp["id"]).To(Equal("chatcmpl-body-test-997"))
+					} else {
+						Expect(resp["id"]).NotTo(Equal("chatcmpl-body-test-997"))
+					}
+				},
+			),
+			Entry("generates the responses API ID when the header is disabled",
+				false,
+				"/v1/responses",
+				`{"input": "Hello", "model": "`+common.TestModelName+`"}`,
+				"body-test-996",
+				nil,
+				func(body []byte) {
+					var resp map[string]any
+					Expect(json.Unmarshal(body, &resp)).To(Succeed())
+					Expect(resp["id"]).To(HavePrefix("resp_"))
+					Expect(resp["id"]).NotTo(Equal("resp_body-test-996"))
 				},
 			),
 		)
@@ -1057,23 +1087,24 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		//nolint
 		defer sub.Close()
 
+		var requests eventtest.Senders
 		// Send a request, check that a kv event BlockStored was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err := sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(0))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep and check that AllBlocksCleared event was sent
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		_, _, allCleared := kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(1))
@@ -1082,7 +1113,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		resp, err := client.Post("http://localhost/wake_up", "", nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -1093,22 +1124,22 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that in sleep mode the kv cache was disabled.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(2))
 		Expect(storedCount).To(Equal(1))
 
 		// Sleep again and wait for AllBlocksCleared
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			resp, err := client.Post("http://localhost/sleep", "", nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}()
+		})
 
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
@@ -1125,7 +1156,7 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		checkSimSleeping(client, true)
 
 		// Send a request
-		go sendTextCompletionsRequest(ctx, client)
+		requests.Go(sub, func() { sendTextCompletionsRequest(ctx, client) })
 
 		// Now wake up the cache
 		resp, err = client.Post("http://localhost/wake_up?tags=kv_cache", "", nil)
@@ -1137,14 +1168,15 @@ var _ = Describe("Server sleep mode", Ordered, withEngine(vllmEngine, func() {
 		// Send a request, check that a kv event BlockStored was sent,
 		// this checks that the kv cache was disabled after waking up with weights.
 		// The sequence number of the event is an addition check.
-		go func() {
+		requests.Go(sub, func() {
 			time.Sleep(200 * time.Millisecond)
 			sendTextCompletionsRequest(ctx, client)
-		}()
+		})
 		msg, err = sub.Recv()
 		Expect(err).NotTo(HaveOccurred())
 		storedCount, _, _ = kvcache.CountKVEventBlocks(msg.Frames, topic, uint64(4))
 		Expect(storedCount).To(Equal(1))
+		requests.Wait()
 	})
 
 	It("Should stay asleep until every tag is woken up", func() {
@@ -1351,8 +1383,7 @@ func TestDecisionAPI(t *testing.T) {
 		resp, _, result := postDecisionRequest(t, client, "/v1/systemone", body,
 			map[string]string{communication.RequestIDHeader: "header-id"})
 		g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		g.Expect(result["id"]).To(HavePrefix("decision-"))
-		g.Expect(result["id"]).NotTo(BeElementOf("decision-", "decision-body-id", "decision-header-id"))
+		g.Expect(result["id"]).To(Equal("decision-header-id"))
 		g.Expect(resp.Header).NotTo(HaveKey(communication.RequestIDHeader))
 	})
 
@@ -1364,12 +1395,22 @@ func TestDecisionAPI(t *testing.T) {
 			status int
 		}{
 			{"/v1/systemone", http.StatusUnprocessableEntity},
-			{"/v1/decisions", http.StatusNotFound},
+			{"/v1/decisions", http.StatusBadRequest},
 		} {
 			resp, err := client.Post("http://localhost"+tc.path, "application/json", strings.NewReader(`{}`))
 			g.Expect(err).NotTo(HaveOccurred())
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(resp.Body.Close()).To(Succeed())
 			g.Expect(resp.StatusCode).To(Equal(tc.status), "path: %s", tc.path)
+			var result map[string]json.RawMessage
+			g.Expect(json.Unmarshal(body, &result)).To(Succeed())
+			if tc.path == "/v1/decisions" {
+				g.Expect(string(result["object"])).To(Equal(`"error"`))
+				g.Expect(string(result["code"])).To(Equal(`400`))
+			} else {
+				g.Expect(result["detail"]).NotTo(BeNil())
+			}
 		}
 		g.Expect(sim.OpenRequests()).To(BeZero())
 	})
@@ -1389,7 +1430,7 @@ func TestDecisionAPI(t *testing.T) {
 		for _, question := range parsed.Questions {
 			tokens, _, err := sim.Context.Tokenizer.RenderText(parsed.Input + "\n" + string(question))
 			g.Expect(err).NotTo(HaveOccurred())
-			expected += len(tokens) / 8 * 8
+			expected += (len(tokens) - 1) / 8 * 8
 		}
 		g.Expect(expected).To(BeNumerically(">", 0))
 		for i := range 3 {
@@ -1840,4 +1881,83 @@ var _ = Describe("Request model", forEachEngine(func() {
 			}
 		}
 	})
+}))
+
+var _ = Describe("vLLM /detokenize", withEngine(vllmEngine, func() {
+	postJSON := func(client *http.Client, path, body string) (int, []byte) {
+		resp, err := client.Post("http://localhost"+path, "application/json", strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		respBody, err := io.ReadAll(resp.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return resp.StatusCode, respBody
+	}
+
+	It("round-trips a prompt through /tokenize and /detokenize", func() {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		status, body := postJSON(client, "/tokenize", `{"prompt":"Hello world"}`)
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		var tokenizeResp api.TokenizeResponse
+		Expect(json.Unmarshal(body, &tokenizeResp)).To(Succeed())
+		Expect(tokenizeResp.Tokens).NotTo(BeEmpty())
+
+		payload, err := json.Marshal(map[string]any{"tokens": tokenizeResp.Tokens})
+		Expect(err).NotTo(HaveOccurred())
+		status, body = postJSON(client, "/detokenize", string(payload))
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		var detokenizeResp api.DetokenizeResponse
+		Expect(json.Unmarshal(body, &detokenizeResp)).To(Succeed())
+		Expect(detokenizeResp.Prompt).To(Equal("Hello world"))
+	})
+
+	It("renders ids this process has not produced as unknown tokens", func() {
+		client, err := startServer(context.TODO(), common.ModeRandom)
+		Expect(err).NotTo(HaveOccurred())
+
+		status, body := postJSON(client, "/detokenize", `{"tokens":[9707,1879]}`)
+		Expect(status).To(Equal(http.StatusOK), string(body))
+		var detokenizeResp api.DetokenizeResponse
+		Expect(json.Unmarshal(body, &detokenizeResp)).To(Succeed())
+		Expect(detokenizeResp.Prompt).To(Equal("<unk_9707><unk_1879>"))
+	})
+
+	DescribeTable("input validation",
+		func(reqBody string, expectedStatus int, expectedBody string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			status, body := postJSON(client, "/detokenize", reqBody)
+			Expect(status).To(Equal(expectedStatus), string(body))
+			Expect(string(body)).To(ContainSubstring(expectedBody))
+		},
+		Entry("rejects a request without tokens", `{}`,
+			http.StatusBadRequest, "tokens"),
+		Entry("rejects null tokens", `{"tokens":null}`,
+			http.StatusBadRequest, "tokens"),
+		Entry("rejects a negative token id", `{"tokens":[-1]}`,
+			http.StatusBadRequest, "Failed to read and parse detokenize request body"),
+		Entry("rejects a token id that is not an integer", `{"tokens":[1.5]}`,
+			http.StatusBadRequest, "Failed to read and parse detokenize request body"),
+		Entry("decodes an empty token list", `{"tokens":[]}`,
+			http.StatusOK, `"prompt":""`),
+	)
+
+	DescribeTable("model validation",
+		func(reqBody string, expectedStatus int, expectedMsg string) {
+			client, err := startServer(context.TODO(), common.ModeRandom)
+			Expect(err).NotTo(HaveOccurred())
+
+			status, body := postJSON(client, "/detokenize", reqBody)
+			Expect(status).To(Equal(expectedStatus), string(body))
+			Expect(string(body)).To(ContainSubstring(expectedMsg))
+		},
+		Entry("rejects an unknown model", `{"tokens":[1],"model":"unknown-model"}`,
+			http.StatusNotFound, "The model `unknown-model` does not exist."),
+		Entry("accepts a request without a model", `{"tokens":[1]}`,
+			http.StatusOK, `"prompt":`),
+	)
 }))

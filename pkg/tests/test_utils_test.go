@@ -414,6 +414,10 @@ func startServerHelper(ctx context.Context, mode string, args []string, envs map
 		listener.Close() //nolint:errcheck
 		s.Stop()
 	})
+	// Registered after the cleanup above, so that it runs first: cancelling
+	// ctx shuts the server down, which also ends a stalled stream.
+	ctx, cancel := context.WithCancel(ctx)
+	ginkgo.DeferCleanup(cancel)
 
 	// start the http server
 	go func() {
@@ -500,6 +504,54 @@ func startDataParallelServers(ctx context.Context, args []string, envs ...map[st
 	}
 
 	return clients, nil
+}
+
+// startSinglePortDataParallelServer starts every rank of a
+// --data-parallel-single-port configuration behind one in-memory listener and
+// returns a client for it and the simulator of each rank.
+func startSinglePortDataParallelServer(ctx context.Context, args []string) (*http.Client, []*simulator.Simulator, error) {
+	oldArgs := os.Args
+	defer func() { os.Args = oldArgs }()
+	os.Args = args
+
+	eng, err := resolveEngine()
+	if err != nil {
+		return nil, nil, err
+	}
+	config, err := common.ParseCommandParamsAndLoadConfig(eng)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	logger := klog.Background()
+
+	sims, err := simulator.Start(ctx, config, logger, eng)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	comms := make([]*communication.Communication, len(sims))
+	for rank, sim := range sims {
+		comms[rank] = communication.New(logger, sim, &sim.Context)
+		ginkgo.DeferCleanup(sim.Stop)
+	}
+	comms[0].ServeRanks(comms)
+
+	listener := fasthttputil.NewInmemoryListener()
+	ginkgo.DeferCleanup(func() { listener.Close() }) //nolint:errcheck
+	go func() {
+		if err := comms[0].StartHTTPServer(ctx, listener, eng); err != nil {
+			logger.Error(err, "error starting server")
+		}
+	}()
+
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return listener.Dial()
+			},
+		},
+	}, sims, nil
 }
 
 // startServerForLatencyTest - starts server configured according the given latency parameters in echo modes
@@ -887,12 +939,15 @@ func checkBucketBoundary(g gomega.Gomega, metrics string, modelName string, metr
 func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens int, numOfOutputTokens int, ttft int,
 	prefillTimePerToken int, interTokenLatency int, kvcacheTransferLatency int, kvCacheTransferTimePerToken int, doRemotePrefill bool) {
 	expectedPrefillTimeInSecs := 0.0
+	expectedQueueTimeInSecs := 0.0
 	if doRemotePrefill {
-		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm
+		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm:
+		// it waits in the queue for the KV transfer, and its prefill is one decode step
+		expectedPrefillTimeInSecs = float64(interTokenLatency) / 1000
 		if kvcacheTransferLatency != 0 {
-			expectedPrefillTimeInSecs = float64(kvcacheTransferLatency) / 1000
+			expectedQueueTimeInSecs = float64(kvcacheTransferLatency) / 1000
 		} else {
-			expectedPrefillTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
+			expectedQueueTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
 		}
 	} else {
 		if ttft > 0 {
@@ -904,12 +959,13 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 	}
 	expectedDecodeTimeInSecs := float64(interTokenLatency*(numOfOutputTokens-1)) / 1000
-	expectedE2ELatency := expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
+	expectedE2ELatency := expectedQueueTimeInSecs + expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
 
 	eventuallyMetrics(client, func(g gomega.Gomega, metricsData string) {
 		prevBoundary := math.Inf(-1)
 
 		for _, bucketBoundary := range common.RequestLatencyBucketsBoundaries {
+			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, bucketBoundary, prevBoundary, expectedQueueTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, bucketBoundary, prevBoundary, expectedPrefillTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, bucketBoundary, prevBoundary, expectedDecodeTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, bucketBoundary, prevBoundary, expectedE2ELatency)
@@ -918,6 +974,7 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 		// check the last bucket
 		lastBoundary := common.RequestLatencyBucketsBoundaries[len(common.RequestLatencyBucketsBoundaries)-1]
+		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, math.Inf(1), lastBoundary, expectedQueueTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, math.Inf(1), lastBoundary, expectedPrefillTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, math.Inf(1), lastBoundary, expectedDecodeTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, math.Inf(1), lastBoundary, expectedE2ELatency)

@@ -61,6 +61,9 @@ const (
 	VLLMPrefixCacheHitsTotalMetricName    = "vllm:prefix_cache_hits_total"
 	VLLMPrefixCacheQueriesTotalMetricName = "vllm:prefix_cache_queries_total"
 
+	VLLMExternalPrefixCacheHitsTotalMetricName    = "vllm:external_prefix_cache_hits_total"
+	VLLMExternalPrefixCacheQueriesTotalMetricName = "vllm:external_prefix_cache_queries_total"
+
 	VLLMNumPreemptionsTotalMetricName       = "vllm:num_preemptions_total"
 	VLLMPromptTokensBySourceTotalMetricName = "vllm:prompt_tokens_by_source_total"
 	VLLMPromptTokensCachedTotalMetricName   = "vllm:prompt_tokens_cached_total"
@@ -166,6 +169,10 @@ type vllmMetricsAdapter struct {
 	requestSuccessTotal     *prometheus.CounterVec
 	prefixCacheHitsTotal    *prometheus.CounterVec
 	prefixCacheQueriesTotal *prometheus.CounterVec
+	// The external prefix cache is what a KV connector finds beyond the local
+	// one. The simulator's only such source is a remote prefill.
+	externalPrefixCacheHitsTotal    *prometheus.CounterVec
+	externalPrefixCacheQueriesTotal *prometheus.CounterVec
 	// numPreemptionsTotal is set only by fake metrics: the simulator does not
 	// preempt requests.
 	numPreemptionsTotal       *prometheus.CounterVec
@@ -192,12 +199,14 @@ type vllmMetricsAdapter struct {
 	maxNumGenerationTokensChan  common.Channel[metrics.HistogramUpdate]
 	requestParamsMaxTokensChan  common.Channel[metrics.HistogramUpdate]
 
-	promptTokensTotalChan       common.Channel[metrics.CounterUpdate]
-	generationTokensTotalChan   common.Channel[metrics.CounterUpdate]
-	prefixCacheHitsTotalChan    common.Channel[metrics.CounterUpdate]
-	prefixCacheQueriesTotalChan common.Channel[metrics.CounterUpdate]
-	promptTokensCachedTotalChan common.Channel[metrics.CounterUpdate]
-	numPreemptionsTotalChan     common.Channel[metrics.CounterUpdate]
+	promptTokensTotalChan               common.Channel[metrics.CounterUpdate]
+	generationTokensTotalChan           common.Channel[metrics.CounterUpdate]
+	prefixCacheHitsTotalChan            common.Channel[metrics.CounterUpdate]
+	prefixCacheQueriesTotalChan         common.Channel[metrics.CounterUpdate]
+	externalPrefixCacheHitsTotalChan    common.Channel[metrics.CounterUpdate]
+	externalPrefixCacheQueriesTotalChan common.Channel[metrics.CounterUpdate]
+	promptTokensCachedTotalChan         common.Channel[metrics.CounterUpdate]
+	numPreemptionsTotalChan             common.Channel[metrics.CounterUpdate]
 
 	lorasChan                     common.Channel[loraUpdate]
 	requestSuccessTotalChan       common.Channel[requestSuccessCounterUpdate]
@@ -299,19 +308,58 @@ func (m *vllmMetricsAdapter) OnRequestRunning(ev metrics.RequestRunning) {
 }
 
 // prefill started
-func (m *vllmMetricsAdapter) OnPrefillStarted(_ metrics.PrefillStarted) {
-	// State marker.
+// - update the external prefix cache counters. A remote prefill supplies every token
+// the local cache misses, so each queried token is a hit.
+func (m *vllmMetricsAdapter) OnPrefillStarted(ev metrics.PrefillStarted) {
+	if m.fake.Load() != nil || ev.RemotePrefillTokens <= 0 {
+		return
+	}
+	tokens := float64(ev.RemotePrefillTokens)
+	common.WriteToChannel(m.externalPrefixCacheHitsTotalChan, metrics.CounterUpdate{Add: &tokens}, m.logger)
+	common.WriteToChannel(m.externalPrefixCacheQueriesTotalChan, metrics.CounterUpdate{Add: &tokens}, m.logger)
 }
 
 // prefill step ended
 // - update prefill time histogram
 // - update TTFT histogram
+// - update the prompt token counters and count the first generated token
 func (m *vllmMetricsAdapter) OnPrefillEnded(ev metrics.PrefillEnded) {
 	if m.fake.Load() != nil {
 		return
 	}
 	common.WriteToChannel(m.reqPrefillTimeChan, metrics.Observation(ev.PrefillDuration), m.logger)
 	common.WriteToChannel(m.ttftChan, metrics.Observation(ev.TimeToFirstToken), m.logger)
+	m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
+	m.countGenerationTokens(ev.GenerationTokens)
+}
+
+// countPromptTokens adds a prompt to the prompt-token counters.
+func (m *vllmMetricsAdapter) countPromptTokens(prompt, cachedPrompt int, doRemotePrefill bool) {
+	promptTokens := float64(prompt)
+	common.WriteToChannel(m.promptTokensTotalChan, metrics.CounterUpdate{Add: &promptTokens}, m.logger)
+
+	// As in vLLM, a remote prefill transfers the prompt tokens that the prefix
+	// cache does not hold, so none are computed locally.
+	uncachedSource := promptSourceLocalCompute
+	if doRemotePrefill {
+		uncachedSource = promptSourceExternalKVTransfer
+	}
+	bySource := map[string]float64{}
+	if cacheHit := float64(cachedPrompt); cacheHit > 0 {
+		bySource[promptSourceLocalCacheHit] = cacheHit
+	}
+	if uncached := float64(prompt - cachedPrompt); uncached > 0 {
+		bySource[uncachedSource] = uncached
+	}
+	common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Add: bySource}, m.logger)
+	if cached := bySource[promptSourceLocalCacheHit] + bySource[promptSourceExternalKVTransfer]; cached > 0 {
+		common.WriteToChannel(m.promptTokensCachedTotalChan, metrics.CounterUpdate{Add: &cached}, m.logger)
+	}
+}
+
+func (m *vllmMetricsAdapter) countGenerationTokens(n int) {
+	tokens := float64(n)
+	common.WriteToChannel(m.generationTokensTotalChan, metrics.CounterUpdate{Add: &tokens}, m.logger)
 }
 
 func (m *vllmMetricsAdapter) OnDecodeStarted(_ metrics.DecodeStarted) {
@@ -319,12 +367,13 @@ func (m *vllmMetricsAdapter) OnDecodeStarted(_ metrics.DecodeStarted) {
 }
 
 // token generated
-// - update tpot and itl histograms
+// - update tpot and itl histograms and count the token
 func (m *vllmMetricsAdapter) OnTokenGenerated(ev metrics.TokenGenerated) {
 	if m.fake.Load() != nil {
 		return
 	}
 	common.WriteToChannel(m.perTokenLatencyChan, metrics.Observation(ev.InterTokenLatency), m.logger)
+	m.countGenerationTokens(1)
 }
 
 // decode ended
@@ -359,31 +408,13 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	}
 	common.WriteToChannel(m.requestSuccessTotalChan, requestSuccessCounterUpdate{Increment: &finishedReason}, m.logger)
 
-	// request finished successfully, update number of prompt and generated tokens
-	// both total and histogram metrics
+	// request finished successfully, observe its number of prompt and generated tokens
 	common.WriteToChannel(m.requestPromptTokensChan, metrics.Observation(float64(ev.PromptTokens)), m.logger)
 	common.WriteToChannel(m.requestGenerationTokensChan, metrics.Observation(float64(ev.GenerationTokens)), m.logger)
-	promptTokens := float64(ev.PromptTokens)
-	generationTokens := float64(ev.GenerationTokens)
-	common.WriteToChannel(m.promptTokensTotalChan, metrics.CounterUpdate{Add: &promptTokens}, m.logger)
-	common.WriteToChannel(m.generationTokensTotalChan, metrics.CounterUpdate{Add: &generationTokens}, m.logger)
-
-	// As in vLLM, a remote prefill transfers the prompt tokens that the prefix
-	// cache does not hold, so none are computed locally.
-	uncachedSource := promptSourceLocalCompute
-	if ev.DoRemotePrefill {
-		uncachedSource = promptSourceExternalKVTransfer
-	}
-	bySource := map[string]float64{}
-	if cacheHit := float64(ev.CachedPromptTokens); cacheHit > 0 {
-		bySource[promptSourceLocalCacheHit] = cacheHit
-	}
-	if uncached := float64(ev.PromptTokens - ev.CachedPromptTokens); uncached > 0 {
-		bySource[uncachedSource] = uncached
-	}
-	common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Add: bySource}, m.logger)
-	if cached := bySource[promptSourceLocalCacheHit] + bySource[promptSourceExternalKVTransfer]; cached > 0 {
-		common.WriteToChannel(m.promptTokensCachedTotalChan, metrics.CounterUpdate{Add: &cached}, m.logger)
+	m.countGenerationTokens(ev.UnreportedTokens)
+	if ev.FinishReason == common.CacheThresholdFinishReason {
+		// The request ended without a prefill, which counts the prompt otherwise.
+		m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
 	}
 
 	// if max_tokens is set, update the request_params_max_tokens histogram
@@ -472,10 +503,12 @@ func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 	m.maxNumGenerationTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.requestParamsMaxTokensChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.promptTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
-	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
+	m.generationTokensTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfTokens, ctx.Done())
 	m.requestSuccessTotalChan = common.NewChannel[requestSuccessCounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheHitsTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.prefixCacheQueriesTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
+	m.externalPrefixCacheHitsTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
+	m.externalPrefixCacheQueriesTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.promptTokensBySourceTotalChan = common.NewChannel[promptTokensBySourceUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.promptTokensCachedTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.numPreemptionsTotalChan = common.NewChannel[metrics.CounterUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
@@ -503,6 +536,8 @@ func (m *vllmMetricsAdapter) startPrometheusChannels(ctx context.Context) {
 	go common.Subscribe(ctx, m.requestSuccessTotalChan, m.updateRequestSuccessTotal)
 	go common.Subscribe(ctx, m.prefixCacheHitsTotalChan, m.updatePrefixCacheHitsTotal)
 	go common.Subscribe(ctx, m.prefixCacheQueriesTotalChan, m.updatePrefixCacheQueriesTotal)
+	go common.Subscribe(ctx, m.externalPrefixCacheHitsTotalChan, m.updateExternalPrefixCacheHitsTotal)
+	go common.Subscribe(ctx, m.externalPrefixCacheQueriesTotalChan, m.updateExternalPrefixCacheQueriesTotal)
 	go common.Subscribe(ctx, m.promptTokensBySourceTotalChan, m.updatePromptTokensBySourceTotal)
 	go common.Subscribe(ctx, m.promptTokensCachedTotalChan, m.updatePromptTokensCachedTotal)
 	go common.Subscribe(ctx, m.numPreemptionsTotalChan, m.updateNumPreemptionsTotal)
@@ -583,6 +618,30 @@ func (m *vllmMetricsAdapter) updatePrefixCacheQueriesTotal(upd metrics.CounterUp
 		m.prefixCacheQueriesTotal.WithLabelValues(m.config.DisplayModelName).Add(*upd.Add)
 	case upd.Reset != nil:
 		m.resetCounter(m.prefixCacheQueriesTotal, upd.Reset.Value)
+	}
+}
+
+func (m *vllmMetricsAdapter) updateExternalPrefixCacheHitsTotal(upd metrics.CounterUpdate) {
+	switch {
+	case upd.Add != nil:
+		if m.fake.Load() != nil {
+			return
+		}
+		m.externalPrefixCacheHitsTotal.WithLabelValues(m.config.DisplayModelName).Add(*upd.Add)
+	case upd.Reset != nil:
+		m.resetCounter(m.externalPrefixCacheHitsTotal, upd.Reset.Value)
+	}
+}
+
+func (m *vllmMetricsAdapter) updateExternalPrefixCacheQueriesTotal(upd metrics.CounterUpdate) {
+	switch {
+	case upd.Add != nil:
+		if m.fake.Load() != nil {
+			return
+		}
+		m.externalPrefixCacheQueriesTotal.WithLabelValues(m.config.DisplayModelName).Add(*upd.Add)
+	case upd.Reset != nil:
+		m.resetCounter(m.externalPrefixCacheQueriesTotal, upd.Reset.Value)
 	}
 }
 
@@ -883,6 +942,12 @@ func (m *vllmMetricsAdapter) buildMetrics() error {
 	if err := m.createAndRegisterPrefixCacheQueriesTotalCounter(); err != nil {
 		return err
 	}
+	if err := m.createAndRegisterExternalPrefixCacheHitsTotalCounter(); err != nil {
+		return err
+	}
+	if err := m.createAndRegisterExternalPrefixCacheQueriesTotalCounter(); err != nil {
+		return err
+	}
 	if err := m.createAndRegisterNumPreemptionsTotalCounter(); err != nil {
 		return err
 	}
@@ -1098,6 +1163,22 @@ func (m *vllmMetricsAdapter) createAndRegisterPrefixCacheQueriesTotalCounter() e
 	return m.register(m.prefixCacheQueriesTotal, "prometheus prefix_cache_queries_total counter register failed")
 }
 
+func (m *vllmMetricsAdapter) createAndRegisterExternalPrefixCacheHitsTotalCounter() error {
+	m.externalPrefixCacheHitsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: VLLMExternalPrefixCacheHitsTotalMetricName,
+		Help: "External prefix cache hits from KV connector cross-instance cache sharing, in terms of number of cached tokens.",
+	}, modelLabel)
+	return m.register(m.externalPrefixCacheHitsTotal, "prometheus external_prefix_cache_hits_total counter register failed")
+}
+
+func (m *vllmMetricsAdapter) createAndRegisterExternalPrefixCacheQueriesTotalCounter() error {
+	m.externalPrefixCacheQueriesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: VLLMExternalPrefixCacheQueriesTotalMetricName,
+		Help: "External prefix cache queries from KV connector cross-instance cache sharing, in terms of number of queried tokens.",
+	}, modelLabel)
+	return m.register(m.externalPrefixCacheQueriesTotal, "prometheus external_prefix_cache_queries_total counter register failed")
+}
+
 func (m *vllmMetricsAdapter) createAndRegisterNumPreemptionsTotalCounter() error {
 	m.numPreemptionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: VLLMNumPreemptionsTotalMetricName,
@@ -1141,6 +1222,8 @@ func (m *vllmMetricsAdapter) setInitialValues() {
 		m.runningRequests.WithLabelValues(m.config.DisplayModelName).Set(0)
 		m.waitingRequests.WithLabelValues(m.config.DisplayModelName).Set(0)
 		m.kvCacheUsagePercentage.WithLabelValues(m.config.DisplayModelName).Set(0)
+		m.externalPrefixCacheHitsTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
+		m.externalPrefixCacheQueriesTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
 		m.numPreemptionsTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
 		for _, source := range promptTokenSources {
 			m.promptTokensBySourceTotal.WithLabelValues(m.config.DisplayModelName, source).Add(0)
@@ -1262,6 +1345,13 @@ func (m *vllmMetricsAdapter) applyFakeMetrics(update *VLLMFakeMetrics) {
 	}
 	if update.PrefixCacheHits != nil {
 		common.WriteToChannel(m.prefixCacheHitsTotalChan, metrics.CounterUpdate{Reset: &metrics.CounterReset{Value: metrics.Int64ToFloat64(update.PrefixCacheHits)}}, m.logger)
+	}
+
+	if update.ExternalPrefixCacheQueries != nil {
+		common.WriteToChannel(m.externalPrefixCacheQueriesTotalChan, metrics.CounterUpdate{Reset: &metrics.CounterReset{Value: metrics.Int64ToFloat64(update.ExternalPrefixCacheQueries)}}, m.logger)
+	}
+	if update.ExternalPrefixCacheHits != nil {
+		common.WriteToChannel(m.externalPrefixCacheHitsTotalChan, metrics.CounterUpdate{Reset: &metrics.CounterReset{Value: metrics.Int64ToFloat64(update.ExternalPrefixCacheHits)}}, m.logger)
 	}
 
 	if update.PromptTokensBySource != nil {

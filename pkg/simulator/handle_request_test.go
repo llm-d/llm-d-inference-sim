@@ -270,6 +270,38 @@ var _ = Describe("Concurrent requests with the same client request ID", func() {
 	})
 })
 
+var _ = Describe("Sleep with a request in flight", func() {
+	It("reports an empty KV cache", func() {
+		GinkgoT().Setenv("POD_IP", "localhost")
+		GinkgoT().Setenv("VLLM_SERVER_DEV_MODE", "1")
+		sim := newHandleRequestTestSim(context.Background(), 1, "--enable-sleep-mode",
+			"--enable-kvcache", "--kv-cache-size", "16", "--block-size", "8")
+		usage := func() float64 {
+			families, err := sim.Context.prometheusRegistry.Gather()
+			Expect(err).NotTo(HaveOccurred())
+			for _, family := range families {
+				if family.GetName() == "vllm:kv_cache_usage_perc" {
+					return family.GetMetric()[0].GetGauge().GetValue()
+				}
+			}
+			return -1
+		}
+
+		req := newTextCompletionsRequestWithChoices("in-flight", 1)
+		req.Prompt = []api.PromptInput{{Text: "the quick brown fox jumps over the lazy dog while the old cat sleeps under the tree"}}
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		_, err := reqCtx.HandleRequest()
+		Expect(err).To(BeNil())
+		Eventually(usage).Should(BeNumerically(">", 0))
+
+		Expect(sim.Context.Sleep()).To(BeTrue())
+		reqCtx.KVCacheOnRequestEnd()
+		Eventually(usage).Should(BeZero())
+	})
+})
+
 var _ = Describe("simulateResponseProcessing", func() {
 	type processingResult struct {
 		sent      int
@@ -309,6 +341,24 @@ var _ = Describe("simulateResponseProcessing", func() {
 		Expect(respChan.Channel).To(BeEmpty())
 		Expect(bus.PrefillStarted.Channel).To(HaveLen(1))
 		Expect(bus.PrefillEnded.Channel).To(BeEmpty())
+	})
+
+	It("reports the prompt tokens of a remote prefill when prefill starts", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+		local := newTextCompletionsRequestWithChoices("local", 1)
+		remote := newTextCompletionsRequestWithChoices("remote", 1)
+		remote.KVParams = &api.KVTransferParams{DoRemotePrefill: true}
+		for _, step := range []struct {
+			req    *endpoint.TextCompletionsParsedRequest
+			tokens int
+		}{{local, 0}, {remote, 1}} {
+			_, _, completed := startProcessing(sim, context.Background(), step.req)
+			Eventually(completed).Should(Receive())
+			var started metrics.PrefillStarted
+			Expect(bus.PrefillStarted.Channel).To(Receive(&started))
+			Expect(started.RemotePrefillTokens).To(Equal(step.tokens), step.req.RequestID)
+		}
 	})
 
 	It("does not start prefill for a response abandoned after request validation", func() {
@@ -474,7 +524,7 @@ var _ = Describe("processRequest", func() {
 			return req
 		}),
 		Entry("decision prompt over the context window", "10", func() endpoint.Request {
-			req := &endpoint.DecisionRequest{Protocol: endpoint.DecisionsProtocol}
+			req := &endpoint.DecisionRequest{Protocol: vllm.NewDecisionsProtocol()}
 			Expect(req.Unmarshal([]byte(`{"model":"` + common.TestModelName +
 				`","input":"one two three four five six seven eight nine ten eleven twelve",` +
 				`"questions":[{"type":"predicate","instructions":"q"}]}`))).To(Succeed())
@@ -572,6 +622,62 @@ var _ = Describe("processRequest", func() {
 		Expect(bus.RequestRunning.Channel).To(HaveLen(1))
 		Expect(bus.RequestFailed.Channel).To(HaveLen(1))
 		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())
+	})
+
+	leasedRequest := func(expiry time.Time) *endpoint.TextCompletionsParsedRequest {
+		req := newTextCompletionsRequestWithChoices("leased", 1)
+		req.KVParams = &api.KVTransferParams{DoRemotePrefill: true, RemoteBlocksExpiryUnixMs: expiry.UnixMilli()}
+		return req
+	}
+
+	It("counts a decode whose KV lease ran out as running and failed", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		_, _, respChan, topErr, _ := sim.HandleRequest(context.Background(), leasedRequest(time.Now().Add(-time.Second)))
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		var response *endpoint.ResponseInfo
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.Err).To(BeNil())
+		Expect(response.Status).To(Equal(endpoint.ResponseStatusCreated))
+		Expect(respChan.Channel).To(Receive(&response))
+		Expect(response.Err).NotTo(BeNil())
+		Expect(response.Err.Code).To(Equal(fasthttp.StatusInternalServerError))
+		Expect(sim.Context.nRunningReqs.Load()).To(BeZero())
+		Expect(bus.RequestRunning.Channel).To(HaveLen(1))
+		Expect(bus.RequestFailed.Channel).To(HaveLen(1))
+		Expect(bus.RequestSucceeded.Channel).To(BeEmpty())
+	})
+
+	It("serves a decode whose KV lease runs out after it arrived", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		expiry := time.Now().Add(200 * time.Millisecond)
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), leasedRequest(expiry))
+		Expect(topErr).To(BeNil())
+		reqCtx := <-sim.newRequests.Channel
+		Expect(reqCtx.StartProcessingTime()).To(BeTemporally("<", expiry))
+		Eventually(time.Now).Should(BeTemporally(">", expiry))
+		sim.processRequest(reqCtx)
+
+		Expect(bus.RequestFailed.Channel).To(BeEmpty())
+		Expect(bus.RequestSucceeded.Channel).To(HaveLen(1))
+	})
+
+	It("ignores the lease of a record without do_remote_prefill", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1)
+		bus := useUnreadMetricsBus(sim)
+
+		req := leasedRequest(time.Now().Add(-time.Second))
+		req.KVParams.DoRemotePrefill = false
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		Expect(bus.RequestSucceeded.Channel).To(HaveLen(1))
 	})
 
 	It("reports the full prompt and no cached or generated tokens on the failure event of a request that fails before generation", func() {
@@ -696,4 +802,25 @@ var _ = Describe("sleepUnlessDone", func() {
 		Entry("returns early once done is closed", 10*time.Second, closed, false),
 		Entry("stops a loop without latency once done is closed", time.Duration(0), closed, false),
 	)
+})
+
+var _ = Describe("simulateInterTokenLatency", func() {
+	It("does not add timer overshoot to the decode time of a long response", func() {
+		const tokens = 20000
+		sim := newHandleRequestTestSim(context.Background(), 1,
+			"--inter-token-latency", "10us", "--max-model-len", "100000")
+		bus := useUnreadMetricsBus(sim)
+
+		req := newTextCompletionsRequestWithChoices("long", 1)
+		req.Prompt = []api.PromptInput{{Text: strings.Repeat("token ", tokens)}}
+		_, _, _, topErr, _ := sim.HandleRequest(context.Background(), req)
+		Expect(topErr).To(BeNil())
+		sim.processRequest(<-sim.newRequests.Channel)
+
+		var decode metrics.DecodeEnded
+		Expect(bus.DecodeEnded.Channel).To(Receive(&decode))
+		// The latencies add up to 0.2s. Timers fire tens of microseconds late,
+		// so a full wait for every token would take more than 1s.
+		Expect(decode.DecodeDuration).To(And(BeNumerically(">=", 0.19), BeNumerically("<", 0.6)))
+	})
 })

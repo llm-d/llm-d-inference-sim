@@ -17,6 +17,7 @@ limitations under the License.
 package common
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -131,7 +132,7 @@ func rejectSeparateBoolValue(f *pflag.FlagSet, args []string) error {
 // arguments it consumes follows from its NoOptDefVal, the same field that
 // drives pflag's own parsing: "true" for a boolean-style flag (none), the
 // dummy sentinel for the several-values flags (every following argument up
-// to the next "--flag"), and anything else for an ordinary flag (exactly
+// to the next flag), and anything else for an ordinary flag (exactly
 // one).
 func strayArgs(f *pflag.FlagSet, args []string) []string {
 	var stray []string
@@ -139,8 +140,15 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		arg := args[i]
 		rest, isLong := strings.CutPrefix(arg, "--")
 		if !isLong {
-			if arg != "" && !strings.HasPrefix(arg, "-") {
+			shorthand, isShort := strings.CutPrefix(arg, "-")
+			if !isShort && arg != "" {
 				stray = append(stray, arg)
+			}
+			if isShort && len(shorthand) == 1 {
+				// "-v 5": only a shorthand on its own takes the next argument
+				if flag := f.ShorthandLookup(shorthand); flag != nil && flag.NoOptDefVal == "" {
+					i++
+				}
 			}
 			continue
 		}
@@ -153,7 +161,7 @@ func strayArgs(f *pflag.FlagSet, args []string) []string {
 		case boolNoOptDefVal:
 			// boolean-style flag: takes no value
 		case dummy:
-			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
 		default:
@@ -279,6 +287,8 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.DurationVar(&config.Latencies.KVCacheTransferLatencyStdDev, "kv-cache-transfer-latency-std-dev", config.Latencies.KVCacheTransferLatencyStdDev, "Standard deviation for time for KV-cache transfer from a remote instance, e.g. 100ms")
 	f.DurationVar(&config.Latencies.KVCacheTransferTimePerToken, "kv-cache-transfer-time-per-token", config.Latencies.KVCacheTransferTimePerToken, "Time for KV-cache transfer per token from a remote instance, e.g. 100ms")
 	f.DurationVar(&config.Latencies.KVCacheTransferTimeStdDev, "kv-cache-transfer-time-std-dev", config.Latencies.KVCacheTransferTimeStdDev, "Standard deviation for time for KV-cache transfer per token from a remote instance, e.g. 100ms")
+	f.DurationVar(&config.KVLeaseDuration, "kv-lease-duration", config.KVLeaseDuration, "How long the KV blocks of a prefill stay readable by a decode request, e.g. 30s. Default is 0 (without limit)")
+	f.StringVar(&config.KVLeaseExpiredPolicy, "kv-lease-expired-policy", config.KVLeaseExpiredPolicy, "What a decode request gets when it arrives after the lease of its KV blocks has run out: fail - an internal server error; corrupt - a successful response with wrong tokens")
 	f.Int64Var(&config.Seed, "seed", config.Seed, "Random seed for operations (if not set, current Unix time in nanoseconds is used)")
 	f.Float64Var(&config.Latencies.TimeFactorUnderLoad, "time-factor-under-load", config.Latencies.TimeFactorUnderLoad, "Time factor under load (must be >= 1.0)")
 
@@ -294,6 +304,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 
 	f.IntVar(&config.DPSize, "data-parallel-size", config.DPSize, "Number of ranks to run")
 	f.IntVar(&config.Rank, "data-parallel-rank", config.Rank, "The rank when running each rank in a process. If set, data-parallel-size is ignored")
+	f.BoolVar(&config.DPSinglePort, "data-parallel-single-port", config.DPSinglePort, "Serve all data-parallel-size ranks on port, sending each request to the rank it names")
 
 	f.StringVar(&config.Dataset.DatasetPath, "dataset-path", config.Dataset.DatasetPath, "Local path to the sqlite db file for response generation from a dataset")
 	f.StringVar(&config.Dataset.DatasetURL, "dataset-url", config.Dataset.DatasetURL, "URL to download the sqlite db file for response generation from a dataset")
@@ -329,6 +340,19 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.Lookup("failure-types").NoOptDefVal = dummy
 	f.Lookup("failure-types").DefValue = ""
 
+	f.IntVar(&config.StreamFailureInjectionRate, "stream-failure-injection-rate", config.StreamFailureInjectionRate,
+		"Probability (0-100) that a streamed chat or text completion fails mid-stream")
+	streamFailureTypes := GetParamValueFromArgs("stream-failure-types")
+	var dummyStreamFailureTypes multiString
+	f.Var(&dummyStreamFailureTypes, "stream-failure-types",
+		"List of mid-stream failure types to inject ("+strings.Join(ValidStreamFailureTypes, ", ")+")")
+	f.Lookup("stream-failure-types").NoOptDefVal = dummy
+	f.Lookup("stream-failure-types").DefValue = ""
+	f.IntVar(&config.StreamFailureAfterTokens, "stream-failure-after-tokens", config.StreamFailureAfterTokens,
+		"Number of tokens a choice streams before it fails mid-stream")
+	f.IntVar(&config.StreamFailureAfterTokensMax, "stream-failure-after-tokens-max", config.StreamFailureAfterTokensMax,
+		"If not 0, the number of tokens before a mid-stream failure is drawn from stream-failure-after-tokens to this value")
+
 	f.StringVar(&config.SSL.SSLCertFile, "ssl-certfile", config.SSL.SSLCertFile, "Path to SSL certificate file for HTTPS (optional)")
 	f.StringVar(&config.SSL.SSLKeyFile, "ssl-keyfile", config.SSL.SSLKeyFile, "Path to SSL private key file for HTTPS (optional)")
 	AddToggle(f, &config.SSL.SelfSignedCerts,
@@ -356,6 +380,7 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	f.IntVar(&config.ImageEmissionRate, "image-emission-rate", config.ImageEmissionRate, "Probability (0-100) of emitting a synthetic image chunk per chat completion request in omni mode")
 	f.DurationVar(&config.Latencies.TimeToGenerateImage, "time-to-generate-image", config.Latencies.TimeToGenerateImage, "Simulated time to generate an image in omni mode, e.g. 500ms")
 	f.DurationVar(&config.Latencies.TimeToGenerateImageStdDev, "time-to-generate-image-std-dev", config.Latencies.TimeToGenerateImageStdDev, "Standard deviation for time to generate an image in omni mode, e.g. 50ms")
+	f.DurationVar(&config.Latencies.EncodeTimePerToken, "encode-time-per-token", config.Latencies.EncodeTimePerToken, "Simulated time to encode one embedding of a multimodal item that is not in the encoder cache, in encoder-only mode, e.g. 30us")
 
 	// These values were manually parsed above in GetParamValueFromArgs, we leave this in order to get these flags in --help
 	var dummyString string
@@ -428,9 +453,17 @@ func ParseCommandParamsAndLoadConfig(eng Engine) (*Configuration, error) {
 	if failureTypes != nil {
 		config.FailureTypes = failureTypes
 	}
+	if streamFailureTypes != nil {
+		config.StreamFailureTypes = streamFailureTypes
+	}
 
 	eng.ApplyEnv(config, f.Changed)
 
+	// Checked here rather than in validate: each rank of a single-port
+	// configuration runs with its own rank set.
+	if config.DPSinglePort && config.Rank >= 0 {
+		return nil, errors.New("data-parallel-single-port cannot be used with data-parallel-rank")
+	}
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
@@ -451,7 +484,7 @@ func GetParamValueFromArgs(param string) []string {
 	var readValues bool
 	for _, arg := range os.Args[1:] {
 		if readValues {
-			if strings.HasPrefix(arg, "--") {
+			if strings.HasPrefix(arg, "-") {
 				break
 			}
 			if arg != "" {

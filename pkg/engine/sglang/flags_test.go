@@ -95,7 +95,9 @@ var _ = Describe("Configuration", func() {
 		// dataset serves responses.
 		Entry("enable-sleep-mode", "enable-sleep-mode: true\n", "enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "enable-reasoning-parser: true\n", "enable-reasoning-parser"),
+		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
+		Entry("encoder-cache-size", "encoder-cache-size: 4096\n", "encoder-cache-size"),
 	)
 
 	// The same settings on the command line, for the symmetry the report above is
@@ -107,7 +109,9 @@ var _ = Describe("Configuration", func() {
 		},
 		Entry("enable-sleep-mode", "--enable-sleep-mode"),
 		Entry("enable-reasoning-parser", "--enable-reasoning-parser"),
+		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
+		Entry("encoder-cache-size", "--encoder-cache-size=4096"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",
@@ -166,11 +170,51 @@ var _ = Describe("Configuration", func() {
 		Entry("overridden by the flag", false, "enable-metrics: true\n", "--no-enable-metrics"),
 	)
 
+	DescribeTable("should resolve the request header overrides",
+		func(expected bool, env, contents string, flags ...string) {
+			GinkgoT().Setenv("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES", env)
+			args := append([]string{"cmd", "--model", "m", "--config", writeConfig(contents)}, flags...)
+			config, err := createSimConfig(args)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.EnableRequestHeaderOverrides).To(Equal(expected))
+		},
+		Entry("off by default", false, "", ""),
+		Entry("on by the environment variable", true, "1", ""),
+		Entry("on by another spelling SGLang takes", true, "Yes", ""),
+		Entry("on by the config file", true, "", "enable-request-header-overrides: true\n"),
+		Entry("on by the flag", true, "", "", "--enable-request-header-overrides"),
+		Entry("off by the environment variable over the file", false, "off", "enable-request-header-overrides: true\n"),
+		Entry("off by the flag over the environment variable", false, "1", "", "--enable-request-header-overrides=false"),
+	)
+
+	It("should reject an environment variable for the request header overrides that is not a boolean", func() {
+		GinkgoT().Setenv("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES", "maybe")
+		_, err := createSimConfig([]string{"cmd", "--model", "m"})
+		Expect(err).To(MatchError(ContainSubstring("SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES")))
+	})
+
 	It("should reject a non-boolean metrics toggle in a config file", func() {
 		_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName,
 			"--config", writeConfig("enable-metrics: yes please\n")})
 		Expect(err).To(MatchError(ContainSubstring("enable-metrics must be a boolean")))
 	})
+
+	DescribeTable("should resolve the request tracing settings",
+		func(enabled bool, endpoint, body string, args ...string) {
+			config, err := createSimConfig(append([]string{"cmd", "--model", common.TestModelName,
+				"--config", writeConfig(body)}, args...))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.EnableTrace).To(Equal(enabled))
+			Expect(config.OTLPTracesEndpoint).To(Equal(endpoint))
+		},
+		Entry("off by default", false, "localhost:4317", ""),
+		Entry("on by the flag", true, "localhost:4317", "", "--enable-trace"),
+		Entry("off with only an endpoint", false, "http://otel-collector:4317", "",
+			"--otlp-traces-endpoint", "http://otel-collector:4317"),
+		Entry("from the file", true, "from-yaml:4317", "enable-trace: true\notlp-traces-endpoint: from-yaml:4317\n"),
+		Entry("overridden by the flags", false, "from-flag:4317", "enable-trace: true\notlp-traces-endpoint: from-yaml:4317\n",
+			"--no-enable-trace", "--otlp-traces-endpoint", "from-flag:4317"),
+	)
 
 	DescribeTable("should parse fake metrics",
 		func(flagValue string, body string) {
@@ -409,5 +453,64 @@ var _ = Describe("Setting names", func() {
 
 		Expect(shown).To(HaveKeyWithValue("context-length", BeEquivalentTo(512)))
 		Expect(shown).NotTo(HaveKey("max-model-len"))
+	})
+
+	It("should take the publisher settings from --kv-events-config as sglang does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"publisher": "zmq", "endpoint": "tcp://*:5570", "bind": true, "topic": "kv@static"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
+		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
+
+		config, err = createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "sglang's default publisher is null")
+	})
+
+	It("should read kv-events-config from a config file", func() {
+		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(
+			"model: " + common.TestModelName + "\nenable-kvcache: true\n" +
+				`kv-events-config: '{"publisher": "zmq", "endpoint": "tcp://*:5571"}'` + "\n")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5571"))
+	})
+
+	DescribeTable("should map sglang's KV-events config onto the publisher settings",
+		func(value string, expected common.KVCacheConfig) {
+			// Set to values no default matches, so each entry shows what it changed.
+			kv := common.KVCacheConfig{ZMQEndpoint: "tcp://127.0.0.1:5557", ZMQTopic: "old",
+				KVEventsReplayEndpoint: "tcp://*:6000", KVEventsReplayQueueSize: 1024}
+			Expect(common.ApplyKVEventsConfig(&kv, []string{value}, nil, newKVEventsConfig())).To(Succeed())
+			Expect(kv).To(Equal(expected))
+		},
+		Entry("the default null publisher", `{"endpoint": "tcp://*:5557"}`,
+			common.KVCacheConfig{ZMQTopic: "old", KVEventsReplayQueueSize: 1024}),
+		Entry("the zmq publisher and sglang's own fields", `{"publisher": "zmq", "endpoint": "tcp://10.0.0.2:5557", `+
+			`"bind": false, "format": "default", "topic": "t", "replay_endpoint": null}`,
+			common.KVCacheConfig{ZMQEndpoint: "tcp://10.0.0.2:5557", ZMQTopic: "t", KVEventsReplayQueueSize: 10000}),
+	)
+
+	DescribeTable("should reject an invalid --kv-events-config",
+		func(value string, expected string) {
+			_, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--kv-events-config", value})
+			Expect(err).To(MatchError(ContainSubstring(expected)))
+		},
+		Entry("vLLM's enable_kv_cache_events", `{"enable_kv_cache_events": true}`, `unknown field "enable_kv_cache_events"`),
+		Entry("an unknown publisher", `{"publisher": "kafka"}`, "publisher must be"),
+		Entry("the Dynamo format", `{"publisher": "zmq", "format": "dynamo"}`, `format "dynamo" is not supported`),
+		Entry("bind on a dialed endpoint", `{"publisher": "zmq", "endpoint": "tcp://127.0.0.1:5557", "bind": true}`,
+			"bind is true, but the publisher dials tcp://127.0.0.1:5557"),
+		Entry("no bind on a wildcard endpoint", `{"publisher": "zmq", "bind": false}`,
+			"bind is false, but the publisher binds tcp://*:5557"),
+		Entry("a zero buffer_steps", `{"publisher": "zmq", "buffer_steps": 0}`, "buffer_steps must be at least 1"),
+		Entry("an empty endpoint", `{"publisher": "zmq", "endpoint": ""}`, "endpoint must not be empty"),
+	)
+
+	It("should apply the last of repeated --kv-events-config flags, as sglang does", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName, "--enable-kvcache",
+			"--kv-events-config", `{"publisher": "null"}`, `--kv-events-config={"publisher": "zmq", "endpoint": "tcp://*:5570"}`})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
 	})
 })

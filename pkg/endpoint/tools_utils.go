@@ -255,8 +255,9 @@ func createToolCalls(
 	return generateCalls(tools, min)
 }
 
-// createSingleToolCall generates at most one tool call. Used by the Responses API
-// path where Praxis requires exactly one function_call per round.
+// createSingleToolCall generates at most one tool call. Used for chat completions that
+// disable parallel tool calls, and by the Responses API path where Praxis requires exactly
+// one function_call per round.
 func createSingleToolCall(
 	tools []api.Tool,
 	toolChoice api.ToolChoice,

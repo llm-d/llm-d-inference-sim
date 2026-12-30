@@ -42,7 +42,9 @@ type ResponseContext interface {
 	UsageData() *api.Usage
 	DisplayModel() string
 	DoRemotePrefill() bool
-	DoRemoteDecode() bool
+	// PrefillKVParams returns the kv_transfer_params of a prefill response, whose
+	// lease starts at the call, and nil when the request is not a prefill.
+	PrefillKVParams() *api.KVTransferParams
 	NumberCachedPromptTokens() int
 	ResponseTokens() *api.Tokenized
 	ReasoningTokenCount() int
@@ -54,12 +56,18 @@ type ResponseContext interface {
 	SetCreationTime(int64)
 	TopLogprobs() *int
 	ECTransferParams() map[string]api.ECTransferParams
+	// MMItems returns the request's multimodal items in prompt order, in
+	// encoder-only mode only.
+	MMItems() []MMItem
 	SendImage() bool
 	// HasAudioOutput reports whether this response should include audio in
 	// the message (chat completions with modalities containing "audio").
 	HasAudioOutput() bool
 	setWG(*sync.WaitGroup)
 	Done()
+	// abortAfter ends the response after the first n tokens it streams, with
+	// the abort finish reason, unless it streams fewer.
+	abortAfter(n int)
 }
 
 type baseResponseContext struct {
@@ -88,6 +96,8 @@ type baseResponseContext struct {
 	sendUsage bool
 	// number of logprob options to include or nil if no logprobs needed
 	nLogprobs *int
+	// multimodal items of the request, set in encoder-only mode
+	mmItems []MMItem
 	// wait group of this response
 	wg *sync.WaitGroup
 }
@@ -125,8 +135,11 @@ func (respCtx *baseResponseContext) RequestID() string {
 func (respCtx *baseResponseContext) DoRemotePrefill() bool {
 	return respCtx.remotePrefill
 }
-func (respCtx *baseResponseContext) DoRemoteDecode() bool {
-	return respCtx.remoteDecode
+func (respCtx *baseResponseContext) PrefillKVParams() *api.KVTransferParams {
+	if !respCtx.remoteDecode {
+		return nil
+	}
+	return api.BuildPrefillKVTransferParams(respCtx.reqCtx.kvLeaseDuration())
 }
 func (respCtx *baseResponseContext) NumberCachedPromptTokens() int {
 	return respCtx.nCachedPromptTokens
@@ -159,6 +172,10 @@ func (respCtx *baseResponseContext) ECTransferParams() map[string]api.ECTransfer
 	return nil
 }
 
+func (respCtx *baseResponseContext) MMItems() []MMItem {
+	return respCtx.mmItems
+}
+
 func (b *baseResponseContext) Done() {
 	b.wg.Done()
 }
@@ -174,7 +191,7 @@ func (b *baseResponseContext) HasAudioOutput() bool { return false }
 func RespIsEmpty(respCtx ResponseContext) bool {
 	tokens := respCtx.ResponseTokens()
 	if tokens == nil {
-		return respCtx.ToolCalls() == nil
+		return len(respCtx.ToolCalls()) == 0
 	}
 	return len(tokens.Tokens) == 0
 }

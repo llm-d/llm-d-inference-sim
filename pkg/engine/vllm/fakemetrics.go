@@ -97,6 +97,10 @@ type VLLMFakeMetrics struct {
 	PrefixCacheHits *int64 `yaml:"prefix-cache-hits" json:"prefix-cache-hits,omitempty"`
 	// PrefixCacheQueries is the initial value for the prefix cache queries counter (in tokens)
 	PrefixCacheQueries *int64 `yaml:"prefix-cache-queries" json:"prefix-cache-queries,omitempty"`
+	// ExternalPrefixCacheHits is the initial value for the external prefix cache hits counter (in tokens)
+	ExternalPrefixCacheHits *int64 `yaml:"external-prefix-cache-hits" json:"external-prefix-cache-hits,omitempty"`
+	// ExternalPrefixCacheQueries is the initial value for the external prefix cache queries counter (in tokens)
+	ExternalPrefixCacheQueries *int64 `yaml:"external-prefix-cache-queries" json:"external-prefix-cache-queries,omitempty"`
 
 	// PromptTokensBySource is the number of prompt tokens per source, key: source
 	// (local_compute, local_cache_hit, external_kv_transfer).
@@ -161,18 +165,11 @@ func (f *VLLMFakeMetrics) Validate() error {
 		addRequiredFinishReasons(f.RequestSuccessTotal)
 	}
 
-	if f.PrefixCacheHits != nil && *f.PrefixCacheHits < 0 {
-		return errors.New("fake metrics prefix-cache-hits cannot be negative")
+	if err := validateCacheCounts("prefix-cache", f.PrefixCacheHits, f.PrefixCacheQueries); err != nil {
+		return err
 	}
-	if f.PrefixCacheQueries != nil && *f.PrefixCacheQueries < 0 {
-		return errors.New("fake metrics prefix-cache-queries cannot be negative")
-	}
-	if (f.PrefixCacheHits == nil) != (f.PrefixCacheQueries == nil) {
-		return errors.New("fake metrics prefix-cache-hits and prefix-cache-queries must be specified together")
-	}
-	if f.PrefixCacheHits != nil && f.PrefixCacheQueries != nil &&
-		*f.PrefixCacheHits > *f.PrefixCacheQueries {
-		return errors.New("fake metrics prefix-cache-hits cannot exceed prefix-cache-queries")
+	if err := validateCacheCounts("external-prefix-cache", f.ExternalPrefixCacheHits, f.ExternalPrefixCacheQueries); err != nil {
+		return err
 	}
 
 	if f.PromptTokensBySource != nil {
@@ -195,6 +192,21 @@ func (f *VLLMFakeMetrics) Validate() error {
 		return errors.New("fake metrics num-preemptions cannot be negative")
 	}
 
+	return nil
+}
+
+// validateCacheCounts checks a cache's hits and queries, which are set together.
+func validateCacheCounts(cache string, hits, queries *int64) error {
+	switch {
+	case hits != nil && *hits < 0:
+		return fmt.Errorf("fake metrics %s-hits cannot be negative", cache)
+	case queries != nil && *queries < 0:
+		return fmt.Errorf("fake metrics %s-queries cannot be negative", cache)
+	case (hits == nil) != (queries == nil):
+		return fmt.Errorf("fake metrics %s-hits and %s-queries must be specified together", cache, cache)
+	case hits != nil && *hits > *queries:
+		return fmt.Errorf("fake metrics %s-hits cannot exceed %s-queries", cache, cache)
+	}
 	return nil
 }
 

@@ -34,6 +34,7 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common/logging"
+	"github.com/llm-d/llm-d-inference-sim/pkg/common/tracing"
 	"github.com/llm-d/llm-d-inference-sim/pkg/dataset"
 	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	"github.com/llm-d/llm-d-inference-sim/pkg/kvcache"
@@ -68,6 +69,8 @@ type SimContext struct {
 	// them and updates prometheusRegistry.
 	metricsBus         *metrics.MetricsBus
 	prometheusRegistry *prometheus.Registry
+	// requestTracer is nil when tracing is off
+	requestTracer tracing.RequestTracer
 	// config holds the simulator's configuration as an atomic pointer so that
 	// admin updates can swap it under concurrent readers. Access via Config()/SetConfig().
 	config atomic.Pointer[common.Configuration]
@@ -82,6 +85,8 @@ type SimContext struct {
 	Random *common.Random
 	// kv cache functionality
 	kvcacheHelper *kvcache.KVCacheHelper
+	// encoderCache holds the encoded multimodal items, nil outside encoder-only mode
+	encoderCache *encoderCache
 	// dataset is used for token generation in responses
 	dataset dataset.Dataset
 	// latencyCalculator calculates the delays in simulator's responses.
@@ -113,15 +118,18 @@ type SimContext struct {
 }
 
 // Engine is the part of the active engine the simulator core calls: its
-// configuration checks, its metrics and KV-event formats, its queue-full
-// status, and its embeddings input limit. Structurally satisfied by
-// engine.Engine; declared here because pkg/simulator cannot import pkg/engine
-// without closing an import cycle through pkg/communication's tests.
+// configuration checks, its metrics, KV-event and trace-span formats, its
+// queue-full status, where a KV transfer waits, and its embeddings input limit.
+// Structurally satisfied by engine.Engine; declared here because pkg/simulator
+// cannot import pkg/engine without closing an import cycle through
+// pkg/communication's tests.
 type Engine interface {
 	ValidateConfig(cfg *common.Configuration) error
 	NewMetricsAdapter(ctx context.Context, registry *prometheus.Registry,
 		logger logr.Logger, config common.Configuration) (metrics.MetricsAdapter, error)
 	NewKVEventEncoder(config common.Configuration) (kvcache.EventEncoder, error)
+	// NewRequestTracer is documented on engine.Engine.
+	NewRequestTracer(config common.Configuration) (tracing.RequestTracer, error)
 	// NewFakeMetrics returns a zero-valued FakeMetrics for this engine so
 	// POST /admin/config can enable fake metrics at runtime when the process
 	// was started without --fake-metrics. Engines that do not support fake
@@ -130,6 +138,8 @@ type Engine interface {
 	// QueueFullStatus is the HTTP status of a request rejected because the
 	// waiting queue is full.
 	QueueFullStatus() int
+	// QueuesKVTransfer is documented on engine.Engine.
+	QueuesKVTransfer() bool
 	// EmbeddingInputLimit is documented on engine.Engine.
 	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }
@@ -261,6 +271,11 @@ func (s *SimContext) initialize(ctx context.Context) error {
 		s.metricsBus = metrics.NewDisabledMetricsBus()
 	}
 
+	s.requestTracer, err = s.Engine.NewRequestTracer(*s.Config())
+	if err != nil {
+		return err
+	}
+
 	// KVCache doesn't support images at the moment, so in mm-encoder only mode
 	// we don't start it.
 	if s.Config().KVCache.EnableKVCache && !s.Config().MMEncoderOnly {
@@ -275,6 +290,10 @@ func (s *SimContext) initialize(ctx context.Context) error {
 		}
 
 		go s.kvcacheHelper.Run(ctx)
+	}
+
+	if s.Config().MMEncoderOnly {
+		s.encoderCache = newEncoderCache(s.Config().EncoderCacheSize)
 	}
 
 	err = s.initDataset(ctx)
@@ -361,8 +380,8 @@ func (s *SimContext) Logger() logr.Logger {
 }
 
 // Sleep transitions the simulator into sleep mode, discarding the KV cache
-// if enabled. It is a no-op, reporting false, unless sleep mode is enabled
-// and the simulator is running in dev mode.
+// and the encoder cache if enabled. It is a no-op, reporting false, unless
+// sleep mode is enabled and the simulator is running in dev mode.
 func (s *SimContext) Sleep() bool {
 	cfg := s.Config()
 	if !cfg.EnableSleepMode || !cfg.DevMode {
@@ -373,6 +392,9 @@ func (s *SimContext) Sleep() bool {
 	s.sleepingTags = map[string]bool{sleepTagWeights: true, sleepTagKVCache: true}
 	if cfg.KVCache.EnableKVCache {
 		s.kvcacheHelper.Discard()
+	}
+	if s.encoderCache != nil {
+		s.encoderCache.clear()
 	}
 	return true
 }
@@ -457,6 +479,10 @@ func (s *SimContext) RequestStarted(req api.Request, queued bool) {
 
 // GetResponseTokens generates response tokens for req from the configured dataset.
 func (s *SimContext) GetResponseTokens(req api.Request) (*api.Tokenized, string, error) {
+	if text, ok := req.(*endpoint.TextCompletionsRequest); ok && text.IsEchoOnly() {
+		// The HTTP response builder supplies the prompt for each choice.
+		return &api.Tokenized{}, common.LengthFinishReason, nil
+	}
 	return s.dataset.GetResponseTokens(req)
 }
 
@@ -504,6 +530,16 @@ func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 	}
 }
 
+// timeToFirstToken returns how long a worker waits for the first token. It
+// includes the KV transfer of a remote prefill only if the request did not
+// wait for it in the queue.
+func (s *SimContext) timeToFirstToken(params *TTFTParams) time.Duration {
+	if params.DoRemotePrefill && !s.Engine.QueuesKVTransfer() {
+		return s.latencyCalc().GetKVTransferTime(params.PromptTokens)
+	}
+	return s.latencyCalc().GetTimeToFirstToken(params)
+}
+
 // simulateTTFT waits for the time to first token and returns false if done is
 // closed first.
 func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan struct{}) bool {
@@ -511,8 +547,6 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	if responseAbandoned(reqCtx) {
 		return false
 	}
-	common.WriteToChannel(s.metricsBus.PrefillStarted,
-		metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}, s.logger)
 	// time to first token delay
 	params := TTFTParams{
 		PromptTokens:       respCtx.UsageData().PromptTokens,
@@ -520,17 +554,41 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		DoRemotePrefill:    respCtx.DoRemotePrefill(),
 		RunningReqs:        s.nRunningReqs.Load(),
 	}
-	ttft := s.latencyCalc().GetTimeToFirstToken(&params)
+	started := metrics.PrefillStarted{QueueTime: reqCtx.QueueTime()}
+	if params.DoRemotePrefill {
+		started.RemotePrefillTokens = params.PromptTokens - params.CachedPromptTokens
+	}
+	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
+	ttft := s.timeToFirstToken(&params) + s.encodeMMItems(respCtx.MMItems())
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
+	reqCtx.SetTimeToFirstToken(time.Since(reqCtx.StartProcessingTime()).Seconds())
+	generationTokens := 1
+	if endpoint.RespIsEmpty(respCtx) {
+		generationTokens = 0
+	}
 	common.WriteToChannel(s.metricsBus.PrefillEnded,
 		metrics.PrefillEnded{
-			PrefillDuration:  ttft.Seconds(),
-			TimeToFirstToken: time.Since(reqCtx.StartProcessingTime()).Seconds(),
-			IsStreaming:      respCtx.RequestContext().Request().IsStream(),
+			PromptTokens:       params.PromptTokens,
+			CachedPromptTokens: params.CachedPromptTokens,
+			DoRemotePrefill:    params.DoRemotePrefill,
+			GenerationTokens:   generationTokens,
+			PrefillDuration:    ttft.Seconds(),
+			TimeToFirstToken:   reqCtx.TimeToFirstToken(),
+			IsStreaming:        respCtx.RequestContext().Request().IsStream(),
 		}, s.logger)
 	return true
+}
+
+// encodeMMItems records a request's multimodal items in the encoder cache and
+// returns how long the request waits until all of them are encoded.
+func (s *SimContext) encodeMMItems(items []endpoint.MMItem) time.Duration {
+	if s.encoderCache == nil {
+		return 0
+	}
+	now := time.Now()
+	return s.encoderCache.encode(items, now, s.latencyCalc().GetEncodeLatency).Sub(now)
 }
 
 // simulateImageGenerationLatency waits for the image generation latency and
@@ -543,12 +601,14 @@ func (s *SimContext) simulateImageGenerationLatency(done <-chan struct{}) bool {
 	return sleepUnlessDone(latency, done)
 }
 
-// simulateInterTokenLatency waits for the inter-token latency and returns false
-// if done is closed first.
-func (s *SimContext) simulateInterTokenLatency(done <-chan struct{}) bool {
+// simulateInterTokenLatency moves due one inter-token latency later and waits until
+// then, so that timer overshoot does not add up over a response. It returns false if
+// done is closed first.
+func (s *SimContext) simulateInterTokenLatency(due *time.Time, done <-chan struct{}) bool {
 	perTokenLatency := s.latencyCalc().GetInterTokenLatency(&InterTokenParams{
 		RunningReqs: s.nRunningReqs.Load()})
-	if !sleepUnlessDone(perTokenLatency, done) {
+	*due = due.Add(perTokenLatency)
+	if !sleepUnlessDone(time.Until(*due), done) {
 		return false
 	}
 	common.WriteToChannel(s.metricsBus.TokenGenerated,
@@ -580,6 +640,7 @@ func sleepUnlessDone(d time.Duration, done <-chan struct{}) bool {
 // CreateModelsResponse creates and returns ModelResponse for the current state, returned array of models contains the base model + LoRA adapters if exist
 func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 	modelsResp := api.ModelsResponse{Object: "list", Data: []api.ModelsResponseModelInfo{}}
+	maxModelLen := s.Config().MaxModelLen
 
 	// Advertise every public model alias
 	for _, alias := range s.Config().ServedModelNames {
@@ -590,7 +651,7 @@ func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 			OwnedBy:     s.Config().EngineName,
 			Root:        s.Config().Model,
 			Parent:      nil,
-			MaxModelLen: s.Config().MaxModelLen,
+			MaxModelLen: &maxModelLen,
 		})
 	}
 
@@ -598,13 +659,12 @@ func (s *SimContext) CreateModelsResponse() *api.ModelsResponse {
 	parent := s.Config().ServedModelNames[0]
 	for _, lora := range s.getLoras() {
 		modelsResp.Data = append(modelsResp.Data, api.ModelsResponseModelInfo{
-			ID:          lora,
-			Object:      api.ObjectModel,
-			Created:     time.Now().Unix(),
-			OwnedBy:     s.Config().EngineName,
-			Root:        s.getLoraPath(lora),
-			Parent:      &parent,
-			MaxModelLen: s.Config().MaxModelLen,
+			ID:      lora,
+			Object:  api.ObjectModel,
+			Created: time.Now().Unix(),
+			OwnedBy: s.Config().EngineName,
+			Root:    s.getLoraPath(lora),
+			Parent:  &parent,
 		})
 	}
 
@@ -622,7 +682,7 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 	}
 	model := req.Model
 	if model == "" {
-		model = s.Config().Model
+		model = s.Config().ServedModelNames[0]
 	}
 	dim := s.Config().DefaultEmbeddingDimensions
 	if req.Dimensions != nil {
