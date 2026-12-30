@@ -163,6 +163,9 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 			if config.KVCache.KVEventsReplayEndpoint != "" {
 				rankConfig.KVCache.KVEventsReplayEndpoint = common.OffsetEndpointPort(config.KVCache.KVEventsReplayEndpoint, effectiveRank)
 			}
+			if config.KVCache.KVSnapshotEndpoint != "" {
+				rankConfig.KVCache.KVSnapshotEndpoint = common.OffsetEndpointPort(config.KVCache.KVSnapshotEndpoint, effectiveRank)
+			}
 		}
 		// Store the effective rank in the per-rank config so downstream
 		// components (e.g. KV event sender) can embed it in published batches.

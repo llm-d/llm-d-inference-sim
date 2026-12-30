@@ -308,6 +308,38 @@ var _ = Describe("Data Parallel", func() {
 		}
 		requests.Wait()
 	})
+
+	It("serves a KV-event snapshot for every rank", func() {
+		ctx := context.TODO()
+		model := common.TestModelName
+		port, err := common.FreeTCPPort()
+		Expect(err).NotTo(HaveOccurred())
+		clients, err := startDataParallelServers(ctx, []string{
+			"cmd", "--engine", vllmEngine, "--model", model, "--mode", common.ModeRandom,
+			"--data-parallel-size", "2", "--enable-kvcache", "--block-size", "8", "--kv-event-flush-interval", "0",
+			"--kv-events-config", fmt.Sprintf(
+				`{"enable_kv_cache_events": true, "endpoint": "tcp://127.0.0.1:5557", "snapshot_endpoint": "tcp://*:%d"}`, port),
+		}, map[string]string{"POD_IP": "localhost"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(clients).To(HaveLen(2))
+
+		for rank, httpClient := range clients {
+			c := openai.NewClient(option.WithBaseURL(baseURL), option.WithHTTPClient(httpClient), option.WithMaxRetries(0))
+			_, err := c.Completions.New(ctx, openai.CompletionNewParams{
+				Prompt: openai.CompletionNewParamsPromptUnion{OfString: openai.String("a prompt of more than one block of eight tokens for the cache")},
+				Model:  openai.CompletionNewParamsModel(model),
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			// The reply has one batch: the sequence, the publisher and the batch.
+			var reply [][]byte
+			Eventually(func() int {
+				reply = kvcache.RequestSnapshot(ctx, fmt.Sprintf("tcp://127.0.0.1:%d", port+rank))
+				return len(reply)
+			}, 5*time.Second).Should(Equal(3))
+			Expect(kvcache.ParseKVBatchRank(reply)).To(Equal(rank))
+		}
+	})
 })
 
 // singlePortRequest sends a request with the given body, and with rank in the

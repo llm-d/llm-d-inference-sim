@@ -874,6 +874,13 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "zmq-endpoint (tcp://127.0.0.1:5557) and kv-events-replay-endpoint (tcp://127.0.0.1:5559) ports collide",
 		},
 		{
+			name: "invalid snapshot_endpoint colliding with the replay endpoint once offset by data-parallel-size",
+			args: []string{"cmd", "--enable-kvcache", "--data-parallel-size", "3", "--kv-events-config",
+				`{"enable_kv_cache_events": true, "endpoint": "tcp://*:5557", "replay_endpoint": "tcp://*:5567", "snapshot_endpoint": "tcp://*:5569"}`,
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "kv-events-replay-endpoint (tcp://*:5567) and snapshot_endpoint (tcp://*:5569) ports collide",
+		},
+		{
 			name: "invalid kv-events-replay-queue-size",
 			args: []string{"cmd", "--enable-kvcache", "--kv-events-replay-endpoint", "tcp://*:5558",
 				"--kv-events-replay-queue-size", "0",
@@ -1276,18 +1283,21 @@ kvcache:
 	It("takes the publisher settings from --kv-events-config as vLLM does", func() {
 		config, err := createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
 			"--kv-events-config", `{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "tcp://*:5570", ` +
-				`"topic": "kv@static", "replay_endpoint": "tcp://*:5580", "buffer_steps": 64}`})
+				`"topic": "kv@static", "replay_endpoint": "tcp://*:5580", "buffer_steps": 64, "snapshot_endpoint": "tcp://*:5590", ` +
+				`"snapshot_max_blocks": 100000, "snapshot_max_response_bytes": 1048576}`})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.KVCache.ZMQEndpoint).To(Equal("tcp://*:5570"))
 		Expect(config.KVCache.ZMQTopic).To(Equal("kv@static"))
 		Expect(config.KVCache.KVEventsReplayEndpoint).To(Equal("tcp://*:5580"))
 		Expect(config.KVCache.KVEventsReplayQueueSize).To(Equal(64))
+		Expect(config.KVCache.KVSnapshotEndpoint).To(Equal("tcp://*:5590"))
 		Expect(config.Warnings).To(BeEmpty())
 
 		config, err = createSimConfig([]string{"cmd", "--model", "test-model", "--enable-kvcache",
-			"--kv-events-config", `{"endpoint": "tcp://*:5570"}`})
+			"--kv-events-config", `{"endpoint": "tcp://*:5570", "snapshot_endpoint": "tcp://*:5590"}`})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.KVCache.ZMQEndpoint).To(BeEmpty(), "enable_kv_cache_events defaults to false")
+		Expect(config.KVCache.KVSnapshotEndpoint).To(BeEmpty())
 	})
 
 	It("reads kv-events-config from a config file and lets an explicit zmq-endpoint override it", func() {

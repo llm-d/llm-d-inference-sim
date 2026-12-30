@@ -41,7 +41,7 @@ The defaults below apply only once `enable-kvcache` is true. When it is `false` 
 | `event-batch-size` | int | `16` | Maximum number of events bundled into a single ZMQ message |
 | `kv-event-flush-interval` | duration | `1s` | Maximum time to buffer events before flushing a partial batch (`0` flushes immediately per event) |
 | `kv-event-delay` | duration | `0s` | Fixed delay added before publishing each event batch over ZMQ |
-| `kv-event-drop-rate` | float | `0` | Probability `[0, 1]` of skipping a live ZMQ PUB send while still advancing sequence numbers (seeded by `--seed`; retained in the replay queue when replay is enabled) |
+| `kv-event-drop-rate` | float | `0` | Probability `[0, 1]` of skipping a live ZMQ PUB send while still advancing sequence numbers (seeded by `--seed`; retained in the replay queue and in [snapshots](#kv-events-snapshots)) |
 | `use-vllm-map-event-format` | bool | `false` | Encode events as msgpack maps with named fields (vLLM PR #42892 format) instead of positional arrays. Set to `true` when the consumer expects the named-field schema. |
 | `kv-events-replay-endpoint` | string | `""` (disabled) | ZMQ ROUTER address to bind for KV events replay requests. See [KV events replay](#kv-events-replay). |
 | `kv-events-replay-queue-size` | int | `1024` | Maximum number of published event batches retained for replay, oldest dropped when full. |
@@ -226,6 +226,21 @@ After the last matching batch, the simulator sends an end-of-replay sentinel: em
 If `startSeq` is older than every batch still in the window, all retained batches are replayed — there is no error signal for "some history was already evicted"; the client has to also track this against its own expectations.
 
 Replies for one client are sent from a dedicated goroutine, but this only isolates a slow client from the ROUTER socket's *receive* loop — new incoming replay requests still get parsed while a reply is in flight. It does **not** isolate clients from each other's replies: all replies on this endpoint go out over the same ROUTER socket, and the underlying ZMQ library serializes every send on that socket behind one shared, unbounded-blocking write. A client that stops draining its own socket without closing the connection therefore stalls replay for every other client on this rank too, not just its own, until that connection is closed — there is no per-message timeout that can free it. Clients must actively read every reply until the sentinel (or close the connection promptly on error) to avoid this.
+
+## KV events snapshots
+
+In vLLM mode, `snapshot_endpoint` in [`kv-events-config`](configuration.md) turns on vLLM's KV event snapshots ([vllm-project/vllm#57789](https://github.com/vllm-project/vllm/pull/57789)). A subscriber that joins late or misses a batch loads a snapshot and follows the live stream from there. llm-d-router does this when `snapshotSocketPort` is set. Unlike a replay, a snapshot also holds blocks that were stored long ago.
+
+```bash
+--kv-events-config '{"enable_kv_cache_events": true, "endpoint": "tcp://*:5557", "snapshot_endpoint": "tcp://*:5559"}'
+```
+
+- **Request**: `snapshot`, from a REQ socket. Other requests are ignored.
+- **Reply**: one message with the sequence number of the last batch the snapshot covers (signed 8-byte big-endian, `-1` before the first batch), the publisher's 16-byte identity, and batches of `BlockStored` events that rebuild the cache, parents before their children.
+- **Live batches** carry the same identity as one more trailing element. It changes when the simulator restarts.
+- **Heartbeats**: an idle simulator publishes an empty batch every second, so a subscriber notices that it lost the last batch. `kv-event-drop-rate` does not drop them.
+
+A batch that `kv-event-drop-rate` drops is still in the next snapshot, so the option shows how a router recovers from lost events. With data parallelism the port is offset by the rank, like the ports of the other endpoints.
 
 ## Block eviction policy
 
