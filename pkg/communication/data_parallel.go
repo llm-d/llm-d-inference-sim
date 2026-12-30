@@ -69,6 +69,7 @@ func (c *Communication) rankDispatcher(transport Transport) fasthttp.RequestHand
 	handlers := make([]fasthttp.RequestHandler, len(c.ranks))
 	var gatherers prometheus.Gatherers
 	for i, rank := range c.ranks {
+		rank.siblings = c.ranks
 		handlers[i] = rank.routes(transport)
 		if registry := rank.processor.MetricsRegistry(); registry != nil {
 			gatherers = append(gatherers, rankLabelled(registry, transport.DataParallelRankLabel(), strconv.Itoa(i)))

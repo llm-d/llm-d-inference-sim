@@ -267,6 +267,9 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningContentField }
 // data-parallel rank of each series under.
 func (Engine) DataParallelRankLabel() string { return "dp_rank" }
 
+// LoadMetrics returns nil: sglang attaches no load report to a completion.
+func (Engine) LoadMetrics() []communication.LoadMetric { return nil }
+
 // DataParallelRankRoutes lists the routes on which sglang reads a rank.
 func (Engine) DataParallelRankRoutes() []string {
 	return []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", generateRoute}

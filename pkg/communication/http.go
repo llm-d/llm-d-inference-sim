@@ -81,6 +81,8 @@ type nativeRouteKey struct{}
 // prefix, so it is also the only one that reads X-Reasoning-Percentage.
 const chatCompletionsRoute = "/v1/chat/completions"
 
+const completionsRoute = "/v1/completions"
+
 // startHTTPServer builds and starts the HTTP server, returning the server instance and an error channel.
 // It does not handle shutdown — callers are responsible for calling server.Shutdown().
 // transport adds the active engine's own routes on top of the common ones registered here.
@@ -108,7 +110,7 @@ func (c *Communication) routes(transport Transport) fasthttp.RequestHandler {
 
 	// support completion APIs
 	r.POST(chatCompletionsRoute, c.HandleChatCompletions)
-	r.POST("/v1/completions", c.HandleTextCompletions)
+	r.POST(completionsRoute, c.HandleTextCompletions)
 	r.POST(responsesRoute, c.HandleResponses)
 	r.POST(messagesRoute, c.HandleMessages)
 	r.POST(messagesRoute+"/count_tokens", c.HandleMessagesCountTokens)
@@ -391,8 +393,17 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 
 	path := string(ctx.Path())
+	reportFormat := ""
+	if (path == chatCompletionsRoute || path == completionsRoute) && c.transport.LoadMetrics() != nil {
+		format, err := loadReportFormat(&ctx.Request)
+		if err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+		reportFormat = format
+	}
 	if c.runtime.Config().StrictRequestValidation && c.strictValidator != nil &&
-		(path == "/v1/chat/completions" || path == "/v1/completions") {
+		(path == chatCompletionsRoute || path == completionsRoute) {
 		if err := validateStrictHeaders(&ctx.Request.Header); err != nil {
 			c.sendError(ctx, err, false)
 			return
@@ -511,6 +522,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		ctx.SetStatusCode(fasthttp.StatusOK)
 		ctx.SetContentType("application/json")
 		c.sendNonStream(ctx, *channel, respBuilder, numChoices)
+		if reportFormat != "" && ctx.Response.StatusCode() == fasthttp.StatusOK {
+			if report := c.loadReport(reportFormat); report != "" {
+				ctx.Response.Header.Set(LoadReportHeader, report)
+			}
+		}
 	}
 }
 
