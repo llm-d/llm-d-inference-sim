@@ -43,6 +43,7 @@ Structure of requests/responses
             - parameters
             - description
         - tool_choice (`none`, `auto`, `required`, or `{"type":"function","function":{"name":"..."}}` naming one of `tools`; other strings and other shapes, such as the Responses API `{"type":"function","name":"..."}`, `custom` and `allowed_tools`, are rejected with `400 Bad Request`)
+        - parallel_tool_calls (`false` limits the response to one tool call. Omitted or null uses `true`. Accepts the same values as on `/v1/responses`.)
         - logprobs
         - top_logprobs
         - stream_options
@@ -257,6 +258,7 @@ Structure of requests/responses
         - tool_choice
           - type (`auto`, `any`, `tool`, `none`)
           - name (when type is `tool`)
+          - disable_parallel_tool_use (`true` limits the response to one tool call)
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill

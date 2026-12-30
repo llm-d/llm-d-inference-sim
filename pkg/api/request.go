@@ -575,6 +575,10 @@ type ChatCompletionsRequest struct {
 	// It can be a string ("none", "auto", "required") or an object specifying the function.
 	ToolChoice ToolChoice `json:"tool_choice,omitzero"`
 
+	// ParallelToolCalls set to false limits the response to one tool call.
+	// Read with UnmarshalParallelToolCalls.
+	ParallelToolCalls *bool `json:"-"`
+
 	// Logprobs controls whether log probabilities are included in the response
 	Logprobs bool `json:"logprobs,omitempty"`
 
@@ -1153,7 +1157,7 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
-	parallelToolCalls, err := unmarshalParallelToolCalls(a.ParallelToolCalls)
+	parallelToolCalls, err := UnmarshalParallelToolCalls(a.ParallelToolCalls)
 	if err != nil {
 		return err
 	}
@@ -1216,8 +1220,8 @@ func (req *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// vLLM and SGLang use a nullable Pydantic bool for parallel_tool_calls.
-func unmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
+// UnmarshalParallelToolCalls reads parallel_tool_calls as a nullable Pydantic bool.
+func UnmarshalParallelToolCalls(data json.RawMessage) (*bool, error) {
 	if value, ok := PydanticBool(data); ok {
 		return value, nil
 	}
@@ -1642,6 +1646,27 @@ type AnthropicTool struct {
 type AnthropicToolChoice struct {
 	Type string `json:"type"`
 	Name string `json:"name,omitempty"` // only for type "tool"
+	// DisableParallelToolUse limits the response to one tool call
+	DisableParallelToolUse bool `json:"-"`
+}
+
+// UnmarshalJSON reads disable_parallel_tool_use as a nullable Pydantic bool.
+func (t *AnthropicToolChoice) UnmarshalJSON(data []byte) error {
+	type alias AnthropicToolChoice
+	raw := struct {
+		alias
+		DisableParallelToolUse json.RawMessage `json:"disable_parallel_tool_use"`
+	}{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	disable, ok := PydanticBool(raw.DisableParallelToolUse)
+	if !ok {
+		return errors.New("tool_choice.disable_parallel_tool_use must be a boolean")
+	}
+	*t = AnthropicToolChoice(raw.alias)
+	t.DisableParallelToolUse = disable != nil && *disable
+	return nil
 }
 
 // MessagesRequest defines the structure of an Anthropic /v1/messages request.
@@ -1844,7 +1869,9 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 	}
 
 	var toolChoice ToolChoice
+	var parallelToolCalls *bool
 	if m.ToolChoice != nil {
+		parallelToolCalls = new(!m.ToolChoice.DisableParallelToolUse)
 		switch m.ToolChoice.Type {
 		case "any":
 			toolChoice = NewToolChoiceRequired()
@@ -1865,6 +1892,7 @@ func (m *MessagesRequest) ToChatCompletionsRequest() *ChatCompletionsRequest {
 		MaxCompletionTokens: m.MaxTokens,
 		Tools:               tools,
 		ToolChoice:          toolChoice,
+		ParallelToolCalls:   parallelToolCalls,
 	}
 }
 
