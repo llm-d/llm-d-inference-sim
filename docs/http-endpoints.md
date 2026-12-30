@@ -248,7 +248,7 @@ Structure of requests/responses
                 - data
                 - url
               - type, id, name, input (for `tool_use` blocks)
-              - type, tool_use_id, content (for `tool_result` blocks)
+              - type, tool_use_id, content (for `tool_result` blocks; `content` is a string or an array of `text` and `image` blocks). As in vLLM, tool results come before the message's other blocks in the prompt, each followed by its images.
         - system (string or array of `text` blocks). As in vLLM, `text` blocks whose text starts with `x-anthropic-billing-header` are left out of the prompt; Claude Code sends a per-request hash in that block. In a `system` message inside `messages` a string with that prefix is left out too.
         - max_tokens (required)
         - tools
