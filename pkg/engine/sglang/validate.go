@@ -31,11 +31,13 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		return err
 	}
 
-	if cfg.KVCache.EnableKVCache {
-		if cfg.KVCache.TokenBlockSize < 1 {
-			return errors.New("page size must be at least 1")
-		}
-	} else {
+	// page_size is published even when the cache is off, so it is checked
+	// regardless of EnableKVCache.
+	if cfg.KVCache.TokenBlockSize < 1 {
+		return errors.New("page size must be at least 1")
+	}
+
+	if !cfg.KVCache.EnableKVCache {
 		// Off, the group keeps the geometry the cache metrics report, and the
 		// settings only a running cache reads are reported as zero, as in vLLM
 		// mode.
