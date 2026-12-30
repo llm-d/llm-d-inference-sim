@@ -232,7 +232,7 @@ In vLLM mode, `snapshot_endpoint` in [`kv-events-config`](configuration.md) turn
 - **Request**: `snapshot`, from a REQ socket. Other requests are ignored.
 - **Reply**: one message with the sequence number of the last batch the snapshot covers (signed 8-byte big-endian, `-1` before the first batch), the publisher's 16-byte identity, and batches of `BlockStored` events that rebuild the cache, parents before their children.
 - **Live batches** carry the same identity as one more trailing element. It changes when the simulator restarts.
-- **Heartbeats**: an idle simulator publishes an empty batch every second, so a subscriber notices that it lost the last batch.
+- **Heartbeats**: an idle simulator publishes an empty batch every second, so a subscriber notices that it lost the last batch. `kv-event-drop-rate` does not drop them.
 
 A batch that `kv-event-drop-rate` drops is still in the next snapshot, so the option shows how a router recovers from lost events. With data parallelism the port is offset by the rank, like the ports of the other endpoints.
 

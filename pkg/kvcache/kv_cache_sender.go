@@ -296,7 +296,9 @@ func (s *KVEventSender) publish(ctx context.Context, encoded []msgpack.RawMessag
 		s.replayer.store(seq, payload)
 	}
 
-	if s.shouldDrop() {
+	// A heartbeat has no event to lose, and it shows a subscriber that a batch
+	// before it was dropped.
+	if len(encoded) > 0 && s.shouldDrop() {
 		s.logger.V(logging.TRACE).Info("Dropping KV event batch", "topic", s.topic, "seq", seq)
 		return nil
 	}

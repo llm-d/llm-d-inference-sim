@@ -136,7 +136,7 @@ func (s *kvEventsSnapshotter) snapshot() (int64, []Event) {
 		block := elem.Value.(Event)
 		if len(events) > 0 {
 			last := &events[len(events)-1]
-			if n := len(last.Hashes); n < snapshotBlocksPerEvent && block.ParentHash != nil && *block.ParentHash == last.Hashes[n-1] {
+			if n := len(last.Hashes); n < snapshotBlocksPerEvent && block.ParentHash != nil && *block.ParentHash == last.Hashes[n-1] && sameLoraID(*last, block) {
 				last.Hashes = append(last.Hashes, block.Hashes...)
 				last.Tokens = append(last.Tokens, block.Tokens...)
 				last.MMExtraKeys = append(last.MMExtraKeys, mmExtraKeys(block)...)
@@ -149,6 +149,15 @@ func (s *kvEventsSnapshotter) snapshot() (int64, []Event) {
 		events = append(events, block)
 	}
 	return s.seq, events
+}
+
+// sameLoraID reports whether two events carry the same LoRA ID. An adapter that
+// is unloaded and loaded again can get another ID, while its blocks stay cached.
+func sameLoraID(a, b Event) bool {
+	if a.LoraID == nil || b.LoraID == nil {
+		return a.LoraID == b.LoraID
+	}
+	return *a.LoraID == *b.LoraID
 }
 
 // mmExtraKeys returns the multimodal keys of a one-block event, with an empty
@@ -196,7 +205,7 @@ func (s *kvEventsSnapshotter) serve(ctx context.Context) error {
 			s.logger.Error(err, "Failed to encode the snapshot")
 			return
 		}
-		s.logger.V(logging.INFO).Info("Sending a snapshot", "seq", seq, "events", len(events), "batches", len(payloads))
+		s.logger.V(logging.DEBUG).Info("Sending a snapshot", "seq", seq, "events", len(events), "batches", len(payloads))
 		// The reply is one message: the sequence (-1 is sent as a signed integer),
 		// the publisher and the batches.
 		frames := append([][]byte{append([]byte(nil), identity...), {}, common.EncodeSeq(uint64(seq)), s.publisherID}, payloads...)

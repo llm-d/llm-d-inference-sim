@@ -175,6 +175,49 @@ var _ = Describe("KV events snapshots", func() {
 		Expect(*events[0].CacheSalt).To(Equal(salt))
 	})
 
+	It("starts a new event where the LoRA ID changes", func() {
+		lora, oldID, newID, parent := "adapter", 1, 2, uint64(1)
+		snapshotter := newKVEventsSnapshotter("", 0, stubEncoder{}, GinkgoLogr)
+		snapshotter.record(0, []Event{
+			{Action: ActionStore, Hashes: []uint64{1}, Tokens: []uint32{10}, LoraName: &lora, LoraID: &oldID},
+			{Action: ActionStore, Hashes: []uint64{2}, Tokens: []uint32{20}, ParentHash: &parent, LoraName: &lora, LoraID: &newID},
+		})
+		_, events := snapshotter.snapshot()
+		Expect(events).To(HaveLen(2))
+		Expect(*events[0].LoraID).To(Equal(oldID))
+		Expect(*events[1].LoraID).To(Equal(newID))
+	})
+
+	It("sends heartbeats while every batch with events is dropped", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		sub, endpoint := common.CreateSub(ctx, "")
+		defer sub.Close() //nolint:errcheck
+		cache, err := newBlockCache(ctx, &common.Configuration{
+			IP: localhost, Port: 1234, Model: common.TestModelName,
+			KVCache: common.KVCacheConfig{
+				KVCacheSize: 4, TokenBlockSize: 1, EventBatchSize: 1, KVEventDropRate: 1,
+				ZMQEndpoint: endpoint, KVSnapshotEndpoint: "tcp://127.0.0.1:0",
+			},
+		}, GinkgoLogr, nil, stubEncoder{})
+		Expect(err).NotTo(HaveOccurred())
+		go cache.start(ctx)
+
+		heartbeat := func() uint64 {
+			msg, err := sub.Recv()
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			var batch msgpackIdentifiedEventBatch
+			ExpectWithOffset(1, msgpack.Unmarshal(msg.Frames[2], &batch)).To(Succeed())
+			ExpectWithOffset(1, batch.Events).To(BeEmpty())
+			return binary.BigEndian.Uint64(msg.Frames[1])
+		}
+		first := heartbeat()
+		req := testRequest{id: "a", blockHashes: []uint64{1}, tokens: [][]uint32{{1}}}
+		_, err = cache.startRequest(&req, req.blockHashes, req.tokens)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(heartbeat()).To(Equal(first + 2))
+	})
+
 	It("lets a late subscriber load a snapshot and follow the live events", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
