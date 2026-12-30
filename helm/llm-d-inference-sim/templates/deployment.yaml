@@ -89,7 +89,7 @@ spec:
                   fieldPath: status.podIP
           ports:
             - name: http
-              containerPort: {{ .Values.service.port }}
+              containerPort: {{ .Values.config.port }}
               protocol: TCP
           livenessProbe:
             httpGet:
