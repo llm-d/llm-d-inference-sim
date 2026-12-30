@@ -18,6 +18,10 @@ package kvcache
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"net"
+	"strings"
+	"sync"
 	"time"
 
 	zmq4 "github.com/go-zeromq/zmq4"
@@ -159,6 +163,77 @@ var _ = Describe("kvEventsReplayer", func() {
 
 			cancel()
 			Eventually(runDone, 3*time.Second).Should(BeClosed())
+		})
+	})
+
+	Describe("cancelable replay listen", func() {
+		It("validates passthrough, invalid TCP ports, and localhost ports", func() {
+			noDNS := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("unexpected DNS")
+			}}
+			for _, ep := range []string{
+				"ipc:///tmp/sim-replay.sock", "inproc://sim-replay",
+				"tcp://*:5558", "tcp://:5558", "tcp://*:0", "tcp://*:", "tcp://*:*",
+				"tcp://127.0.0.1:0", "tcp://127.0.0.1:65535", "tcp://[::1]:5558",
+			} {
+				Expect(resolveListenEndpoint(context.Background(), ep, noDNS)).To(Equal(ep), ep)
+			}
+			for _, ep := range []string{
+				"tcp://sim-replay.example.test.:-1", "tcp://sim-replay.example.test.:65536",
+				"tcp://sim-replay.example.test.:+65536", "tcp://sim-replay.example.test.:00065536",
+				"tcp://sim-replay.example.test.:4294972854",
+				"tcp://sim-replay.example.test.:4294967300294967300294972854",
+				"tcp://localhost:4294972854", "tcp://*:4294972854", "tcp://:-1",
+				"tcp://127.0.0.1:4294972854", "tcp://[::1]:65536",
+			} {
+				r := &kvEventsReplayer{endpoint: ep, logger: GinkgoLogr, resolver: noDNS}
+				addr, err := r.listen(context.Background())
+				Expect(err).To(MatchError(ContainSubstring("invalid TCP port")), ep)
+				Expect(addr).To(BeNil(), ep)
+				Expect(r.socket).To(BeNil(), ep)
+			}
+			for _, port := range []string{"0", "65535", "", "*", "http"} {
+				got, err := resolveListenEndpoint(context.Background(), "tcp://localhost:"+port, nil)
+				Expect(err).NotTo(HaveOccurred(), port)
+				Expect(got).To(HavePrefix("tcp://"), port)
+				host, gotPort, err := net.SplitHostPort(strings.TrimPrefix(got, "tcp://"))
+				Expect(err).NotTo(HaveOccurred(), port)
+				Expect(net.ParseIP(host)).NotTo(BeNil(), port)
+				Expect(gotPort).To(Equal(port))
+			}
+			r := newKVEventsReplayer("tcp://localhost:0", replayTopic, 10, GinkgoLogr)
+			Expect(r.listen(context.Background())).NotTo(BeNil())
+			Expect(r.socket.Close()).To(Succeed())
+		})
+
+		It("cancels pre-canceled and held hostname lookups without binding", func() {
+			entered := make(chan struct{})
+			onEnter := sync.OnceFunc(func() { close(entered) })
+			r := &kvEventsReplayer{endpoint: "tcp://sim-replay.example.test.:5558", logger: GinkgoLogr}
+			r.resolver = &net.Resolver{PreferGo: true, Dial: func(dctx context.Context, _, _ string) (net.Conn, error) {
+				onEnter()
+				<-dctx.Done()
+				return nil, dctx.Err()
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err := r.listen(ctx)
+			Expect(err).To(MatchError(context.Canceled))
+			Expect(entered).NotTo(BeClosed())
+			ctx, cancel = context.WithCancel(context.Background())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() {
+				a, listenErr := r.listen(ctx)
+				if a != nil {
+					_ = r.socket.Close()
+				}
+				errCh <- listenErr
+			}()
+			Eventually(entered, time.Second).Should(BeClosed())
+			cancel()
+			Eventually(errCh, time.Second).Should(Receive(MatchError(context.Canceled)))
+			Expect(r.socket).To(BeNil())
 		})
 	})
 })

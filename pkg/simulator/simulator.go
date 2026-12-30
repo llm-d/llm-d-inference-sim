@@ -190,8 +190,11 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 		sims[dpRank] = sim
 	}
 
-	for _, sim := range sims {
+	for i, sim := range sims {
 		if err := sim.InitializeSim(ctx); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				sims[j].Stop()
+			}
 			return nil, err
 		}
 	}
@@ -205,7 +208,7 @@ func (s *Simulator) InitializeSim(ctx context.Context) error {
 	s.drainCancel = drainCancel
 
 	if err := s.Context.initialize(drainCtx); err != nil {
-		drainCancel()
+		s.Stop()
 		return err
 	}
 
@@ -246,12 +249,15 @@ func (s *Simulator) InitializeSim(ctx context.Context) error {
 }
 
 // Stop cancels the internal drain context, causing all internal goroutines
-// (workers, metrics, kvcache) to stop cleanly, then closes the metrics bus and
-// exports the pending trace spans.
+// (workers, metrics, kvcache) to stop cleanly, waits for the KV cache helper
+// to exit, then closes the metrics bus and exports the pending trace spans.
 // It must be called by the communication layer after all open requests have
 // been drained.
 func (s *Simulator) Stop() {
-	s.drainCancel()
+	if s.drainCancel != nil {
+		s.drainCancel()
+	}
+	s.Context.waitKVCache()
 	if s.Context.metricsBus != nil {
 		if err := s.Context.metricsBus.Close(); err != nil {
 			s.Context.logger.Error(err, "failed to close the metrics bus")

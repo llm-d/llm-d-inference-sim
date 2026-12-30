@@ -85,6 +85,8 @@ type SimContext struct {
 	Random *common.Random
 	// kv cache functionality
 	kvcacheHelper *kvcache.KVCacheHelper
+	// kvcacheDone is closed when kvcacheHelper.Run returns; nil if it was never started.
+	kvcacheDone chan struct{}
 	// encoderCache holds the encoded multimodal items, nil outside encoder-only mode
 	encoderCache *encoderCache
 	// dataset is used for token generation in responses
@@ -289,7 +291,12 @@ func (s *SimContext) initialize(ctx context.Context) error {
 			return err
 		}
 
-		go s.kvcacheHelper.Run(ctx)
+		done := make(chan struct{})
+		s.kvcacheDone = done
+		go func() {
+			defer close(done)
+			s.kvcacheHelper.Run(ctx)
+		}()
 	}
 
 	if s.Config().MMEncoderOnly {
@@ -302,6 +309,13 @@ func (s *SimContext) initialize(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// waitKVCache waits for the KV cache helper goroutine to exit if it was started.
+func (s *SimContext) waitKVCache() {
+	if s.kvcacheDone != nil {
+		<-s.kvcacheDone
+	}
 }
 
 func (s *SimContext) initDataset(ctx context.Context) error {
