@@ -23,6 +23,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/llm-d/llm-d-router/pkg/common/grpc/vllm/gen/vllmpb"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/valyala/fasthttp"
@@ -162,4 +163,108 @@ var _ = Describe("text completions echo", func() {
 		_, usageWithoutEcho := stream(body(`,"stream":true,"stream_options":{"include_usage":true}`))
 		Expect(usage).To(Equal(usageWithoutEcho))
 	})
+})
+
+var _ = Describe("echo padding", func() {
+	var c *Communication
+
+	BeforeEach(func() {
+		sim := newRunningSim(context.Background())
+		DeferCleanup(func() {
+			Eventually(sim.OpenRequests).Should(BeZero())
+			sim.Stop()
+		})
+		c = New(klog.Background(), sim, &sim.Context)
+		c.transport = fakeTransport{}
+	})
+
+	DescribeTable("returns chat text and logprobs matching the output token ids",
+		func(prompt, extra string, stream bool, wantTokens int, wantReason string) {
+			if stream {
+				extra += `,"stream":true,"stream_options":{"include_usage":true}`
+			}
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetRequestURI("/v1/chat/completions")
+			ctx.Request.SetBodyString(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],`+
+				`"max_tokens":8,"return_token_ids":true,"logprobs":true%s}`, common.TestModelName, prompt, extra))
+			c.HandleChatCompletions(ctx)
+			Expect(ctx.Response.StatusCode()).To(Equal(fasthttp.StatusOK))
+
+			var text strings.Builder
+			var ids []uint32
+			var logprobs []api.LogprobsContent
+			var finishReason *string
+			var usage *api.Usage
+			if stream {
+				for line := range strings.SplitSeq(string(ctx.Response.Body()), "\n") {
+					data, ok := strings.CutPrefix(line, api.SSEDataPrefix)
+					if !ok || data == api.SSEDoneMarker {
+						continue
+					}
+					var chunk api.ChatCompletionsRespChunk
+					Expect(json.Unmarshal([]byte(data), &chunk)).To(Succeed())
+					usage = chunk.Usage
+					for _, choice := range chunk.Choices {
+						text.WriteString(choice.Delta.Content.Raw)
+						ids = append(ids, choice.TokenIDs...)
+						if choice.Logprobs != nil {
+							logprobs = append(logprobs, choice.Logprobs.Content...)
+						}
+						finishReason = choice.FinishReason
+					}
+				}
+			} else {
+				var resp api.ChatCompletionsResponse
+				Expect(json.Unmarshal(ctx.Response.Body(), &resp)).To(Succeed())
+				Expect(resp.Choices).To(HaveLen(1))
+				choice := resp.Choices[0]
+				usage, finishReason = resp.Usage, choice.FinishReason
+				text.WriteString(choice.Message.Content.Raw)
+				ids = choice.TokenIDs
+				if choice.Logprobs != nil {
+					logprobs = choice.Logprobs.Content
+				}
+			}
+
+			Expect(finishReason).To(HaveValue(Equal(wantReason)))
+			Expect(usage).NotTo(BeNil())
+			Expect(usage.CompletionTokens).To(Equal(wantTokens))
+			Expect(usage.TotalTokens).To(Equal(usage.PromptTokens + wantTokens))
+			Expect(ids).To(HaveLen(wantTokens))
+			decoded, err := c.runtime.GetTokenizer().Detokenize(ids)
+			Expect(err).NotTo(HaveOccurred())
+			if wantTokens > 0 {
+				Expect(decoded).NotTo(BeEmpty())
+			}
+			Expect(text.String()).To(Equal(decoded))
+			Expect(text.String()).To(HavePrefix(prompt))
+			Expect(logprobs).To(HaveLen(wantTokens))
+			for i, lp := range logprobs {
+				token, err := c.runtime.GetTokenizer().Detokenize(ids[i : i+1])
+				Expect(err).NotTo(HaveOccurred())
+				Expect(lp.Token).To(Equal(token))
+			}
+		},
+		Entry("pads an empty message to min_tokens", "", `,"min_tokens":4`, false, 4, common.StopFinishReason),
+		Entry("streams padding for an empty message", "", `,"min_tokens":4`, true, 4, common.StopFinishReason),
+		Entry("pads to max_tokens with ignore_eos", "", `,"ignore_eos":true`, false, 8, common.LengthFinishReason),
+		Entry("streams padding to max_tokens with ignore_eos", "", `,"ignore_eos":true`, true, 8, common.LengthFinishReason),
+		Entry("leaves an empty message unpadded by default", "", "", false, 0, common.StopFinishReason),
+		Entry("streams an empty message without padding", "", "", true, 0, common.StopFinishReason),
+		Entry("keeps the text before the padding", "hello", `,"min_tokens":4`, false, 4, common.StopFinishReason),
+		Entry("streams the text before the padding", "hello", `,"min_tokens":4`, true, 4, common.StopFinishReason),
+	)
+
+	DescribeTable("keeps token-id prompts free of text when padded", func(ids []uint32) {
+		resp, err := NewInferenceServer(c).Generate(context.Background(), &vllmpb.GenerateRequest{
+			Prompt:   &vllmpb.GenerateRequest_TokenIds{TokenIds: &vllmpb.TokenIds{Ids: ids}},
+			Stopping: &vllmpb.StoppingCriteria{MaxNewTokens: 4, IgnoreEos: true},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.GetOutputs().GetTokenIds()).To(HaveLen(4))
+		Expect(resp.GetOutputs().GetText()).To(BeEmpty())
+	},
+		Entry("empty", []uint32{}),
+		Entry("non-empty", []uint32{1, 2}),
+	)
 })
