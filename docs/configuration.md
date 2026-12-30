@@ -226,6 +226,10 @@ the hooks behind this.
 
 - `enable-prompt-token-ids`, `no-enable-prompt-token-ids`: Use `kv_transfer_params.prompt_token_ids` as the prompt of a chat completion that carries it, instead of rendering `messages`, as vLLM does with `--enable-prompt-token-ids`. Off by default, so the request is rendered and the ids are not checked, as on a vLLM server with neither the flag nor a KV-transfer connector that reuses prompt ids; the simulator has no such connector. The cases where the ids are ignored even with the flag, and the errors for malformed ids, are listed under `/v1/chat/completions` in [HTTP endpoints](http-endpoints.md). SGLang does not accept this flag.
 
+#### Streaming keep-alive
+
+- `sse-keep-alive-interval`: send the comment `: keep-alive` on a streamed response each time it has been idle for this many seconds, in the queue, during prefill or between tokens. Optional, default is 0, which sends none. As on vLLM's Rust frontend, it applies to every endpoint that streams server-sent events. The first comment also sends the `200` status, so a request that fails after it gets its error as a frame of the stream.
+
 #### Sleep mode and encoder-only mode
 
 - `enable-sleep-mode`, `no-enable-sleep-mode`: Enable or disable sleep mode feature. When enabled, the simulator can be put to sleep via the `/sleep` endpoint and woken up via the `/wake_up` endpoint.

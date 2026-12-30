@@ -98,6 +98,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-prompt-token-ids", "enable-prompt-token-ids: true\n", "enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "mm-encoder-only: true\n", "mm-encoder-only"),
 		Entry("encoder-cache-size", "encoder-cache-size: 4096\n", "encoder-cache-size"),
+		Entry("sse-keep-alive-interval", "sse-keep-alive-interval: 10\n", "sse-keep-alive-interval"),
 	)
 
 	// The same settings on the command line, for the symmetry the report above is
@@ -112,6 +113,7 @@ var _ = Describe("Configuration", func() {
 		Entry("enable-prompt-token-ids", "--enable-prompt-token-ids"),
 		Entry("mm-encoder-only", "--mm-encoder-only"),
 		Entry("encoder-cache-size", "--encoder-cache-size=4096"),
+		Entry("sse-keep-alive-interval", "--sse-keep-alive-interval=10"),
 	)
 
 	DescribeTable("should accept a claimed configuration key that asks for nothing",

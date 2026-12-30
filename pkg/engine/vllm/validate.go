@@ -64,6 +64,10 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		return errors.New("the encoder cache is supported only in --mm-encoder-only mode")
 	}
 
+	if cfg.SSEKeepAliveInterval < 0 {
+		return errors.New("SSE keep-alive interval cannot be negative")
+	}
+
 	if cfg.KVCache.EnableKVCache {
 		if cfg.KVCache.TokenBlockSize != 8 && cfg.KVCache.TokenBlockSize != 16 && cfg.KVCache.TokenBlockSize != 32 &&
 			cfg.KVCache.TokenBlockSize != 64 && cfg.KVCache.TokenBlockSize != 128 {

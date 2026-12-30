@@ -250,6 +250,8 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 		"mm-encoder-only", "Skip the language component of the model", "Don't skip the language component of the model")
 	f.IntVar(&cfg.EncoderCacheSize, "encoder-cache-size", cfg.EncoderCacheSize,
 		"Size of the simulated multimodal encoder cache in encoder embeddings, used with --mm-encoder-only (0 disables the cache)")
+	f.IntVar(&cfg.SSEKeepAliveInterval, "sse-keep-alive-interval", cfg.SSEKeepAliveInterval,
+		"Send a keep-alive comment every this many seconds while a streamed response is idle (0 disables the comments)")
 
 	// Accepted for vLLM command-line compatibility and ignored: nothing in the
 	// simulator reads them back, so they bind to one throwaway sink per type
@@ -360,6 +362,10 @@ func unmarshalYAMLGroups(cfg *common.Configuration, rawYAML map[string]any) erro
 		return err
 	}
 	delete(rawYAML, "encoder-cache-size")
+	if err := common.UnmarshalYAMLKey(rawYAML, "sse-keep-alive-interval", &cfg.SSEKeepAliveInterval); err != nil {
+		return err
+	}
+	delete(rawYAML, "sse-keep-alive-interval")
 
 	return nil
 }

@@ -62,6 +62,10 @@ type Communication struct {
 	startTime       time.Time
 	strictValidator RequestValidator
 
+	// sseKeepAlive is how long a stream may be idle before it gets a keep-alive
+	// comment, or 0 to send none.
+	sseKeepAlive time.Duration
+
 	// ranks holds, in rank order, the communication layers of every rank
 	// that this one serves on its own port; nil when it serves only itself.
 	ranks []*Communication
@@ -82,7 +86,13 @@ func (c *Communication) served() []*Communication {
 }
 
 func New(logger logr.Logger, processor Processor, runtime endpoint.Runtime) *Communication {
-	return &Communication{logger: logger, processor: processor, runtime: runtime, startTime: time.Now()}
+	return &Communication{
+		logger:       logger,
+		processor:    processor,
+		runtime:      runtime,
+		startTime:    time.Now(),
+		sseKeepAlive: time.Duration(runtime.Config().SSEKeepAliveInterval) * time.Second,
+	}
 }
 
 // Config returns the simulator's configuration, for an engine that decides from
