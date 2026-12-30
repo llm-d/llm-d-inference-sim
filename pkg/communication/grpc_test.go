@@ -105,6 +105,10 @@ func (fakeTransport) DataParallelRank(string, *fasthttp.Request, *common.Configu
 	return nil, nil
 }
 
+func (fakeTransport) LoadMetrics() []LoadMetric {
+	return []LoadMetric{{Name: "waiting", Gauge: "test:waiting"}, {Name: "usage", Gauge: "test:usage", Ratio: true}}
+}
+
 func (fakeTransport) ChatReasoningUsage() bool { return false }
 
 func (fakeTransport) ChatReturnTokenIDs() bool { return true }

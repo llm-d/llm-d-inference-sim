@@ -115,6 +115,16 @@ func (Engine) ReasoningFieldName() string { return api.ReasoningField }
 // index of each series under.
 func (Engine) DataParallelRankLabel() string { return "engine" }
 
+// LoadMetrics lists the metrics of vLLM's Rust frontend, without the two that
+// need --enable-logging-iteration-details.
+func (Engine) LoadMetrics() []communication.LoadMetric {
+	return []communication.LoadMetric{
+		{Name: "num_requests_running", Gauge: VLLMReqRunningMetricName},
+		{Name: "num_requests_waiting", Gauge: VLLMReqWaitingMetricName},
+		{Name: "kv_cache_usage_perc", Gauge: VLLMKVCacheUsageMetricName, Ratio: true},
+	}
+}
+
 // DataParallelRankRoutes lists the routes on which vLLM's Rust frontend reads
 // the rank header: generation, decisions and render.
 func (Engine) DataParallelRankRoutes() []string {

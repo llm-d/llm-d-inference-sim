@@ -65,6 +65,10 @@ type Communication struct {
 	// ranks holds, in rank order, the communication layers of every rank
 	// that this one serves on its own port; nil when it serves only itself.
 	ranks []*Communication
+
+	// siblings holds every rank that shares the port of a rank, itself
+	// included; nil when c has a port of its own.
+	siblings []*Communication
 }
 
 // ServeRanks makes c serve every rank in ranks, in rank order, on c's own
@@ -168,6 +172,9 @@ type Transport interface {
 	// DataParallelRankRoutes, or nil when it names none. The rank is below
 	// cfg.DPSize. A returned error answers the request.
 	DataParallelRank(route string, req *fasthttp.Request, cfg *common.Configuration) (*int, *api.Error)
+	// LoadMetrics lists the metrics of the load report that the engine attaches
+	// to a completion on request, in order; nil when it has no such report.
+	LoadMetrics() []LoadMetric
 	// ChatReasoningUsage reports whether the engine puts the reasoning-token
 	// count in a chat-completion usage on its own: SGLang does, while vLLM
 	// reports it only with --enable-reasoning-parser, which the caller adds.
