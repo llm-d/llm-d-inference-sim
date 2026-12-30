@@ -145,6 +145,10 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 		if dpRank > 0 && !config.DPSinglePort {
 			rankConfig.Port = config.Port + dpRank
 		}
+		// Ranks on one port would otherwise repeat each other's IDs and responses.
+		if config.DPSinglePort {
+			rankConfig.Seed = config.Seed + int64(dpRank)
+		}
 		// Offset ZMQ endpoints by the rank: dpRank when this process
 		// hosts all ranks, or the externally-assigned rank when each rank runs in
 		// its own process (config.Rank set).
