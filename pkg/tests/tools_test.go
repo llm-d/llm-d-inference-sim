@@ -613,6 +613,52 @@ var _ = Describe("Simulator for request with tools", Ordered, forEachEngine(func
 		Entry(nil, common.ModeRandom, functionNameGetTemperature),
 	)
 
+	// vLLM sends "" under required or a named tool and null under auto; sglang sends "".
+	DescribeTable("no streaming, content of a reply to a tool call",
+		func(toolChoice string, vllmContent any, extra string) {
+			client, err := startServerWithArgs(ctx, []string{"cmd", "--model", model, "--mode", common.ModeRandom,
+				"--tool-call-extra-call-probability", "100"})
+			Expect(err).NotTo(HaveOccurred())
+
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}],`+
+				`"tools":[{"type":"function","function":{"name":"get_time","parameters":{"type":"object","properties":{}}}}],`+
+				`"tool_choice":%s%s}`, model, toolChoice, extra)
+			resp, err := client.Post("http://localhost/v1/chat/completions", "application/json", strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+
+			var reply struct {
+				Choices []struct {
+					FinishReason string         `json:"finish_reason"`
+					Message      map[string]any `json:"message"`
+				} `json:"choices"`
+			}
+			Expect(json.NewDecoder(resp.Body).Decode(&reply)).To(Succeed())
+			Expect(reply.Choices).To(HaveLen(1))
+			if extra == "" {
+				Expect(reply.Choices[0].Message).To(HaveKey("tool_calls"))
+			} else {
+				Expect(reply.Choices[0].FinishReason).To(Equal(common.LengthFinishReason))
+			}
+			want := vllmContent
+			if currentEngine == "sglang" {
+				want = ""
+			}
+			message := reply.Choices[0].Message
+			Expect(message).To(HaveKey("content"))
+			if want == nil {
+				Expect(message["content"]).To(BeNil())
+			} else {
+				Expect(message["content"]).To(Equal(want))
+			}
+		},
+		Entry("required", `"required"`, "", ""),
+		Entry("named tool", `{"type":"function","function":{"name":"get_time"}}`, "", ""),
+		Entry("auto", `"auto"`, nil, ""),
+		Entry("required cut at the token limit", `"required"`, "", `,"max_completion_tokens":1`),
+		Entry("auto cut at the token limit", `"auto"`, nil, `,"max_completion_tokens":1`),
+	)
+
 	DescribeTable("finish reason of a call to a specific tool",
 		func(stream bool) {
 			ctx := context.TODO()

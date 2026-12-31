@@ -126,6 +126,10 @@ type Transport interface {
 	// choice that ends in tool calls; named reports whether tool_choice named
 	// the function to call.
 	ChatToolCallsFinishReason(named bool) string
+	// ChatToolCallsEmptyString reports whether a response with tool calls that is
+	// not streamed and has no text carries "" rather than null as content; forced
+	// reports whether tool_choice is required or names a function.
+	ChatToolCallsEmptyString(forced bool) bool
 	// KeepsCutNamedToolCall reports whether a chat completion or response that is
 	// not streamed keeps a call to the function tool_choice names when the token
 	// limit cuts its arguments short, rather than parsing them and returning no call.

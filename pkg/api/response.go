@@ -212,6 +212,18 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	// Audio holds the audio output when the client requested the "audio" modality.
 	Audio *ChatAudio `json:"audio,omitempty"`
+	// toolCallsContent is written as content when Content holds none.
+	toolCallsContent json.RawMessage
+}
+
+// SetToolCallsContent makes a response with tool calls carry content even without
+// text: "" if emptyString, else null. Request messages must not call it, as that
+// would change what the render service receives.
+func (m *Message) SetToolCallsContent(emptyString bool) {
+	m.toolCallsContent = json.RawMessage("null")
+	if emptyString {
+		m.toolCallsContent = json.RawMessage(`""`)
+	}
 }
 
 // SetReasoning stores text as this message's reasoning prefix under field, the
@@ -240,9 +252,12 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	a := alias{Role: m.Role, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Audio: m.Audio,
 		Reasoning: m.Reasoning, ReasoningContent: m.ReasoningContent}
-	if m.Content.Raw != "" || len(m.Content.Structured) > 0 {
+	switch {
+	case m.Content.Raw != "" || len(m.Content.Structured) > 0:
 		a.Content = &m.Content
-	} else if (m.Reasoning != nil || m.ReasoningContent != nil) && m.Role == RoleAssistant {
+	case m.toolCallsContent != nil:
+		a.Content = m.toolCallsContent
+	case (m.Reasoning != nil || m.ReasoningContent != nil) && m.Role == RoleAssistant:
 		// A reasoning-only complete message has JSON null content, not an absent field.
 		a.Content = json.RawMessage("null")
 	}
