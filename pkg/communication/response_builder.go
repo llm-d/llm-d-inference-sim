@@ -437,6 +437,9 @@ func (respBuilder *chatComplHTTPRespBuilder) createResponse(respCtxPerChoice []e
 		sendImage := choiceCtx.SendImage()
 		if choiceCtx.ToolCalls() != nil {
 			message.ToolCalls = completeToolCalls(choiceCtx, respBuilder.transport.KeepsCutNamedToolCall())
+			toolChoice := choiceCtx.RequestContext().Request().GetToolChoice()
+			forced := toolChoice.OfFunctionToolChoice != nil || toolChoice.OfAuto.Or("") == "required"
+			message.SetToolCallsContent(respBuilder.transport.ChatToolCallsEmptyString(forced))
 			if sendImage {
 				message.Content = api.ChatComplContent{Structured: []api.ChatComplContentBlock{
 					{Type: "image_url", ImageURL: &api.ChatComplURLBlock{Url: "data:image/png;base64," + syntheticImageData}},

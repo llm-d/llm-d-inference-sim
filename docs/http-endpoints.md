@@ -71,7 +71,10 @@ Structure of requests/responses
           - matched_stop (sglang only, always null)
           - message
             - role
-            - content
+            - content (when the simulator makes tool calls and the response is not streamed and has no
+              text or image: `""` if `tool_choice` is `required` or names a function, else `null` on vllm
+              and `""` on sglang. The same applies to a call that the token limit cut, where a real
+              server can return the partial text instead)
             - reasoning (vllm only, present when the configured or overridden
               percentage allocates at least one of the choice's output tokens
               to reasoning after rounding down)

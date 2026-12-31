@@ -76,6 +76,8 @@ func (fakeTransport) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api
 
 func (fakeTransport) ChatToolCallsFinishReason(bool) string { return common.ToolsFinishReason }
 
+func (fakeTransport) ChatToolCallsEmptyString(forced bool) bool { return forced }
+
 func (f fakeTransport) KeepsCutNamedToolCall() bool { return f.keepsCutNamedToolCall }
 
 func (fakeTransport) AcceptsEchoOnly() bool { return true }

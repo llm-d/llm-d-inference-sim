@@ -192,6 +192,10 @@ func (Engine) ChatToolCallsFinishReason(named bool) string {
 	return common.ToolsFinishReason
 }
 
+// ChatToolCallsEmptyString follows vLLM's assemble_chat_message_fields, which
+// turns missing content into "" only for a forced tool choice.
+func (Engine) ChatToolCallsEmptyString(forced bool) bool { return forced }
+
 // KeepsCutNamedToolCall is true: vLLM's Parser._extract_tool_calls takes the text
 // generated for the function named in tool_choice as its arguments, unparsed.
 func (Engine) KeepsCutNamedToolCall() bool { return true }
