@@ -177,7 +177,7 @@ func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
 // HandleChatCompletions http handler for /v1/chat/completions
 func (c *Communication) HandleChatCompletions(ctx *fasthttp.RequestCtx) {
 	cfg := c.runtime.Config()
-	c.handleHTTP(&endpoint.ChatCompletionsRequest{}, &chatComplHTTPRespBuilder{
+	c.handleHTTP(&endpoint.ChatCompletionsRequest{AllowZeroMaxTokens: cfg.EngineName == "sglang"}, &chatComplHTTPRespBuilder{
 		transport: c.transport, includeReasoningUsage: c.transport.ChatReasoningUsage() || cfg.EnableReasoningParser,
 	}, ctx)
 }
@@ -245,7 +245,12 @@ func (c *Communication) HandleMessagesRender(ctx *fasthttp.RequestCtx) {
 
 // HandleMessagesCountTokens http handler for /v1/messages/count_tokens
 func (c *Communication) HandleMessagesCountTokens(ctx *fasthttp.RequestCtx) {
-	c.handleRender(&endpoint.MessagesCountTokensRequest{}, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
+	req := &endpoint.MessagesCountTokensRequest{
+		MessagesRequest: endpoint.MessagesRequest{
+			AllowEmptyModel: c.runtime.Config().EngineName == "sglang",
+		},
+	}
+	c.handleRender(req, &messagesCountTokensHTTPRespBuilder{messagesHTTPRespBuilder{transport: c.transport}}, true, false, ctx)
 }
 
 // handleRender parses and renders a request without generating a response.
@@ -255,6 +260,9 @@ func (c *Communication) HandleMessagesCountTokens(ctx *fasthttp.RequestCtx) {
 func (c *Communication) handleRender(req endpoint.RenderableRequest, respBuilder responseBuilder,
 	acceptLoRA, acceptMMPayload bool, ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.TRACE).Info("Render request received", "endpoint", string(ctx.Path()))
+	if c.validateStrictRequest(ctx) {
+		return
+	}
 	var mmPayload api.RenderMMPayload
 	if err := errors.Join(req.Unmarshal(ctx.Request.Body()), json.Unmarshal(ctx.Request.Body(), &mmPayload)); err != nil {
 		c.logger.Error(err, "failed to read and parse render request body")
@@ -391,16 +399,8 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	}
 
 	path := string(ctx.Path())
-	if c.runtime.Config().StrictRequestValidation && c.strictValidator != nil &&
-		(path == "/v1/chat/completions" || path == "/v1/completions") {
-		if err := validateStrictHeaders(&ctx.Request.Header); err != nil {
-			c.sendError(ctx, err, false)
-			return
-		}
-		if err := c.strictValidator.Validate(ctx.Request.Body(), path); err != nil {
-			c.sendError(ctx, err, false)
-			return
-		}
+	if c.validateStrictRequest(ctx) {
+		return
 	}
 
 	req.SetUsesForwardedPromptTokenIDs(c.transport.ForwardedPromptTokenIDs(c.runtime.Config()))
@@ -958,6 +958,9 @@ func (c *Communication) readTokenizeRequest(ctx *fasthttp.RequestCtx) (*api.Toke
 // Supports input: string, []string, []number (token ids), [][]number; encoding_format: "float" or "base64".
 func (c *Communication) HandleEmbeddings(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.TRACE).Info("Embeddings request received")
+	if c.validateStrictRequest(ctx) {
+		return
+	}
 	var req api.EmbeddingRequest
 	if err := json.Unmarshal(ctx.Request.Body(), &req); err != nil {
 		c.logger.Error(err, "failed to unmarshal embeddings request body")
@@ -996,6 +999,9 @@ func (c *Communication) HandleEmbeddings(ctx *fasthttp.RequestCtx) {
 // HandleTokenize http handler for /tokenize
 func (c *Communication) HandleTokenize(ctx *fasthttp.RequestCtx) {
 	c.logger.V(logging.TRACE).Info("Tokenize request received")
+	if c.validateStrictRequest(ctx) {
+		return
+	}
 	req, err := c.readTokenizeRequest(ctx)
 	if err != nil {
 		c.logger.Error(err, "failed to read and parse tokenize request body")

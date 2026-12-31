@@ -87,9 +87,10 @@ func (c *kvEventsConfig) Apply(kv *common.KVCacheConfig) error {
 // What it registers is this engine's name for each of the three core fields the
 // engines disagree on the name of, the KV-cache toggle with sglang's
 // --page-size, the metrics toggle, which sglang spells --enable-metrics and
-// defaults to off, request tracing, request header overrides, and the fake-metrics
-// flags. LoRA flags are spelled per engine, so this engine registers none until
-// it has its own.
+// defaults to off, the request tracing, the request header overrides, the fake-metrics flags, and
+// the simulator's own --strict toggle. LoRA is not among them: its
+// flags are spelled per engine, so this engine registers none until it has its
+// own.
 func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
 	// fake-metrics takes multiple space-separated JSON strings, which pflag
 	// cannot bind directly, so its value is pre-scanned from os.Args.
@@ -117,6 +118,8 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		"Number of tokens in a KV-cache page, the block size of the simulated KV cache")
 	common.AddToggle(f, &cfg.EnableMetrics,
 		"enable-metrics", "Enable Prometheus metrics", "Disable Prometheus metrics")
+	common.AddToggle(f, &cfg.StrictRequestValidation,
+		"strict", "Validate requests against SGLang-compatible constraints", "Disable strict request validation")
 	common.AddToggle(f, &cfg.EnableTrace,
 		"enable-trace", "Enable exporting request trace spans", "Disable exporting request trace spans")
 	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint,

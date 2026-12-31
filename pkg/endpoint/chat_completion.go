@@ -30,6 +30,9 @@ import (
 type ChatCompletionsRequest struct {
 	api.ChatCompletionsRequest
 	willSendImage bool
+	// AllowZeroMaxTokens permits max_tokens == 0 and max_completion_tokens == 0
+	// (used by SGLang on /v1/chat/completions; negative values are still rejected).
+	AllowZeroMaxTokens bool
 	// renderTools holds the request's tools, tool_choice and chat template
 	// options as received, for the render service.
 	renderTools api.RenderTools
@@ -195,7 +198,7 @@ func (c *ChatCompletionsRequest) Validate(toolsValidator *ToolsValidator) *api.E
 	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
 		return err
 	}
-	if err := validateRequest(c); err != nil {
+	if err := validateRequestParams(c, c.AllowZeroMaxTokens); err != nil {
 		return err
 	}
 	// vLLM checks forwarded prompt ids when it builds the prompt, after it
@@ -270,7 +273,7 @@ func (r *ChatCompletionsRenderRequest) ValidateBody() *api.Error {
 	if err := validateNamedToolChoice(r.Tools, r.ToolChoice); err != nil {
 		return err
 	}
-	return validateSamplingParams(&r.ChatCompletionsRequest)
+	return validateSamplingParams(&r.ChatCompletionsRequest, false)
 }
 
 // ValidateRendered runs the checks of /v1/chat/completions that need the
@@ -296,7 +299,7 @@ func (c *ChatCompletionsRequest) validate(toolsValidator *ToolsValidator) *api.E
 	if err := validateNamedToolChoice(c.Tools, c.ToolChoice); err != nil {
 		return err
 	}
-	return validateRequest(c)
+	return validateRequestParams(c, c.AllowZeroMaxTokens)
 }
 
 func (c *ChatCompletionsRequest) validateBodyAndTools(toolsValidator *ToolsValidator) *api.Error {

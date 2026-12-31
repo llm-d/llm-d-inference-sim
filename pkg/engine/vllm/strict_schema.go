@@ -103,7 +103,15 @@ func compileStrictRequestValidator(document []byte, maxN, maxPrompts int64) (*st
 		return nil, err
 	}
 	validator := &strictRequestValidator{schemas: make(map[string]*jsonschema.Schema), maxN: maxN, maxPrompts: maxPrompts, defaultMax: make(map[string]int64)}
-	for _, path := range []string{chatCompletionsPath, completionsPath} {
+	for _, path := range []string{
+		chatCompletionsPath,
+		completionsPath,
+		embeddingsPath,
+		tokenizePath,
+		messagesPath,
+		messagesCountTokensPath,
+		responsesPath,
+	} {
 		if len(spec.Paths[path].Post.RequestBody.Content["application/json"].Schema) == 0 {
 			return nil, fmt.Errorf("missing JSON request schema for %s", path)
 		}
@@ -128,6 +136,10 @@ func compileStrictRequestValidator(document []byte, maxN, maxPrompts int64) (*st
 }
 
 func (v *strictRequestValidator) Validate(body []byte, path string) *api.Error {
+	schema := v.schemas[path]
+	if schema == nil {
+		return nil
+	}
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -137,7 +149,7 @@ func (v *strictRequestValidator) Validate(body []byte, path string) *api.Error {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return badRequest("Request body must contain one JSON value", nil)
 	}
-	if err := v.schemas[path].Validate(value); err != nil {
+	if err := schema.Validate(value); err != nil {
 		return badRequest(fmt.Sprintf("Request schema validation failed: %s", err), nil)
 	}
 	var fields map[string]json.RawMessage

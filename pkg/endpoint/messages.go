@@ -35,6 +35,9 @@ type MessagesRequest struct {
 	ChatCompletionsRequest
 	orig api.MessagesRequest // retains original Anthropic fields for validation
 	body []byte              // the body as the client sent it, for rendering
+	// AllowEmptyModel permits an empty model on /v1/messages/count_tokens for
+	// engines like SGLang that do not require one there.
+	AllowEmptyModel bool
 }
 
 // AcceptsStreamFailure returns false: mid-stream failures are injected into
@@ -193,7 +196,7 @@ func (m *MessagesRequest) ValidateBody() *api.Error {
 		return err
 	}
 	// The Messages API requires a model, unlike the OpenAI endpoints
-	if m.GetModel() == "" {
+	if !m.AllowEmptyModel && m.GetModel() == "" {
 		err := api.NewError("Model is required", fasthttp.StatusBadRequest, nil)
 		return &err
 	}
