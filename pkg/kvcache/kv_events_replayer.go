@@ -18,7 +18,12 @@ package kvcache
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,7 +108,8 @@ type kvEventsReplayer struct {
 	topic    string
 	queue    *replayQueue
 	logger   logr.Logger
-	socket   zmq4.Socket // set by listen; nil until then
+	socket   zmq4.Socket   // set by listen; nil until then
+	resolver *net.Resolver // nil uses net.DefaultResolver
 }
 
 // newKVEventsReplayer creates a replayer that will bind a ROUTER socket on endpoint.
@@ -124,6 +130,66 @@ func (r *kvEventsReplayer) store(seq uint64, payload []byte) {
 	r.logger.V(logging.TRACE).Info("KV events replayer stored batch", "seq", seq, "queue_size", r.queue.len())
 }
 
+// isInvalidNumericPort reports whether port is a numeric literal outside the
+// valid TCP port range [0, 65535], including overflowing integer literals.
+// Empty, wildcard ("*"), and named service ports (e.g. "http") return false.
+func isInvalidNumericPort(port string) bool {
+	if port == "" || port == "*" {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return errors.Is(err, strconv.ErrRange)
+	}
+	return n < 0 || n > 65535
+}
+
+// resolveListenEndpoint resolves a TCP hostname using ctx before handing the
+// address to zmq4, whose Listen implementation calls net.Listen with
+// context.Background(). Invalid numeric TCP ports are rejected before DNS or
+// socket creation; non-TCP endpoints, wildcards, and literal IPs are returned
+// unchanged.
+func resolveListenEndpoint(ctx context.Context, endpoint string, resolver *net.Resolver) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	addr, isTCP := strings.CutPrefix(endpoint, "tcp://")
+	if !isTCP {
+		return endpoint, nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil && isInvalidNumericPort(port) {
+		return "", fmt.Errorf("invalid TCP port %q in replay endpoint %q", port, endpoint)
+	}
+	if err != nil || host == "" || host == "*" {
+		return endpoint, nil
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return endpoint, nil
+	}
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	ips, err := resolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(ips) == 0 {
+		return "", fmt.Errorf("no IP addresses resolved for %q", host)
+	}
+	ip := ips[0]
+	for _, candidate := range ips {
+		if candidate.IP.To4() != nil {
+			ip = candidate
+			break
+		}
+	}
+	return "tcp://" + net.JoinHostPort(ip.String(), port), nil
+}
+
 // listen creates and binds the ROUTER socket, returning the resolved address.
 // This matters when endpoint uses a wildcard port (e.g. "tcp://127.0.0.1:0"):
 // the caller can only learn the OS-assigned port after Listen succeeds, which
@@ -131,8 +197,13 @@ func (r *kvEventsReplayer) store(seq uint64, payload []byte) {
 // The socket is kept open until serve returns; call serve exactly once after
 // a successful listen.
 func (r *kvEventsReplayer) listen(ctx context.Context) (net.Addr, error) {
+	endpoint, err := resolveListenEndpoint(ctx, r.endpoint, r.resolver)
+	if err != nil {
+		return nil, err
+	}
+
 	socket := zmq4.NewRouter(ctx)
-	if err := socket.Listen(r.endpoint); err != nil {
+	if err := socket.Listen(endpoint); err != nil {
 		_ = socket.Close()
 		return nil, err
 	}
