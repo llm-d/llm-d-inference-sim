@@ -33,6 +33,7 @@ The defaults below apply only once `enable-kvcache` is true. When it is `false` 
 |-----------|------|---------|-------------|
 | `enable-kvcache` | bool | `false` | Enable KV cache simulation |
 | `kv-cache-size` | int | `1024` | Maximum number of token blocks the cache can hold |
+| `kv-cache-cpu-size` | int | `0` (no tier) | Maximum number of token blocks in the [CPU tier](#cpu-tier) |
 | `kv-cache-dtype` | string | `auto` | Cache dtype exposed through the vLLM-compatible `cache_config_info` metric; this does not change simulation behavior |
 | `block-size` | int | `16` | Tokens per block; valid values: `8`, `16`, `32`, `64`, `128` |
 | `hash-seed` | string | value of `PYTHONHASHSEED` env var | Seed for block key hash generation; must match the seed used by real vLLM instances to ensure identical block hashes |
@@ -173,7 +174,7 @@ Emitted when new blocks are allocated for a request:
 | `token_ids` | array of uint32 | tokens contained in these blocks |
 | `block_size` | int | tokens per block (mirrors `--block-size`) |
 | `lora_id` | int (optional) | LoRA adapter ID, `null` for base model requests |
-| `medium` | string (optional) | always `"GPU"` |
+| `medium` | string (optional) | `"GPU"`, or `"CPU"` for the [CPU tier](#cpu-tier) |
 | `lora_name` | string (optional) | LoRA adapter name, `null` for base model requests |
 | `extra_keys` | array (optional) | one entry per stored block, `nil` for a block with none. A block lists an `[mm_hash, offset]` pair for each multimodal item it overlaps, where `offset` is the item's start relative to the block start (negative when the item began in an earlier block), and the request's first block then adds the `cache_salt`. Events extending a cached prefix inherit the salt through the parent hash |
 
@@ -185,7 +186,7 @@ Emitted when a block is evicted to make room for a new request:
 |-------|------|-------|
 | `tag` (keyed `"type"` in map format) | string | `"BlockRemoved"` |
 | `block_hashes` | array of uint64 | hashes of the evicted blocks |
-| `medium` | string (optional) | always `"GPU"` |
+| `medium` | string (optional) | `"GPU"`, or `"CPU"` for the [CPU tier](#cpu-tier) |
 
 #### AllBlocksCleared
 
@@ -232,6 +233,17 @@ Replies for one client are sent from a dedicated goroutine, but this only isolat
 When the cache is full and a new block must be stored, the simulator evicts one **unused** block (a block whose last request has already completed). Active blocks — those belonging to a currently running request — are never evicted.
 
 Unused blocks are evicted in least-recently-freed order across all models, matching vLLM's single free-block queue. When a request releases several blocks together, its deepest block is evicted first to preserve shared prefixes.
+
+## CPU tier
+
+With `kv-cache-cpu-size` above 0, the cache has a second tier in CPU memory. It works like vLLM's `OffloadingConnector` with its default settings:
+
+- When a request starts, the full blocks of its prompt are copied to the tier. Blocks of output tokens are copied once they are part of a later prompt.
+- The tier evicts its least recently used blocks, also when the GPU cache still holds them. Of a prompt with more blocks than the tier, only the first ones are copied.
+- A prompt block that the GPU cache has evicted, but the tier holds, is a cache hit. It counts in `cached_tokens` and toward the [cache hit threshold](#cache-hit-threshold), and the GPU cache holds the block again. A request with `do_remote_prefill` does not use the tier, since the prefill instance sends these blocks.
+- Each copied block sends a `BlockStored` event with `medium` `"CPU"`. The event names only the hash: `token_ids` is empty and `block_size` is `0`. Evicted blocks send a `BlockRemoved` event with `medium` `"CPU"`.
+
+A load from the tier takes no time, so a hit there reduces the TTFT as much as a hit in the GPU cache.
 
 ## LoRA awareness
 
@@ -284,20 +296,21 @@ When KV cache is enabled, the response `usage` object includes cached token info
 }
 ```
 
-`cached_tokens` is the number of prompt tokens served from the local KV cache. A fully cached prompt whose length is a multiple of the block size reports one block fewer than the prompt length, matching vLLM.
+`cached_tokens` is the number of prompt tokens served from the local KV cache, including its CPU tier. A fully cached prompt whose length is a multiple of the block size reports one block fewer than the prompt length, matching vLLM.
 
 ## Prometheus metrics
 
 | Metric | Description |
 |--------|-------------|
 | `vllm:kv_cache_usage_perc` | Fraction of KV cache blocks currently in use (0–1). Updated after each request starts and finishes. |
-| `vllm:prefix_cache_hits_total` | Cumulative number of prompt tokens served from cache across all requests |
+| `vllm:prefix_cache_hits_total` | Cumulative number of prompt tokens served from the GPU cache across all requests |
 | `vllm:prefix_cache_queries_total` | Cumulative number of prompt tokens checked against the cache across all requests |
 | `vllm:cache_config_info` | Static info gauge with labels `cache_dtype`, `num_gpu_blocks`, `num_cpu_blocks`, `block_size` |
+| `vllm:kv_offload_config_info` | Static info gauge with the size of the CPU tier. Exposed only with a tier |
 
 The hit rate at any point is `prefix_cache_hits_total / prefix_cache_queries_total`.
 
-A request with `do_remote_prefill` gets the prompt tokens that are not in this cache from the prefill instance. Those tokens count in `vllm:external_prefix_cache_queries_total` and `vllm:external_prefix_cache_hits_total`.
+A request with `do_remote_prefill` gets the prompt tokens that are not in this cache from the prefill instance. Those tokens count in `vllm:external_prefix_cache_queries_total` and `vllm:external_prefix_cache_hits_total`. With a CPU tier, the two metrics also count the prompt tokens looked up and found there.
 
 ## Sleep mode integration
 

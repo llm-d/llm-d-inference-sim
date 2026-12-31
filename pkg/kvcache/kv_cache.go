@@ -37,6 +37,7 @@ type KVCacheHelper struct {
 	logger          logr.Logger
 	blockCache      *blockCache
 	blockSize       int
+	cpuTier         bool // the cache has a CPU tier
 	hashSeed        string
 	metrics         *metrics.MetricsBus
 }
@@ -68,6 +69,7 @@ func NewKVCacheHelper(ctx context.Context, config *common.Configuration, logger 
 		blockCache:      blockCache,
 		logger:          logger,
 		blockSize:       config.KVCache.TokenBlockSize,
+		cpuTier:         config.KVCache.KVCacheCPUSize > 0,
 		hashSeed:        tokenProcConfig.HashSeed,
 		metrics:         metrics,
 	}, nil
@@ -140,25 +142,43 @@ func (h *KVCacheHelper) OnRequestStart(req api.Request, minHitRate float64) (sta
 	// the block size counts one block fewer than the blocks resident in the cache
 	maxCachedTokens := max(0, len(tokens)-1) / h.blockSize * h.blockSize
 
+	// A remote prefill sends every token that is not in GPU memory, so its
+	// request loads nothing from the CPU tier.
+	model := req.GetDisplayedModel()
+	loadsFromCPU := h.cpuTier && !req.IsDoRemotePrefill()
 	started = true
-	nBlocksAlreadyInCache := 0
+	nBlocksAlreadyInCache, nBlocksInCPU := 0, 0
 	if minHitRate > 0 {
-		nBlocksAlreadyInCache = h.blockCache.cachedBlocks(req.GetDisplayedModel(), blockHashes)
-		started = hitRate(min(nBlocksAlreadyInCache*h.blockSize, maxCachedTokens), len(tokens)) >= minHitRate
+		nBlocksAlreadyInCache = h.blockCache.cachedBlocks(model, blockHashes)
+		if loadsFromCPU {
+			nBlocksInCPU = h.blockCache.offloadedBlocks(model, blockHashes[nBlocksAlreadyInCache:])
+		}
+		nBlocks := nBlocksAlreadyInCache + nBlocksInCPU
+		started = hitRate(min(nBlocks*h.blockSize, maxCachedTokens), len(tokens)) >= minHitRate
 	}
 	if started {
 		nBlocksAlreadyInCache, err = h.blockCache.startRequest(req, blockHashes, blockTokens)
 		if err != nil {
 			return metrics.PrefixCacheQueried{}, false, err
 		}
+		nBlocksInCPU = h.blockCache.offload(model, blockHashes, nBlocksAlreadyInCache)
+		if !loadsFromCPU {
+			nBlocksInCPU = 0
+		}
 	}
 
-	cachedTokens := min(nBlocksAlreadyInCache*h.blockSize, maxCachedTokens)
+	gpuCachedTokens := min(nBlocksAlreadyInCache*h.blockSize, maxCachedTokens)
+	cachedTokens := min((nBlocksAlreadyInCache+nBlocksInCPU)*h.blockSize, maxCachedTokens)
 	req.SetNumberOfCachedPromptTokens(cachedTokens)
+	req.SetNumberOfCPUCachedPromptTokens(cachedTokens - gpuCachedTokens)
 
 	stats = metrics.PrefixCacheQueried{
 		QueriedTokens:      len(tokens),
 		CachedPromptTokens: cachedTokens,
+		CPUCachedTokens:    cachedTokens - gpuCachedTokens,
+	}
+	if loadsFromCPU {
+		stats.CPUQueriedTokens = len(tokens) - gpuCachedTokens
 	}
 	if h.metrics != nil {
 		common.WriteToChannel(h.metrics.PrefixCacheQuery, stats, h.logger)

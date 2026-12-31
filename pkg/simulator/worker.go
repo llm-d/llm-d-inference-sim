@@ -137,6 +137,7 @@ func (s *Simulator) processRequest(reqCtx endpoint.RequestContext) {
 		metrics.RequestSucceeded{
 			PromptTokens:       respCtx.UsageData().PromptTokens,
 			CachedPromptTokens: respCtx.NumberCachedPromptTokens(),
+			CPUCachedTokens:    req.GetNumberOfCPUCachedPromptTokens(),
 			DoRemotePrefill:    respCtx.DoRemotePrefill(),
 			GenerationTokens:   respCtx.UsageData().CompletionTokens,
 			UnreportedTokens:   max(respCtx.UsageData().CompletionTokens-reported, 0),

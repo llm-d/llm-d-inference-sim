@@ -62,6 +62,7 @@ type blockCache struct {
 	usedBlocks      map[blockKey]int      // block hash -> reference count
 	unused          *unusedBlocks         // blocks no running request uses, in eviction order
 	blockToTokens   map[blockKey][]uint32 // block hash -> block tokens
+	cpuTier         *cpuTier              // copies of prompt blocks in CPU memory
 	maxBlocks       int                   // maximum number of blocks in the cache
 	blockSize       int                   // tokens per block
 	eventSender     *KVEventSender        // emits kv events
@@ -80,7 +81,7 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 	kvCfg := &config.KVCache
 
 	eChan := common.Channel[Event]{
-		Channel: make(chan Event, 10*kvCfg.KVCacheSize),
+		Channel: make(chan Event, 10*(kvCfg.KVCacheSize+kvCfg.KVCacheCPUSize)),
 		Name:    "block cache eventChan",
 	}
 
@@ -120,6 +121,7 @@ func newBlockCache(ctx context.Context, config *common.Configuration, logger log
 		usedBlocks:      make(map[blockKey]int),
 		unused:          newUnusedBlocks(),
 		blockToTokens:   make(map[blockKey][]uint32),
+		cpuTier:         newCPUTier(kvCfg.KVCacheCPUSize),
 		maxBlocks:       kvCfg.KVCacheSize,
 		blockSize:       kvCfg.TokenBlockSize,
 		eventChan:       eChan,
@@ -151,6 +153,7 @@ func (bc *blockCache) discard() {
 	bc.usedBlocks = make(map[blockKey]int)
 	bc.unused = newUnusedBlocks()
 	bc.blockToTokens = make(map[blockKey][]uint32)
+	bc.cpuTier = newCPUTier(bc.cpuTier.maxBlocks)
 
 	common.WriteToChannel(bc.eventChan,
 		Event{Action: ActionAllBlocksCleared},
@@ -189,6 +192,51 @@ func (bc *blockCache) cachedBlocks(modelName string, blockHashes []uint64) int {
 		}
 	}
 	return n
+}
+
+// offloadedBlocks returns how many of the leading blockHashes are in the CPU
+// tier for modelName, without changing the tier.
+func (bc *blockCache) offloadedBlocks(modelName string, blockHashes []uint64) int {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+
+	return bc.cpuTier.hits(promptKeys(modelName, blockHashes))
+}
+
+// offload copies the blocks of a prompt to the CPU tier, except those already
+// there. The GPU cache held the first numCached blocks, and offload returns how
+// many of the blocks right after them the tier held.
+func (bc *blockCache) offload(modelName string, blockHashes []uint64, numCached int) int {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
+	if bc.disabled {
+		return 0
+	}
+	prompt := promptKeys(modelName, blockHashes)
+	hits := bc.cpuTier.hits(prompt[numCached:])
+	stored, evicted := bc.cpuTier.store(prompt)
+	if len(evicted) > 0 {
+		hashes := make([]uint64, len(evicted))
+		for i, block := range evicted {
+			hashes[i] = block.hash
+		}
+		common.WriteToChannel(bc.eventChan, Event{Action: ActionRemove, Hashes: hashes, Medium: MediumCPU}, bc.logger)
+	}
+	// As in vLLM, each block has its own event, which names only its hash.
+	for _, block := range stored {
+		common.WriteToChannel(bc.eventChan,
+			Event{Action: ActionStore, Hashes: []uint64{block.hash}, Tokens: []uint32{}, Medium: MediumCPU}, bc.logger)
+	}
+	return hits
+}
+
+func promptKeys(modelName string, blockHashes []uint64) []blockKey {
+	keys := make([]blockKey, len(blockHashes))
+	for i, blockHash := range blockHashes {
+		keys[i] = blockKey{hash: blockHash, modelName: modelName}
+	}
+	return keys
 }
 
 // startRequest adds a request with its associated block hashes to the cache

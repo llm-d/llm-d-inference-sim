@@ -31,6 +31,10 @@ const (
 	PromLabelCacheDType          = "cache_dtype"
 	PromLabelCacheNumCPUBlocks   = "num_cpu_blocks"
 	PromLabelCacheNumGPUBlocks   = "num_gpu_blocks"
+	PromLabelCPUNumChunks        = "cpu_num_chunks"
+	PromLabelCPUBlocksPerChunk   = "cpu_blocks_per_chunk"
+	PromLabelCPUSizeBytes        = "cpu_kv_cache_size_bytes"
+	PromLabelCPUSizeTokens       = "cpu_kv_cache_size_tokens"
 )
 
 // modelInfo defines data about model returned by /models API

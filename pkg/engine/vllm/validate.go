@@ -73,6 +73,9 @@ func (Engine) ValidateConfig(cfg *common.Configuration) error {
 		if cfg.KVCache.KVCacheSize < 1 {
 			return errors.New("KV cache size must be at least 1")
 		}
+		if cfg.KVCache.KVCacheCPUSize < 0 {
+			return errors.New("KV cache CPU size cannot be negative")
+		}
 		if cfg.KVCache.EventBatchSize < 1 {
 			return errors.New("event batch size cannot less than 1")
 		}

@@ -257,6 +257,7 @@ Command-line flag names are as listed below. In a YAML config file, these settin
 
 - `enable-kvcache`: if true, the KV cache support will be enabled in the simulator. In this case, the KV cache will be simulated, and ZMQ events will be published when a KV cache block is added or evicted.
 - `kv-cache-size`: the maximum number of token blocks in kv cache
+- `kv-cache-cpu-size`: the maximum number of token blocks in the CPU tier of the kv cache, defaults to `0`, which means no tier. See [CPU tier](kv-cache.md#cpu-tier).
 - `kv-cache-dtype`: cache dtype reported by the vLLM-compatible `cache_config_info` metric, defaults to `auto`. This metadata setting does not change simulation behavior.
 - `global-cache-hit-threshold`: default cache hit threshold [0, 1] for all requests. If a request specifies cache_hit_threshold, it takes precedence over this global value
 - `block-size`: token block size for contiguous chunks of tokens, possible values: 8,16,32,64,128

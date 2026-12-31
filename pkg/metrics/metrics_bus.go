@@ -263,6 +263,7 @@ type PrefillEnded struct {
 	PromptTokens int
 	// CachedPromptTokens and DoRemotePrefill are as in RequestSucceeded.
 	CachedPromptTokens int
+	CPUCachedTokens    int // the part of CachedPromptTokens found in the CPU tier
 	DoRemotePrefill    bool
 	GenerationTokens   int     // 1, or 0 for an empty response
 	PrefillDuration    float64 // seconds
@@ -305,6 +306,8 @@ type RequestSucceeded struct {
 	// CachedPromptTokens is the part of PromptTokens served from the prefix
 	// cache, zero when the KV cache is disabled.
 	CachedPromptTokens int
+	// CPUCachedTokens is the part of CachedPromptTokens found in the CPU tier.
+	CPUCachedTokens int
 	// DoRemotePrefill is true when a remote prefill instance computed the
 	// prompt, so the tokens beyond CachedPromptTokens were transferred.
 	DoRemotePrefill  bool
@@ -346,8 +349,15 @@ type KVCacheUsageChanged struct {
 // PrefixCacheQueried fires on prefix-cache lookup at request start.
 // Cache-wide; Model is empty.
 type PrefixCacheQueried struct {
-	QueriedTokens      int
+	QueriedTokens int
+	// CachedPromptTokens is the part of QueriedTokens that is cached, in GPU
+	// memory or in the CPU tier.
 	CachedPromptTokens int
+	// CPUQueriedTokens is the part of QueriedTokens looked up in the CPU tier:
+	// the tokens that are not in GPU memory. It is 0 without a tier.
+	CPUQueriedTokens int
+	// CPUCachedTokens is the part of CachedPromptTokens found in the CPU tier.
+	CPUCachedTokens int
 }
 
 // LoRAState identifies the transition a LoRA-carrying request has made.

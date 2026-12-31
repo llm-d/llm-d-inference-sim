@@ -98,6 +98,17 @@ var _ = Describe("VLLMMetricsAdapter", func() {
 			Expect(testutil.ToFloat64(adapter.cacheConfig.WithLabelValues("16", "auto", "0", "128"))).To(Equal(float64(1)))
 		})
 
+		It("exports the size of the CPU tier only when there is one", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+			Expect(testutil.GatherAndCount(adapter.registry, VLLMKVOffloadConfigName)).To(BeZero())
+
+			cfg := newTestConfig()
+			cfg.KVCache.KVCacheCPUSize = 512
+			adapter, _ = newTestAdapter(cfg)
+			Expect(testutil.ToFloat64(adapter.kvOffloadConfig.WithLabelValues(common.TestModelName, "512", "1", "0", "8192"))).
+				To(Equal(float64(1)))
+		})
+
 		It("exports the preemption, external prefix cache and prompt token source counters at zero before the first request", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
@@ -333,6 +344,28 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 90
 			adapter.OnPrefillStarted(metrics.PrefillStarted{RemotePrefillTokens: 10})
 			Eventually(hits).Should(Equal(float64(50)))
 			Eventually(queries).Should(Equal(float64(50)))
+		})
+
+		It("counts the tokens of the CPU tier as external prefix cache hits", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+			bySource := func(source string) func() float64 {
+				return func() float64 {
+					return testutil.ToFloat64(adapter.promptTokensBySourceTotal.WithLabelValues(common.TestModelName, source))
+				}
+			}
+
+			adapter.OnPrefixCacheQueried(metrics.PrefixCacheQueried{QueriedTokens: 100, CachedPromptTokens: 60,
+				CPUQueriedTokens: 85, CPUCachedTokens: 45})
+			adapter.OnPrefillEnded(metrics.PrefillEnded{PromptTokens: 100, CachedPromptTokens: 60, CPUCachedTokens: 45,
+				GenerationTokens: 1})
+			Eventually(metrics.CounterValue(adapter.prefixCacheQueriesTotal, common.TestModelName)).Should(Equal(float64(100)))
+			Eventually(metrics.CounterValue(adapter.prefixCacheHitsTotal, common.TestModelName)).Should(Equal(float64(15)))
+			Eventually(metrics.CounterValue(adapter.externalPrefixCacheQueriesTotal, common.TestModelName)).Should(Equal(float64(85)))
+			Eventually(metrics.CounterValue(adapter.externalPrefixCacheHitsTotal, common.TestModelName)).Should(Equal(float64(45)))
+			Eventually(bySource(promptSourceLocalCacheHit)).Should(Equal(float64(15)))
+			Eventually(bySource(promptSourceExternalKVTransfer)).Should(Equal(float64(45)))
+			Eventually(bySource(promptSourceLocalCompute)).Should(Equal(float64(40)))
+			Eventually(metrics.CounterValue(adapter.promptTokensCachedTotal, common.TestModelName)).Should(Equal(float64(60)))
 		})
 
 		It("accumulates prefix-cache counters", func() {

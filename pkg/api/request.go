@@ -87,6 +87,12 @@ type Request interface {
 	// SetNumberOfCachedPromptTokens sets the number of tokens in the prompt that are
 	// in the local KV Cache
 	SetNumberOfCachedPromptTokens(cachedPromptTokens int)
+	// GetNumberOfCPUCachedPromptTokens returns how many of the cached prompt tokens are
+	// in the CPU tier of the local KV Cache and not in GPU memory
+	GetNumberOfCPUCachedPromptTokens() int
+	// SetNumberOfCPUCachedPromptTokens sets how many of the cached prompt tokens are
+	// in the CPU tier of the local KV Cache and not in GPU memory
+	SetNumberOfCPUCachedPromptTokens(cpuCachedPromptTokens int)
 	// GetTools returns tools to use (in chat completions)
 	GetTools() []Tool
 	// GetToolChoice returns tool choice (in chat completions)
@@ -209,6 +215,8 @@ type baseRequest struct {
 	CacheSalt *string `json:"cache_salt,omitempty"`
 	// The number of tokens in the prompt that are in the local KV Cache
 	cachedPromptTokens int
+	// The part of cachedPromptTokens that is in the CPU tier and not in GPU memory
+	cpuCachedPromptTokens int
 	// IgnoreEOS is a boolean value, true when the model should ignore end-of-sequence tokens
 	IgnoreEOS bool `json:"ignore_eos"`
 	// tokenizedPrompt is the tokenized prompt
@@ -433,6 +441,18 @@ func (b *baseRequest) SetIgnoreEOS(ignoreEOS bool) {
 // in the local KV Cache
 func (b *baseRequest) SetNumberOfCachedPromptTokens(cachedPromptTokens int) {
 	b.cachedPromptTokens = cachedPromptTokens
+}
+
+// GetNumberOfCPUCachedPromptTokens returns how many of the cached prompt tokens are
+// in the CPU tier of the local KV Cache and not in GPU memory
+func (b *baseRequest) GetNumberOfCPUCachedPromptTokens() int {
+	return b.cpuCachedPromptTokens
+}
+
+// SetNumberOfCPUCachedPromptTokens sets how many of the cached prompt tokens are
+// in the CPU tier of the local KV Cache and not in GPU memory
+func (b *baseRequest) SetNumberOfCPUCachedPromptTokens(cpuCachedPromptTokens int) {
+	b.cpuCachedPromptTokens = cpuCachedPromptTokens
 }
 
 // GetCacheHitThreshold returns the cache hit threshold value
