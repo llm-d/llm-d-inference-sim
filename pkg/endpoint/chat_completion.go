@@ -128,6 +128,7 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 		Documents            json.RawMessage `json:"documents"`
 		ChatTemplate         json.RawMessage `json:"chat_template"`
 		ChatTemplateKwargs   json.RawMessage `json:"chat_template_kwargs"`
+		ReasoningEffort      json.RawMessage `json:"reasoning_effort"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -146,6 +147,7 @@ func (c *ChatCompletionsRequest) Unmarshal(data []byte) error {
 		Documents:            present(raw.Documents),
 		ChatTemplate:         present(raw.ChatTemplate),
 		ChatTemplateKwargs:   present(raw.ChatTemplateKwargs),
+		ReasoningEffort:      present(raw.ReasoningEffort),
 	}
 	c.responseFormat = present(raw.ResponseFormat)
 	if c.usesForwardedPromptTokenIDs {
