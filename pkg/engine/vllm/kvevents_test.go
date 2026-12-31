@@ -220,6 +220,31 @@ var _ = Describe("vLLM KV-event encoder", func() {
 		Entry("map format", true),
 	)
 
+	DescribeTable("names only the hash of a block in the CPU tier",
+		func(mapFormat bool) {
+			batch := parseAs(engineadapter.EngineTypeVLLM, publishEvents(newEventEncoder(mapFormat),
+				kvcache.Event{Action: kvcache.ActionStore, Hashes: []uint64{1}, Tokens: []uint32{}, Medium: kvcache.MediumCPU},
+				kvcache.Event{Action: kvcache.ActionRemove, Hashes: []uint64{1, 2}, Medium: kvcache.MediumCPU},
+			))
+			Expect(batch.Events).To(HaveLen(2))
+
+			stored, ok := batch.Events[0].(*kvevents.BlockStoredEvent)
+			Expect(ok).To(BeTrue())
+			Expect(stored.BlockHashes).To(Equal([]uint64{1}))
+			Expect(stored.Tokens).To(BeEmpty())
+			Expect(stored.BlockSize).To(BeZero())
+			Expect(stored.ParentHash).To(BeZero())
+			Expect(stored.DeviceTier).To(Equal(kvcache.MediumCPU))
+
+			removed, ok := batch.Events[1].(*kvevents.BlockRemovedEvent)
+			Expect(ok).To(BeTrue())
+			Expect(removed.BlockHashes).To(Equal([]uint64{1, 2}))
+			Expect(removed.DeviceTier).To(Equal(kvcache.MediumCPU))
+		},
+		Entry("list format", false),
+		Entry("map format", true),
+	)
+
 	DescribeTable("omits extra keys for unsalted requests",
 		func(mapFormat bool) {
 			batch := parseAs(engineadapter.EngineTypeVLLM, publishEvents(newEventEncoder(mapFormat), storeEvent))

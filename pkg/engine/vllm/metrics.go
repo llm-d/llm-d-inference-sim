@@ -58,6 +58,7 @@ const (
 	VLLMReqWaitingMetricName              = "vllm:num_requests_waiting"
 	VLLMKVCacheUsageMetricName            = "vllm:kv_cache_usage_perc"
 	VLLMCacheConfigName                   = "vllm:cache_config_info"
+	VLLMKVOffloadConfigName               = "vllm:kv_offload_config_info"
 	VLLMPrefixCacheHitsTotalMetricName    = "vllm:prefix_cache_hits_total"
 	VLLMPrefixCacheQueriesTotalMetricName = "vllm:prefix_cache_queries_total"
 
@@ -147,6 +148,7 @@ type vllmMetricsAdapter struct {
 	kvCacheUsagePercentage *prometheus.GaugeVec
 	loraInfo               *prometheus.GaugeVec
 	cacheConfig            *prometheus.GaugeVec
+	kvOffloadConfig        *prometheus.GaugeVec // nil without a CPU tier
 
 	// histograms
 	ttft                    *prometheus.HistogramVec
@@ -329,12 +331,12 @@ func (m *vllmMetricsAdapter) OnPrefillEnded(ev metrics.PrefillEnded) {
 	}
 	common.WriteToChannel(m.reqPrefillTimeChan, metrics.Observation(ev.PrefillDuration), m.logger)
 	common.WriteToChannel(m.ttftChan, metrics.Observation(ev.TimeToFirstToken), m.logger)
-	m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
+	m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.CPUCachedTokens, ev.DoRemotePrefill)
 	m.countGenerationTokens(ev.GenerationTokens)
 }
 
 // countPromptTokens adds a prompt to the prompt-token counters.
-func (m *vllmMetricsAdapter) countPromptTokens(prompt, cachedPrompt int, doRemotePrefill bool) {
+func (m *vllmMetricsAdapter) countPromptTokens(prompt, cachedPrompt, cpuCachedPrompt int, doRemotePrefill bool) {
 	promptTokens := float64(prompt)
 	common.WriteToChannel(m.promptTokensTotalChan, metrics.CounterUpdate{Add: &promptTokens}, m.logger)
 
@@ -345,11 +347,14 @@ func (m *vllmMetricsAdapter) countPromptTokens(prompt, cachedPrompt int, doRemot
 		uncachedSource = promptSourceExternalKVTransfer
 	}
 	bySource := map[string]float64{}
-	if cacheHit := float64(cachedPrompt); cacheHit > 0 {
+	if cacheHit := float64(cachedPrompt - cpuCachedPrompt); cacheHit > 0 {
 		bySource[promptSourceLocalCacheHit] = cacheHit
 	}
+	if cpuCachedPrompt > 0 {
+		bySource[promptSourceExternalKVTransfer] = float64(cpuCachedPrompt)
+	}
 	if uncached := float64(prompt - cachedPrompt); uncached > 0 {
-		bySource[uncachedSource] = uncached
+		bySource[uncachedSource] += uncached
 	}
 	common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Add: bySource}, m.logger)
 	if cached := bySource[promptSourceLocalCacheHit] + bySource[promptSourceExternalKVTransfer]; cached > 0 {
@@ -414,7 +419,7 @@ func (m *vllmMetricsAdapter) OnRequestSucceeded(ev metrics.RequestSucceeded) {
 	m.countGenerationTokens(ev.UnreportedTokens)
 	if ev.FinishReason == common.CacheThresholdFinishReason {
 		// The request ended without a prefill, which counts the prompt otherwise.
-		m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.DoRemotePrefill)
+		m.countPromptTokens(ev.PromptTokens, ev.CachedPromptTokens, ev.CPUCachedTokens, ev.DoRemotePrefill)
 	}
 
 	// if max_tokens is set, update the request_params_max_tokens histogram
@@ -457,14 +462,21 @@ func (m *vllmMetricsAdapter) OnKVCacheUsageChanged(ev metrics.KVCacheUsageChange
 
 // change in prefix cache utilization
 // - update prefix cache hits and queries counters
+// - update the external prefix cache counters with the lookup in the CPU tier
 func (m *vllmMetricsAdapter) OnPrefixCacheQueried(ev metrics.PrefixCacheQueried) {
 	if m.fake.Load() != nil {
 		return
 	}
-	hit := float64(ev.CachedPromptTokens)
+	hit := float64(ev.CachedPromptTokens - ev.CPUCachedTokens)
 	queried := float64(ev.QueriedTokens)
 	common.WriteToChannel(m.prefixCacheHitsTotalChan, metrics.CounterUpdate{Add: &hit}, m.logger)
 	common.WriteToChannel(m.prefixCacheQueriesTotalChan, metrics.CounterUpdate{Add: &queried}, m.logger)
+	if ev.CPUQueriedTokens > 0 {
+		cpuHit := float64(ev.CPUCachedTokens)
+		cpuQueried := float64(ev.CPUQueriedTokens)
+		common.WriteToChannel(m.externalPrefixCacheHitsTotalChan, metrics.CounterUpdate{Add: &cpuHit}, m.logger)
+		common.WriteToChannel(m.externalPrefixCacheQueriesTotalChan, metrics.CounterUpdate{Add: &cpuQueried}, m.logger)
+	}
 }
 
 // OnLoRASetsChanged receives the per-LoRA waiting/running snapshot produced
@@ -888,6 +900,12 @@ func (m *vllmMetricsAdapter) buildMetrics() error {
 	if err := m.createAndRegisterCacheConfigGauge(); err != nil {
 		return err
 	}
+	// vLLM creates this gauge only with the OffloadingConnector.
+	if m.config.KVCache.KVCacheCPUSize > 0 {
+		if err := m.createAndRegisterKVOffloadConfigGauge(); err != nil {
+			return err
+		}
+	}
 	if err := m.createAndRegisterTTFTHistogram(); err != nil {
 		return err
 	}
@@ -1003,6 +1021,20 @@ func (m *vllmMetricsAdapter) createAndRegisterCacheConfigGauge() error {
 		api.PromLabelCacheNumGPUBlocks,
 	})
 	return m.register(m.cacheConfig, "prometheus cache config register failed")
+}
+
+func (m *vllmMetricsAdapter) createAndRegisterKVOffloadConfigGauge() error {
+	m.kvOffloadConfig = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: VLLMKVOffloadConfigName,
+		Help: "Static configuration of the KV offload managers of this engine instance.",
+	}, []string{
+		api.PromLabelModelName,
+		api.PromLabelCPUNumChunks,
+		api.PromLabelCPUBlocksPerChunk,
+		api.PromLabelCPUSizeBytes,
+		api.PromLabelCPUSizeTokens,
+	})
+	return m.register(m.kvOffloadConfig, "prometheus kv offload config register failed")
 }
 
 func (m *vllmMetricsAdapter) createAndRegisterTTFTHistogram() error {
@@ -1236,6 +1268,15 @@ func (m *vllmMetricsAdapter) setInitialValues() {
 		"0",
 		strconv.Itoa(m.config.KVCache.KVCacheSize),
 	).Set(1)
+	if m.config.KVCache.KVCacheCPUSize > 0 {
+		m.kvOffloadConfig.WithLabelValues(
+			m.config.DisplayModelName,
+			strconv.Itoa(m.config.KVCache.KVCacheCPUSize),
+			"1",
+			"0", // the simulated blocks have no size in bytes
+			strconv.Itoa(m.config.KVCache.KVCacheCPUSize*m.config.KVCache.TokenBlockSize),
+		).Set(1)
+	}
 }
 
 // -------- Fake Metrics ------

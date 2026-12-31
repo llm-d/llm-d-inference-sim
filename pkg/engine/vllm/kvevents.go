@@ -17,6 +17,7 @@ limitations under the License.
 package vllm
 
 import (
+	"cmp"
 	"fmt"
 
 	"github.com/llm-d/llm-d-router/pkg/kvevents"
@@ -107,7 +108,12 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 
 	switch ev.Action {
 	case kvcache.ActionStore:
-		medium := kvcache.MediumGPU
+		medium := cmp.Or(ev.Medium, kvcache.MediumGPU)
+		blockSize := e.blockSize
+		if medium == kvcache.MediumCPU {
+			// The CPU tier names only the hash of a block.
+			blockSize = 0
+		}
 		if e.mapFormat {
 			var parentBlockHash any
 			if ev.ParentHash != nil {
@@ -118,7 +124,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 				BlockHashes:     convertUint64ToAnySlice(ev.Hashes),
 				ParentBlockHash: parentBlockHash,
 				TokenIds:        ev.Tokens,
-				BlockSize:       e.blockSize,
+				BlockSize:       blockSize,
 				LoraID:          ev.LoraID,
 				Medium:          &medium,
 				LoraName:        ev.LoraName,
@@ -135,7 +141,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 			BlockHashes:     convertUint64ToAnySlice(ev.Hashes),
 			ParentBlockHash: parentBlockHash,
 			TokenIds:        ev.Tokens,
-			BlockSize:       e.blockSize,
+			BlockSize:       blockSize,
 			LoraID:          ev.LoraID,
 			Medium:          &medium,
 			LoraName:        ev.LoraName,
@@ -143,7 +149,7 @@ func (e eventEncoder) EncodeEvent(ev kvcache.Event) ([]byte, error) {
 		}
 
 	case kvcache.ActionRemove:
-		medium := kvcache.MediumGPU
+		medium := cmp.Or(ev.Medium, kvcache.MediumGPU)
 		if e.mapFormat {
 			event = &blockRemovedEvent{
 				EventTag:    kvcache.EventTag{Tag: string(kvevents.EventTypeBlockRemoved)},

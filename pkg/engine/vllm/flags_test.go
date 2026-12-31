@@ -645,6 +645,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "KV cache size must be at least 1",
 		},
 		{
+			name: "invalid (negative) kv-cache-cpu-size",
+			args: []string{"cmd", "--enable-kvcache", "--kv-cache-cpu-size", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "KV cache CPU size cannot be negative",
+		},
+		{
 			name:          "invalid enable-kvcache with mm-encoder-only",
 			args:          []string{"cmd", "--model", common.TestModelName, "--mm-encoder-only", "--enable-kvcache"},
 			expectedError: "the KV cache is not supported in --mm-encoder-only mode",
@@ -1199,6 +1205,7 @@ model: test-model
 kvcache:
   enable-kvcache: true
   kv-cache-size: 2048
+  kv-cache-cpu-size: 8192
   kv-cache-dtype: turboquant_4bit_nc
   block-size: 32
 `)})
@@ -1206,6 +1213,7 @@ kvcache:
 
 		Expect(config.KVCache.EnableKVCache).To(BeTrue())
 		Expect(config.KVCache.KVCacheSize).To(Equal(2048))
+		Expect(config.KVCache.KVCacheCPUSize).To(Equal(8192))
 		Expect(config.KVCache.KVCacheDType).To(Equal("turboquant_4bit_nc"))
 		Expect(config.KVCache.TokenBlockSize).To(Equal(32))
 		// Settings the block omits keep the defaults ApplyDefaults applied.
@@ -1236,6 +1244,7 @@ kvcache:
 model: test-model
 enable-kvcache: true
 kv-cache-size: 2048
+kv-cache-cpu-size: 8192
 kv-cache-dtype: turboquant_4bit_nc
 block-size: 32
 `)})
@@ -1243,6 +1252,7 @@ block-size: 32
 
 		Expect(config.KVCache.EnableKVCache).To(BeTrue())
 		Expect(config.KVCache.KVCacheSize).To(Equal(2048))
+		Expect(config.KVCache.KVCacheCPUSize).To(Equal(8192))
 		Expect(config.KVCache.KVCacheDType).To(Equal("turboquant_4bit_nc"))
 		Expect(config.KVCache.TokenBlockSize).To(Equal(32))
 	})

@@ -50,6 +50,7 @@ var loraLegacyFlatKeys = []string{"max-loras", "max-cpu-loras", "lora-modules"}
 type kvCacheYAML struct {
 	EnableKVCache           bool          `yaml:"enable-kvcache"`
 	KVCacheSize             int           `yaml:"kv-cache-size"`
+	KVCacheCPUSize          int           `yaml:"kv-cache-cpu-size"`
 	KVCacheDType            string        `yaml:"kv-cache-dtype"`
 	TokenBlockSize          int           `yaml:"block-size"`
 	HashSeed                string        `yaml:"hash-seed"`
@@ -67,7 +68,7 @@ type kvCacheYAML struct {
 // kvCacheLegacyFlatKeys are the top-level YAML keys accepted in place of a
 // nested "kvcache" block, for backward compatibility.
 var kvCacheLegacyFlatKeys = []string{
-	"enable-kvcache", "kv-cache-size", "kv-cache-dtype", "block-size", "hash-seed",
+	"enable-kvcache", "kv-cache-size", "kv-cache-cpu-size", "kv-cache-dtype", "block-size", "hash-seed",
 	"zmq-endpoint", "zmq-topic", "kv-events-replay-endpoint", "kv-events-replay-queue-size",
 	"event-batch-size", "use-vllm-map-event-format",
 	"kv-event-flush-interval", "kv-event-delay", "kv-event-drop-rate",
@@ -224,6 +225,7 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	common.AddToggle(f, &cfg.KVCache.EnableKVCache,
 		"enable-kvcache", "Enable KV cache simulation", "Disable KV cache simulation")
 	f.IntVar(&cfg.KVCache.KVCacheSize, "kv-cache-size", cfg.KVCache.KVCacheSize, "Maximum number of token blocks in kv cache")
+	f.IntVar(&cfg.KVCache.KVCacheCPUSize, "kv-cache-cpu-size", cfg.KVCache.KVCacheCPUSize, "Maximum number of token blocks in the CPU tier of the kv cache (0 disables the tier)")
 	f.StringVar(&cfg.KVCache.KVCacheDType, "kv-cache-dtype", cfg.KVCache.KVCacheDType, "KV cache dtype reported in vLLM-compatible metrics")
 	f.Float64Var(&cfg.GlobalCacheHitThreshold, "global-cache-hit-threshold", cfg.GlobalCacheHitThreshold, "Default cache hit threshold [0, 1] for all requests. If a request specifies cache_hit_threshold, it takes precedence")
 	f.IntVar(&cfg.KVCache.TokenBlockSize, "block-size", cfg.KVCache.TokenBlockSize, "Token block size for contiguous chunks of tokens, possible values: 8,16,32,64,128")

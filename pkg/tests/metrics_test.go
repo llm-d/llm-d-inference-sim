@@ -1007,6 +1007,57 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
 		})
 
+		It("Should serve a prompt that the GPU cache evicted from the CPU tier", func() {
+			ctx := context.TODO()
+			const blockSize = 8
+			args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom,
+				"--enable-kvcache", "--kv-cache-size", "8", "--kv-cache-cpu-size", "64", "--block-size", strconv.Itoa(blockSize)}
+
+			client, err := startServerWithArgsAndEnv(ctx, common.ModeRandom, args, map[string]string{"POD_IP": "localhost"})
+			Expect(err).NotTo(HaveOccurred())
+			openaiclient := openai.NewClient(option.WithBaseURL(baseURL), option.WithHTTPClient(client))
+
+			// complete returns the number of prompt tokens and how many of them were cached.
+			complete := func(prompt string) (int, int) {
+				resp, err := openaiclient.Completions.New(ctx, openai.CompletionNewParams{
+					Prompt:    openai.CompletionNewParamsPromptUnion{OfString: openai.String(prompt)},
+					Model:     openai.CompletionNewParamsModel(common.TestModelName),
+					MaxTokens: openai.Int(1),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				return int(resp.Usage.PromptTokens), int(resp.Usage.PromptTokensDetails.CachedTokens)
+			}
+			first, second := strings.Repeat("one two three four ", 11), strings.Repeat("five six seven eight ", 11)
+			for _, prompt := range []string{first, second} {
+				promptTokens, cached := complete(prompt)
+				// Two prompts of at least five blocks do not fit into the GPU cache together.
+				Expect(promptTokens).To(BeNumerically(">=", 5*blockSize))
+				Expect(cached).To(BeZero())
+			}
+			promptTokens, cached := complete(first)
+			Expect(cached).To(Equal((promptTokens - 1) / blockSize * blockSize))
+
+			Eventually(func(g Gomega) {
+				metricsResp, err := client.Get(metricsUrl)
+				g.Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = metricsResp.Body.Close() }()
+				data, err := io.ReadAll(metricsResp.Body)
+				g.Expect(err).NotTo(HaveOccurred())
+				metricsLines := strings.Split(string(data), "\n")
+
+				hits := findIntMetric(metricsLines, getCountMetricPrefix(common.TestModelName, vllm.VLLMPrefixCacheHitsTotalMetricName))
+				externalHits := findIntMetric(metricsLines, getCountMetricPrefix(common.TestModelName, vllm.VLLMExternalPrefixCacheHitsTotalMetricName))
+				transferred := findIntMetric(metricsLines, fmt.Sprintf("%s{model_name=\"%s\",source=\"external_kv_transfer\"}",
+					vllm.VLLMPromptTokensBySourceTotalMetricName, common.TestModelName))
+				for _, value := range []*int{hits, externalHits, transferred} {
+					g.Expect(value).NotTo(BeNil())
+				}
+				g.Expect(*externalHits).To(BeNumerically(">", 0))
+				g.Expect(*hits + *externalHits).To(Equal(cached))
+				g.Expect(*transferred).To(Equal(*externalHits))
+			}).WithTimeout(2 * time.Second).WithPolling(25 * time.Millisecond).Should(Succeed())
+		})
+
 		It("Should split prompt tokens by source", func() {
 			ctx := context.TODO()
 			args := []string{"cmd", "--model", common.QwenModelName, "--mode", common.ModeRandom,

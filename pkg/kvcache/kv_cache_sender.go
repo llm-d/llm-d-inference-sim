@@ -41,6 +41,8 @@ type Event struct {
 	Action EventAction
 	Tokens []uint32
 	Hashes []uint64
+	// Medium is the tier that holds the blocks, or empty for MediumGPU.
+	Medium string
 	// ParentHash is the last already-cached block hash, or nil when there is
 	// no parent (first block of the sequence). Only meaningful for ActionStore.
 	ParentHash *uint64
@@ -69,9 +71,12 @@ type EventEncoder interface {
 	EncodeEvent(ev Event) ([]byte, error)
 }
 
-// MediumGPU is the storage medium both engines report for blocks held in
-// device memory, the only tier the simulated cache has.
-const MediumGPU = "GPU"
+// Storage media the engines report for blocks: device memory, and the CPU tier
+// of vLLM's OffloadingConnector.
+const (
+	MediumGPU = "GPU"
+	MediumCPU = "CPU"
+)
 
 // EventTag is embedded by the map-encoded event types of both engines. It
 // carries the event's type name under the "type" key, which vLLM's map format

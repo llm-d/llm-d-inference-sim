@@ -15,7 +15,7 @@ Currently supported are the following metrics:
 | vllm:request_params_max_tokens | Histogram of the max_tokens request parameter | 
 | vllm:request_prompt_tokens | Number of prefill tokens processed |
 | vllm:prompt_tokens_total	 | Total number of prompt tokens processed. Like the two metrics below, updated when the prefill of a request ends |
-| vllm:prompt_tokens_by_source_total | Number of prompt tokens by `source`: `local_cache_hit` for the tokens found in the prefix cache; the rest are `external_kv_transfer` for a request with `do_remote_prefill`, and `local_compute` otherwise |
+| vllm:prompt_tokens_by_source_total | Number of prompt tokens by `source`: `local_cache_hit` for the tokens found in the prefix cache; tokens found in the [CPU tier](kv-cache.md#cpu-tier) are `external_kv_transfer`; the rest are `external_kv_transfer` for a request with `do_remote_prefill`, and `local_compute` otherwise |
 | vllm:prompt_tokens_cached_total | Number of prompt tokens that were not computed: `local_cache_hit` plus `external_kv_transfer` |
 | vllm:num_preemptions_total | Cumulative number of preemptions. 0 unless fake metrics set it, since the simulator does not preempt requests |
 | vllm:request_success_total | Count of successfully processed requests by `finished_reason`. A request that ended in tool calls counts as `stop`, the reason vLLM's engine finished it with |
@@ -34,10 +34,11 @@ Currently supported are the following metrics:
 | vllm:lora_requests_info | Running stats on LoRA requests. Exposed only when LoRA modules are configured, and only after the first LoRA request |
 | vllm:kv_cache_usage_perc | The fraction of KV-cache blocks currently in use (from 0 to 1) |
 | vllm:cache_config_info | Information of the LLMEngine CacheConfig |
+| vllm:kv_offload_config_info | Size of the [CPU tier](kv-cache.md#cpu-tier) in its labels: `cpu_num_chunks` (chunks of `cpu_blocks_per_chunk`, always 1), `cpu_kv_cache_size_tokens`, and `cpu_kv_cache_size_bytes`, which is 0 because simulated blocks have no size in bytes. Exposed only with `kv-cache-cpu-size` |
 | vllm:prefix_cache_hits_total | Prefix cache hits, in terms of number of cached tokens |
 | vllm:prefix_cache_queries_total | Prefix cache queries, in terms of number of queried tokens |
-| vllm:external_prefix_cache_hits_total | Prompt tokens transferred from a remote prefill instance |
-| vllm:external_prefix_cache_queries_total | Prompt tokens requested from a remote prefill instance. It supplies all of them, so the value equals the hits |
+| vllm:external_prefix_cache_hits_total | Prompt tokens transferred from a remote prefill instance or found in the CPU tier |
+| vllm:external_prefix_cache_queries_total | Prompt tokens requested from a remote prefill instance, which supplies all of them, or looked up in the CPU tier because the GPU cache lacks them |
 | process_* | Standard process metrics such as `process_start_time_seconds`, as vLLM exports them |
 
 As in vLLM, `vllm:request_queue_time_seconds` is observed together with `vllm:e2e_request_latency_seconds` for every finished request, with 0 for a request that a free worker took right away, so the two counts match.

@@ -408,6 +408,9 @@ type KVCacheConfig struct {
 	//  KVCacheSize is the maximum number of token blocks in kv cache, the default value is 1024
 	KVCacheSize int `json:"kv-cache-size"`
 
+	// KVCacheCPUSize is the size of the CPU tier of the KV cache in token blocks
+	KVCacheCPUSize int `json:"kv-cache-cpu-size"`
+
 	// KVCacheDType is the cache dtype reported in vLLM-compatible cache configuration metrics.
 	KVCacheDType string `json:"kv-cache-dtype"`
 

@@ -572,6 +572,7 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		metrics.PrefillEnded{
 			PromptTokens:       params.PromptTokens,
 			CachedPromptTokens: params.CachedPromptTokens,
+			CPUCachedTokens:    reqCtx.Request().GetNumberOfCPUCachedPromptTokens(),
 			DoRemotePrefill:    params.DoRemotePrefill,
 			GenerationTokens:   generationTokens,
 			PrefillDuration:    ttft.Seconds(),
