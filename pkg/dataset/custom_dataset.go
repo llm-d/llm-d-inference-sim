@@ -143,13 +143,13 @@ func (d *CustomDataset) GetResponseTokens(req api.Request) (*api.Tokenized, stri
 		// no responses for the given request
 		d.logger.V(logging.TRACE).Info("No responses in the dataset for the request's prompt")
 		// try to find a random response with number of tokens <= tokens limit
-		randomResponses, err := d.sqliteHelper.getResponsesForLen(maxResponseLen, req.GetIgnoreEOS())
+		randomResponses, err := d.sqliteHelper.getResponsesForLen(maxResponseLen, req.GetIgnoreEOS(), d.random)
 		if err != nil {
 			return nil, "", err
 		}
 		if len(randomResponses) == 0 {
 			// failed to get response with number of tokens <= tokensLimit, get response with any number of tokens
-			randomResponses, err = d.sqliteHelper.getRandomResponse()
+			randomResponses, err = d.sqliteHelper.getRandomResponse(d.random)
 			if err != nil {
 				return nil, "", err
 			}
