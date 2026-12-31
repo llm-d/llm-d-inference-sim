@@ -111,6 +111,24 @@ var _ = Describe("HF tokenizer Tokenize", func() {
 		Expect(string(body)).To(Equal(`{"model":"base-model","messages":[]}`))
 	})
 
+	DescribeTable("forwards the options that change the tokens as the client sent them",
+		func(request string) {
+			var req api.TokenizeRequest
+			Expect(json.Unmarshal([]byte(request), &req)).To(Succeed())
+			_, _, err := hft.Tokenize(req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(body).To(MatchJSON(request))
+		},
+		Entry("with a prompt", `{"model":"base-model","prompt":"Hi!","add_special_tokens":false}`),
+		Entry("with messages", `{"model":"base-model","messages":[{"role":"user","content":"Hi!"}],
+			"tools":[{"type":"function","function":{"name":"f","strict":true,"parameters":{"type":"object"}}}],
+			"add_generation_prompt":false,"continue_final_message":true,"add_special_tokens":true,
+			"chat_template":"{{ messages }}","chat_template_kwargs":{"enable_thinking":false},
+			"reasoning_effort":"high","documents":[{"title":"t","text":"d"}],
+			"response_format":{"type":"json_object"},"media_io_kwargs":{"video":{"num_frames":4}},
+			"mm_processor_kwargs":{"max_pixels":1280}}`),
+	)
+
 	It("returns an error when the render service rejects the request", func() {
 		status = http.StatusBadRequest
 		prompt := "Hi!"

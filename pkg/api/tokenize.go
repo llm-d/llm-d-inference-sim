@@ -16,6 +16,8 @@ limitations under the License.
 
 package api
 
+import "encoding/json"
+
 // TokenizeRequest is a request to /tokenize endpoint.
 // Should contain either a prompt or messages, not both.
 type TokenizeRequest struct {
@@ -27,6 +29,25 @@ type TokenizeRequest struct {
 	Messages []Message `json:"messages"`
 	// ReturnTokenStrs requests the token strings alongside the token ids
 	ReturnTokenStrs bool `json:"return_token_strs"`
+
+	TokenizeOptions
+}
+
+// TokenizeOptions are vLLM's /tokenize fields that change the tokens of a
+// prompt or of messages. They stay raw JSON, so that the render service applies
+// its own defaults and validation to them.
+type TokenizeOptions struct {
+	AddSpecialTokens     json.RawMessage `json:"add_special_tokens,omitempty"`
+	AddGenerationPrompt  json.RawMessage `json:"add_generation_prompt,omitempty"`
+	ContinueFinalMessage json.RawMessage `json:"continue_final_message,omitempty"`
+	ChatTemplate         json.RawMessage `json:"chat_template,omitempty"`
+	ChatTemplateKwargs   json.RawMessage `json:"chat_template_kwargs,omitempty"`
+	ReasoningEffort      json.RawMessage `json:"reasoning_effort,omitempty"`
+	Documents            json.RawMessage `json:"documents,omitempty"`
+	ResponseFormat       json.RawMessage `json:"response_format,omitempty"`
+	MediaIOKwargs        json.RawMessage `json:"media_io_kwargs,omitempty"`
+	MMProcessorKwargs    json.RawMessage `json:"mm_processor_kwargs,omitempty"`
+	Tools                json.RawMessage `json:"tools,omitempty"`
 }
 
 // TokenizeResponse is a response for tokenize request

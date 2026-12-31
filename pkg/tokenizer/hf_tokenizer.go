@@ -204,6 +204,7 @@ func (hft *HFTokenizer) Tokenize(req api.TokenizeRequest) ([]uint32, []string, e
 		Model:           hft.baseModel,
 		Prompt:          req.Prompt,
 		ReturnTokenStrs: req.ReturnTokenStrs,
+		TokenizeOptions: req.TokenizeOptions,
 	}
 	if req.Prompt == nil {
 		messages := req.Messages
@@ -277,6 +278,8 @@ type tokenizeRenderRequest struct {
 	Prompt          *string        `json:"prompt,omitempty"`
 	Messages        *[]api.Message `json:"messages,omitempty"`
 	ReturnTokenStrs bool           `json:"return_token_strs,omitempty"`
+
+	api.TokenizeOptions
 }
 
 func (hft *HFTokenizer) renderRequest(req api.RenderRequest, plainText string) ([]uint32, []string, *api.RenderMMFeatures, error) {
