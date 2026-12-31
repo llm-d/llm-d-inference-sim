@@ -879,11 +879,9 @@ func (m *vllmMetricsAdapter) buildMetrics() error {
 	if err := m.createAndRegisterKVCacheUsageGauge(); err != nil {
 		return err
 	}
-	// vLLM creates this gauge only when LoRA is enabled.
-	if len(m.config.Lora.LoraModules) > 0 {
-		if err := m.createAndRegisterLoraInfoGauge(); err != nil {
-			return err
-		}
+	// Registered without LoRA modules too, since adapters can be loaded at runtime.
+	if err := m.createAndRegisterLoraInfoGauge(); err != nil {
+		return err
 	}
 	if err := m.createAndRegisterCacheConfigGauge(); err != nil {
 		return err
