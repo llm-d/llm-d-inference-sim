@@ -276,6 +276,28 @@ var _ = Describe("Simulator metrics", Ordered, withEngine(vllmEngine, func() {
 		})
 	})
 
+	It("should expose lora_requests_info for an adapter loaded at runtime", func() {
+		ctx := context.TODO()
+		args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeRandom}
+
+		client, err := startServerWithArgs(ctx, args)
+		Expect(err).NotTo(HaveOccurred())
+
+		resp, err := client.Post("http://localhost/v1/load_lora_adapter", "application/json",
+			strings.NewReader(`{"lora_name":"lora1","lora_path":"/path/to/lora1"}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.Body.Close()).To(Succeed())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+		openaiclient, params := getOpenAIClientAndChatParams(client, lora1, testUserMessage, false)
+		_, err = openaiclient.Chat.Completions.New(ctx, params)
+		Expect(err).NotTo(HaveOccurred())
+
+		eventuallyMetrics(client, func(g Gomega, metricsData string) {
+			g.Expect(isLoraMetricPresent(strings.Split(metricsData, "\n"), lora1Arr, emptyArray)).To(BeTrue())
+		})
+	})
+
 	DescribeTable("should send correct running and waiting requests metrics with failures",
 		func(stream bool) {
 			ctx := context.TODO()
