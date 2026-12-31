@@ -37,6 +37,7 @@ declares is the only one it answers to, on the command line and in a config file
 - `config`: the path to a yaml configuration file that can contain the simulator's command line parameters. If a parameter is defined in both the config file and the command line, the command line value overwrites the configuration file value. An example that loads under any engine is [manifests/basic-config.yaml](../manifests/basic-config.yaml); [manifests/vllm-config.yaml](../manifests/vllm-config.yaml) and [manifests/sglang-config.yaml](../manifests/sglang-config.yaml) are written for one engine each and name it in their `engine` key. A key the simulator does not recognize is an error, not a no-op: startup fails naming the key. Since some settings are engine-owned, which keys are recognized depends on the selected engine; see [Engines](engine-backends.md).
 - `port`: the port the simulator listens on, default is 8000
 - `max-request-body-size-mb`: maximum allowed size of an HTTP request body in megabytes, optional, default is 4 (matching the fasthttp built-in default). Must be between 1 and 512. A request with a larger body is answered with a `413`.
+- `max-request-header-size-kb`: maximum allowed size of an HTTP request line plus its headers in kilobytes, optional, default is 16. Must be between 1 and 1024. Each connection in use holds a buffer of this size. A request with larger headers is answered with a `431`.
 - `engine`: the inference engine to simulate, one of `vllm` or `sglang`, optional, default is `vllm`. SGLang support is experimental: it currently covers the OpenAI-compatible endpoints, the metrics subset with fake metrics, the request trace span, and the KV cache, and rejects a configuration asking for LoRA adapters, sleep mode, or encoder-only mode; see [SGLang support](engine-backends.md#sglang-support-experimental). Determines which flags, environment variables, metric names, and KV-event format the simulator uses; see [Engines](engine-backends.md). If you omit `--engine` on the command line, a non-empty `SIM_ENGINE` environment variable can supply it; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `model`: the currently 'loaded' model, mandatory. Can also be given as the first command-line argument instead of `--model`, as in `vllm serve <model>`; passing both is rejected. If you omit the model on the command line, a non-empty `SIM_MODEL` environment variable can supply the model; see [Configuration precedence](#configuration-precedence) and [Environment variables](#environment-variables).
 - `served-model-name`: model names exposed by the API (a list of space-separated strings)
@@ -424,8 +425,9 @@ None of the other vLLM settings above are available under this engine, which sim
 engine-neutral surface only.
 
 Every other setting SGLang spells the way the core does, including `model`, which SGLang accepts as an
-alias of its own `--model-path`, and `data-parallel-size`, an alias of its `--dp-size`. `seed` and
-`max-request-body-size-mb` have no SGLang counterpart and are the simulator's own.
+alias of its own `--model-path`, and `data-parallel-size`, an alias of its `--dp-size`. `seed`,
+`max-request-body-size-mb` and `max-request-header-size-kb` have no SGLang counterpart and are the
+simulator's own.
 
 # Environment variables
 

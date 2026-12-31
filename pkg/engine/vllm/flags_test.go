@@ -385,6 +385,18 @@ var _ = Describe("Simulator configuration", func() {
 	}
 	tests = append(tests, test)
 
+	// max-request-header-size-kb set to exactly 1 KB (lower boundary)
+	c = createConfigWithModel(common.TestModelName, nil)
+	c.Lora.MaxCPULoras = 1
+	c.Seed = 100
+	c.MaxRequestHeaderSizeKB = 1
+	test = testCase{
+		name:           "valid max-request-header-size-kb (1 KB boundary)",
+		args:           []string{"cmd", "--model", common.TestModelName, "--seed", "100", "--max-request-header-size-kb", "1"},
+		expectedConfig: c,
+	}
+	tests = append(tests, test)
+
 	// kv-events-replay-endpoint set via CLI flag
 	c = createConfigWithModel(common.TestModelName, nil)
 	c.Lora.MaxCPULoras = 1
@@ -1020,6 +1032,16 @@ var _ = Describe("Simulator configuration", func() {
 			name:          "invalid max-request-body-size-mb (too large)",
 			args:          []string{"cmd", "--config", "../../../manifests/vllm-config.yaml", "--max-request-body-size-mb", "513"},
 			expectedError: "max-request-body-size-mb must be between 1 MB and 512 MB",
+		},
+		{
+			name:          "invalid max-request-header-size-kb (too small)",
+			args:          []string{"cmd", "--config", "../../../manifests/vllm-config.yaml", "--max-request-header-size-kb", "0"},
+			expectedError: "max-request-header-size-kb must be between 1 KB and 1024 KB",
+		},
+		{
+			name:          "invalid max-request-header-size-kb (too large)",
+			args:          []string{"cmd", "--config", "../../../manifests/vllm-config.yaml", "--max-request-header-size-kb", "1025"},
+			expectedError: "max-request-header-size-kb must be between 1 KB and 1024 KB",
 		},
 		{
 			name:          "valueless fake-metrics on its own",

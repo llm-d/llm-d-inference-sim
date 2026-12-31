@@ -369,6 +369,11 @@ type Configuration struct {
 	// Default is 4 (matching the fasthttp built-in default). Must be between 1 and 512.
 	MaxRequestBodySizeMB int `yaml:"max-request-body-size-mb" json:"max-request-body-size-mb"`
 
+	// MaxRequestHeaderSizeKB sets the maximum allowed size in kilobytes of an HTTP request line plus its headers.
+	// Default is 16, which fits the filtered metrics scrape of llm-d-router: its request line can be 8 KB.
+	// Must be between 1 and 1024.
+	MaxRequestHeaderSizeKB int `yaml:"max-request-header-size-kb" json:"max-request-header-size-kb"`
+
 	// Warnings holds messages about the given settings, for the caller to log
 	// at startup: the log verbosity is not set yet while they are read.
 	Warnings []string `yaml:"-" json:"-"`
@@ -628,6 +633,7 @@ func NewConfig() *Configuration {
 		StreamFailureAfterTokens:   1,
 		FakeMetricsRefreshInterval: 100 * time.Millisecond,
 		MaxRequestBodySizeMB:       4,
+		MaxRequestHeaderSizeKB:     16,
 		RenderURL:                  "",
 		RenderTimeout:              30 * time.Second,
 		MMRenderTimeout:            60 * time.Second,
@@ -1032,6 +1038,10 @@ func (c *Configuration) validate() error {
 
 	if c.MaxRequestBodySizeMB < 1 || c.MaxRequestBodySizeMB > 512 {
 		return fmt.Errorf("max-request-body-size-mb must be between 1 MB and 512 MB, got %d", c.MaxRequestBodySizeMB)
+	}
+
+	if c.MaxRequestHeaderSizeKB < 1 || c.MaxRequestHeaderSizeKB > 1024 {
+		return fmt.Errorf("max-request-header-size-kb must be between 1 KB and 1024 KB, got %d", c.MaxRequestHeaderSizeKB)
 	}
 
 	return nil
