@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/valyala/fasthttp"
 	"k8s.io/klog/v2"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -70,6 +71,9 @@ type Simulator struct {
 	newRequests common.Channel[endpoint.RequestContext]
 	// number of requests tokenized for their KV transfer time before they enter newRequests
 	nPreparing atomic.Int64
+	// number of unfinished requests, which MaxNumQueuedReqs limits. Ranks that
+	// share a port share it.
+	nUnfinished *atomic.Int64
 	// drainCancel cancels the internal drain context once all open requests finish,
 	// allowing internal goroutines (workers, metrics, kvcache) to stop cleanly
 	drainCancel context.CancelFunc
@@ -92,6 +96,7 @@ func New(logger logr.Logger) (*Simulator, error) {
 			kvcacheHelper: nil, // kvcache helper will be created only if required after reading configuration
 		},
 		waitingQueue: list.New(),
+		nUnfinished:  &atomic.Int64{},
 	}
 	// The configuration is set after construction and may be swapped at runtime by admin
 	// updates, so read it per call rather than capturing the flag here.
@@ -188,6 +193,9 @@ func Start(ctx context.Context, config *common.Configuration, logger logr.Logger
 		// use the same tokenizer in all ranks
 		sim.Context.Tokenizer = tokenizer
 		sims[dpRank] = sim
+		if config.DPSinglePort {
+			sim.nUnfinished = sims[0].nUnfinished
+		}
 	}
 
 	for _, sim := range sims {
@@ -479,6 +487,13 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	// not req.GetN() (choices per prompt) -- those differ once there's more
 	// than one prompt.
 	subReqs := req.Split()
+	if !s.admit(len(subReqs)) {
+		// vLLM's QueueOverflowError.
+		err := api.NewError("The engine is currently busy and cannot accept new requests. "+
+			"Please try again later or on a different instance.", fasthttp.StatusServiceUnavailable, nil)
+		err.Type = fasthttp.StatusMessage(fasthttp.StatusServiceUnavailable)
+		return 0, false, nil, &err, false
+	}
 	respChan := &common.Channel[*endpoint.ResponseInfo]{
 		Channel: make(chan *endpoint.ResponseInfo, s.Context.Config().MaxModelLen*len(subReqs)),
 		Name:    "responseInfo-" + req.GetRequestID(),
@@ -486,8 +501,12 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	}
 	var wg sync.WaitGroup
 	wg.Add(len(subReqs))
+	done := func() {
+		s.nUnfinished.Add(-1)
+		wg.Done()
+	}
 	for i, subReq := range subReqs {
-		reqCtx := subReq.BuildRequestContext(&s.Context, *respChan, i, wg.Done)
+		reqCtx := subReq.BuildRequestContext(&s.Context, *respChan, i, done)
 		if err := s.submit(reqCtx); err != nil {
 			s.Context.logger.Error(err, "failed to enqueue request")
 			err := api.NewError("Failed to enqueue request, "+err.Error(),
@@ -504,6 +523,21 @@ func (s *Simulator) HandleRequest(ctx context.Context, req endpoint.Request) (nu
 	}()
 
 	return len(subReqs), req.IsStream(), respChan, nil, false
+}
+
+// admit counts n more unfinished requests. If they would exceed
+// MaxNumQueuedReqs, it returns false and counts none.
+func (s *Simulator) admit(n int) bool {
+	limit := s.Context.Config().MaxNumQueuedReqs
+	for {
+		unfinished := s.nUnfinished.Load()
+		if limit != nil && unfinished+int64(n) > int64(*limit) {
+			return false
+		}
+		if s.nUnfinished.CompareAndSwap(unfinished, unfinished+int64(n)) {
+			return true
+		}
+	}
 }
 
 // submit sends reqCtx to the processing loop. A request whose KV transfer waits
