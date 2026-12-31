@@ -488,6 +488,11 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 		c.sendError(ctx, &errToSend, false)
 		return
 	}
+	if text, ok := req.(*endpoint.TextCompletionsParsedRequest); ok && text.IsEchoOnly() && !c.transport.AcceptsEchoOnly() {
+		errToSend := api.NewError(common.InvalidMaxTokensErrMsg, fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
 	numChoices, isStream, channel, err, errInjected := c.processor.HandleRequest(abortCtx, req)
 	if err != nil {
 		if route := errorRoute(ctx); !errInjected && req.IsStream() &&
@@ -861,6 +866,15 @@ func (c *Communication) emitResponseChunks(route api.ErrorRoute, w *bufio.Writer
 			"Sending finish chunk failed")
 	}
 
+	// An empty response arrives as one part without tokens, so it opens and finishes its choice.
+	if endpoint.RespIsEmpty(response.RespCtx) {
+		if respBuilder.sendFinishReasonWithTokens() {
+			return c.sendOrFail(w, respBuilder.createChunk(response.RespCtx, nil, nil, "", response.RespCtx.FinishReason(), choiceIdx),
+				"Sending finish chunk failed")
+		}
+		return c.sendOrFail(w, respBuilder.createFirstChunk(respCtx, choiceIdx), "Sending first stream chunk failed")
+	}
+
 	errToSend := api.NewError("unexpected response part in streaming", fasthttp.StatusInternalServerError, nil)
 	c.sendStreamErrorAndDone(route, w, respBuilder, &errToSend)
 	return false
@@ -1142,8 +1156,21 @@ func (c *Communication) HandleModels(ctx *fasthttp.RequestCtx) {
 	ctx.Response.SetBody(data)
 }
 
-func (c *Communication) HandleError(_ *fasthttp.RequestCtx, err error) {
+// HandleError answers a request the server failed to read. fasthttp sends 200
+// with an empty body unless this sets a status.
+func (c *Communication) HandleError(ctx *fasthttp.RequestCtx, err error) {
 	c.logger.Error(err, "simulator server error")
+
+	code := fasthttp.StatusBadRequest
+	var headersTooLarge *fasthttp.ErrSmallBuffer
+	switch {
+	case errors.As(err, &headersTooLarge):
+		code = fasthttp.StatusRequestHeaderFieldsTooLarge
+	case errors.Is(err, fasthttp.ErrBodyTooLarge):
+		code = fasthttp.StatusRequestEntityTooLarge
+	}
+	errToSend := api.NewError(fasthttp.StatusMessage(code), code, nil)
+	c.sendError(ctx, &errToSend, false)
 }
 
 // HandleHealth http handler for /health

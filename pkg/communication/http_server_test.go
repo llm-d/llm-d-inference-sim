@@ -17,11 +17,19 @@ limitations under the License.
 package communication
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net/http"
 	"os"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/valyala/fasthttp/fasthttputil"
+	"k8s.io/klog/v2"
 
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 )
 
@@ -91,4 +99,35 @@ var _ = Describe("Server", func() {
 			Expect(err.Error()).To(ContainSubstring("both ssl-certfile and ssl-keyfile must be provided together"))
 		})
 	})
+
+	DescribeTable("Should answer a request it cannot read with an error",
+		func(request string, expectedStatus int) {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			sim := newRunningSim(ctx)
+			listener := fasthttputil.NewInmemoryListener()
+			DeferCleanup(listener.Close)
+			go New(klog.Background(), sim, &sim.Context).StartHTTPServer(ctx, listener, fakeTransport{}) //nolint:errcheck
+
+			conn, err := listener.Dial()
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(conn.Close)
+			_, err = conn.Write([]byte(request))
+			Expect(err).NotTo(HaveOccurred())
+
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			Expect(err).NotTo(HaveOccurred())
+			defer resp.Body.Close() //nolint:errcheck
+			Expect(resp.StatusCode).To(Equal(expectedStatus))
+			var body api.ErrorResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Error.Code).To(Equal(expectedStatus))
+			Expect(body.Error.Type).To(Equal("BadRequestError"))
+		},
+		Entry("headers larger than the read buffer",
+			"GET /metrics?"+strings.Repeat("a", 1<<20)+" HTTP/1.1\r\nHost: localhost\r\n\r\n", http.StatusRequestHeaderFieldsTooLarge),
+		Entry("body larger than max-request-body-size-mb",
+			"POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5242880\r\n\r\n", http.StatusRequestEntityTooLarge),
+		Entry("not HTTP", "garbage\r\n\r\n", http.StatusBadRequest),
+	)
 })

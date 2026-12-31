@@ -136,6 +136,11 @@ var _ = Describe("FakeGenerators", func() {
 		IsFunction: true,
 		Function:   &common.FunctionInfo{Name: common.RampFuncName, Start: 1.5, End: 9.5, Period: time.Hour},
 	}
+	// elapsedSeconds evaluates to the number of seconds since its own t=0.
+	elapsedSeconds := &common.FakeMetricWithFunction{
+		IsFunction: true,
+		Function:   &common.FunctionInfo{Name: common.RampFuncName, Start: 0, End: 3600, Period: time.Hour},
+	}
 	fixed := &common.FakeMetricWithFunction{FixedValue: 4}
 
 	BeforeEach(func() {
@@ -189,6 +194,37 @@ var _ = Describe("FakeGenerators", func() {
 
 		gens.Apply(func(set *GeneratorSet) { set.Set("m", fixed, update, false) })
 		Expect(gens.Running()).To(BeFalse())
+	})
+
+	It("runs a function from its own t=0 when the ticker is already up", func() {
+		gens.Start()
+		gens.Apply(func(set *GeneratorSet) { set.Set("m", ramp, func(GaugeUpdate) {}, false) })
+		time.Sleep(200 * time.Millisecond)
+
+		replaced := time.Now()
+		gens.Apply(func(set *GeneratorSet) { set.Set("m", elapsedSeconds, update, false) })
+
+		Expect(values).To(Receive(BeZero()))
+		var refreshed float64
+		Eventually(values).Should(Receive(&refreshed))
+		Expect(refreshed).To(BeNumerically("<=", time.Since(replaced).Seconds()))
+	})
+
+	It("does not evaluate a function before its t=0 when a refresh waits for the lock", func() {
+		gens.Start()
+		gens.Apply(func(set *GeneratorSet) { set.Set("m", ramp, func(GaugeUpdate) {}, false) })
+
+		// Several refreshes fall due while the lock is held, then the function is registered.
+		gens.mu.Lock()
+		time.Sleep(100 * time.Millisecond)
+		gens.set.now = time.Now()
+		gens.set.Set("m", elapsedSeconds, update, false)
+		gens.mu.Unlock()
+
+		Expect(values).To(Receive(BeZero()))
+		var refreshed float64
+		Eventually(values).Should(Receive(&refreshed))
+		Expect(refreshed).To(BeNumerically(">=", 0))
 	})
 
 	It("does not restart the ticker after Stop", func() {

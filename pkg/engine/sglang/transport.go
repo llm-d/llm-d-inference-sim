@@ -197,6 +197,8 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+func (Engine) AcceptsEchoOnly() bool { return false }
+
 // EmptyModelNotFound is true for the Responses API, whose model check in
 // sglang skips only a missing or null model.
 func (Engine) EmptyModelNotFound(route api.ErrorRoute) bool {
@@ -209,6 +211,10 @@ func (Engine) ReadsRequestIDHeader(api.ErrorRoute) bool { return false }
 // QueueFullStatus is 503, the status sglang's scheduler aborts a request with
 // when --max-queued-requests is reached.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusServiceUnavailable }
+
+// QueuesKVTransfer is false: sglang keeps a transferring request in a queue of
+// its own, which neither num_queue_reqs nor --max-queued-requests counts.
+func (Engine) QueuesKVTransfer() bool { return false }
 
 // StreamErrorInBand is true for a 503 on the chat and text completion routes:
 // sglang answers a streaming request its scheduler aborted with a 200 whose

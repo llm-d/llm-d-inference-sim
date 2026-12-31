@@ -65,6 +65,9 @@ type Engine interface {
 	// QueueFullStatus is the HTTP status of a request rejected because the
 	// waiting queue is full.
 	QueueFullStatus() int
+	// QueuesKVTransfer reports whether a request waits in the waiting queue,
+	// rather than on a worker, while its KV blocks arrive from a remote prefill.
+	QueuesKVTransfer() bool
 	// NewMetricsAdapter builds the engine's own metrics adapter, registering
 	// its collectors on registry. ctx must match the one passed to
 	// metrics.NewMetricsBus.

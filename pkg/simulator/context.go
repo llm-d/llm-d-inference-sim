@@ -119,9 +119,10 @@ type SimContext struct {
 
 // Engine is the part of the active engine the simulator core calls: its
 // configuration checks, its metrics, KV-event and trace-span formats, its
-// queue-full status, and its embeddings input limit. Structurally satisfied by
-// engine.Engine; declared here because pkg/simulator cannot import pkg/engine
-// without closing an import cycle through pkg/communication's tests.
+// queue-full status, where a KV transfer waits, and its embeddings input limit.
+// Structurally satisfied by engine.Engine; declared here because pkg/simulator
+// cannot import pkg/engine without closing an import cycle through
+// pkg/communication's tests.
 type Engine interface {
 	ValidateConfig(cfg *common.Configuration) error
 	NewMetricsAdapter(ctx context.Context, registry *prometheus.Registry,
@@ -137,6 +138,8 @@ type Engine interface {
 	// QueueFullStatus is the HTTP status of a request rejected because the
 	// waiting queue is full.
 	QueueFullStatus() int
+	// QueuesKVTransfer is documented on engine.Engine.
+	QueuesKVTransfer() bool
 	// EmbeddingInputLimit is documented on engine.Engine.
 	EmbeddingInputLimit(req *api.EmbeddingRequest, maxModelLen int) (func(tokenCount int, isText bool) (int, *api.Error), *api.Error)
 }
@@ -476,6 +479,10 @@ func (s *SimContext) RequestStarted(req api.Request, queued bool) {
 
 // GetResponseTokens generates response tokens for req from the configured dataset.
 func (s *SimContext) GetResponseTokens(req api.Request) (*api.Tokenized, string, error) {
+	if text, ok := req.(*endpoint.TextCompletionsRequest); ok && text.IsEchoOnly() {
+		// The HTTP response builder supplies the prompt for each choice.
+		return &api.Tokenized{}, common.LengthFinishReason, nil
+	}
 	return s.dataset.GetResponseTokens(req)
 }
 
@@ -523,6 +530,16 @@ func (s *SimContext) KVCacheOnRequestEnd(requestID string) {
 	}
 }
 
+// timeToFirstToken returns how long a worker waits for the first token. It
+// includes the KV transfer of a remote prefill only if the request did not
+// wait for it in the queue.
+func (s *SimContext) timeToFirstToken(params *TTFTParams) time.Duration {
+	if params.DoRemotePrefill && !s.Engine.QueuesKVTransfer() {
+		return s.latencyCalc().GetKVTransferTime(params.PromptTokens)
+	}
+	return s.latencyCalc().GetTimeToFirstToken(params)
+}
+
 // simulateTTFT waits for the time to first token and returns false if done is
 // closed first.
 func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan struct{}) bool {
@@ -542,7 +559,7 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 		started.RemotePrefillTokens = params.PromptTokens - params.CachedPromptTokens
 	}
 	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
-	ttft := s.latencyCalc().GetTimeToFirstToken(&params) + s.encodeMMItems(respCtx.MMItems())
+	ttft := s.timeToFirstToken(&params) + s.encodeMMItems(respCtx.MMItems())
 	if !sleepUnlessDone(ttft, done) {
 		return false
 	}
@@ -665,7 +682,7 @@ func (s *SimContext) CreateEmbeddings(req *api.EmbeddingRequest) (*api.Embedding
 	}
 	model := req.Model
 	if model == "" {
-		model = s.Config().Model
+		model = s.Config().ServedModelNames[0]
 	}
 	dim := s.Config().DefaultEmbeddingDimensions
 	if req.Dimensions != nil {

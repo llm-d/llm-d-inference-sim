@@ -43,6 +43,7 @@ Structure of requests/responses
             - parameters
             - description
         - tool_choice (`none`, `auto`, `required`, or `{"type":"function","function":{"name":"..."}}` naming one of `tools`; other strings and other shapes, such as the Responses API `{"type":"function","name":"..."}`, `custom` and `allowed_tools`, are rejected with `400 Bad Request`)
+        - parallel_tool_calls (`false` limits the response to one tool call. Omitted or null uses `true`. Accepts the same values as on `/v1/responses`.)
         - logprobs
         - top_logprobs
         - stream_options
@@ -247,7 +248,7 @@ Structure of requests/responses
                 - data
                 - url
               - type, id, name, input (for `tool_use` blocks)
-              - type, tool_use_id, content (for `tool_result` blocks)
+              - type, tool_use_id, content (for `tool_result` blocks; `content` is a string or an array of `text` and `image` blocks). As in vLLM, tool results come before the message's other blocks in the prompt, each followed by its images.
         - system (string or array of `text` blocks). As in vLLM, `text` blocks whose text starts with `x-anthropic-billing-header` are left out of the prompt; Claude Code sends a per-request hash in that block. In a `system` message inside `messages` a string with that prefix is left out too.
         - max_tokens (required)
         - tools
@@ -257,6 +258,7 @@ Structure of requests/responses
         - tool_choice
           - type (`auto`, `any`, `tool`, `none`)
           - name (when type is `tool`)
+          - disable_parallel_tool_use (`true` limits the response to one tool call)
         - kv_transfer_params
           - do_remote_decode
           - do_remote_prefill
@@ -713,6 +715,7 @@ Notes:
 - For pre-tokenized prompts, `prompt_tokens` in the usage equals the number of input ids — the tokenizer is never invoked on the prompt.
 - For array prompts, `usage.prompt_tokens_details.cached_tokens` is summed across all sub-requests (counted once per prompt when `n > 1`). Note that this differs from vLLM, which reports a single prompt's `cached_tokens` for an array request (the first prompt in streaming mode, the last otherwise), while SGLang sums across prompts like the simulator.
 - With `echo: true`, a string prompt is prepended to the text of each choice, and the usage is unchanged. A token-id prompt is not echoed, and `logprobs` do not cover the echoed prompt. `text_offset` is relative to the generated text, not to the returned text that starts with the prompt.
+- With `echo: true` and `max_tokens: 0`, vLLM returns only the prompt for each choice and reports zero completion tokens. The SGLang simulator rejects this combination with `400 Bad Request`.
 - In `--mode echo`, a token-id prompt is replayed back to the client as the comma-separated decimal of the ids (e.g. `[1,2,3]` → `"1,2,3"`); a string prompt is replayed verbatim.
 
 For full details on the expected API behavior and specification, please refer to the [vLLM OpenAI Compatibility Documentation](https://docs.vllm.ai/en/stable/getting_started/quickstart.html#openai-completions-api-with-vllm).

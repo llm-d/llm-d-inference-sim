@@ -160,6 +160,8 @@ func (Engine) DecorateChatChunkChoice(choice api.ChatRespChunkChoice) api.ChatRe
 	return choice
 }
 
+func (Engine) AcceptsEchoOnly() bool { return true }
+
 // EmptyModelNotFound is false: vLLM serves an empty model as the served model.
 func (Engine) EmptyModelNotFound(api.ErrorRoute) bool { return false }
 
@@ -172,6 +174,10 @@ func (Engine) ReadsRequestIDHeader(route api.ErrorRoute) bool {
 // QueueFullStatus is 429. vLLM has no waiting-queue limit, so the status is the
 // simulator's own.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
+
+// QueuesKVTransfer is true: vLLM's scheduler counts a request in
+// WAITING_FOR_REMOTE_KVS as waiting, and it takes no running slot.
+func (Engine) QueuesKVTransfer() bool { return true }
 
 // StreamErrorInBand is false: a streaming request that fails before producing
 // content gets the error's own status.

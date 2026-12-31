@@ -37,10 +37,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/go-zeromq/zmq4"
 	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
@@ -941,12 +939,15 @@ func checkBucketBoundary(g gomega.Gomega, metrics string, modelName string, metr
 func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens int, numOfOutputTokens int, ttft int,
 	prefillTimePerToken int, interTokenLatency int, kvcacheTransferLatency int, kvCacheTransferTimePerToken int, doRemotePrefill bool) {
 	expectedPrefillTimeInSecs := 0.0
+	expectedQueueTimeInSecs := 0.0
 	if doRemotePrefill {
-		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm
+		// when doRemotePrefill is true, this means that this is decode request and prefill was executed on remote vllm:
+		// it waits in the queue for the KV transfer, and its prefill is one decode step
+		expectedPrefillTimeInSecs = float64(interTokenLatency) / 1000
 		if kvcacheTransferLatency != 0 {
-			expectedPrefillTimeInSecs = float64(kvcacheTransferLatency) / 1000
+			expectedQueueTimeInSecs = float64(kvcacheTransferLatency) / 1000
 		} else {
-			expectedPrefillTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
+			expectedQueueTimeInSecs = float64(kvCacheTransferTimePerToken*numOfInputTokens) / 1000
 		}
 	} else {
 		if ttft > 0 {
@@ -958,12 +959,13 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 	}
 	expectedDecodeTimeInSecs := float64(interTokenLatency*(numOfOutputTokens-1)) / 1000
-	expectedE2ELatency := expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
+	expectedE2ELatency := expectedQueueTimeInSecs + expectedPrefillTimeInSecs + expectedDecodeTimeInSecs
 
 	eventuallyMetrics(client, func(g gomega.Gomega, metricsData string) {
 		prevBoundary := math.Inf(-1)
 
 		for _, bucketBoundary := range common.RequestLatencyBucketsBoundaries {
+			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, bucketBoundary, prevBoundary, expectedQueueTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, bucketBoundary, prevBoundary, expectedPrefillTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, bucketBoundary, prevBoundary, expectedDecodeTimeInSecs)
 			checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, bucketBoundary, prevBoundary, expectedE2ELatency)
@@ -972,6 +974,7 @@ func checkLatencyMetrics(client *http.Client, modelName string, numOfInputTokens
 		}
 		// check the last bucket
 		lastBoundary := common.RequestLatencyBucketsBoundaries[len(common.RequestLatencyBucketsBoundaries)-1]
+		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMReqQueueTimeMetricName, math.Inf(1), lastBoundary, expectedQueueTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMPrefillTimeMetricName, math.Inf(1), lastBoundary, expectedPrefillTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLMDecodeTimeMetricName, math.Inf(1), lastBoundary, expectedDecodeTimeInSecs)
 		checkBucketBoundary(g, metricsData, modelName, vllm.VLLME2EReqLatencyMetricName, math.Inf(1), lastBoundary, expectedE2ELatency)
@@ -995,38 +998,6 @@ func checkSimSleeping(client *http.Client, expectedToSleep bool) {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	expect := fmt.Sprintf("{\"is_sleeping\":%t}", expectedToSleep)
 	gomega.Expect(string(body)).To(gomega.Equal(expect))
-}
-
-// backgroundRequests sends requests while a spec waits for the KV events they
-// publish. Call Wait before the spec ends: the server stops then, which would
-// fail a running request.
-type backgroundRequests struct {
-	wg sync.WaitGroup
-}
-
-// Go runs send in a goroutine. If send fails, sub is closed, so that a spec
-// waiting for an event from it fails instead of blocking.
-func (r *backgroundRequests) Go(sub zmq4.Socket, send func()) {
-	r.wg.Go(func() {
-		succeeded := false
-		defer func() {
-			if !succeeded {
-				_ = sub.Close()
-			}
-		}()
-		defer ginkgo.GinkgoRecover()
-		send()
-		succeeded = true
-	})
-}
-
-func (r *backgroundRequests) Wait() {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.wg.Wait()
-	}()
-	gomega.Eventually(done, 10*time.Second).Should(gomega.BeClosed())
 }
 
 // sendTextCompletionsRequest sends one text completions request

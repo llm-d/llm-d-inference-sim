@@ -28,7 +28,9 @@ total_time ≈ prefill_time + decode_time
   for a given batch.
 
 In prefill/decode disaggregation (P/D), the KV cache is transferred over the network before
-decode starts; `prefill_time` is replaced by `kv_transfer_time`.
+decode starts; `prefill_time` is replaced by `kv_transfer_time`. Under the vLLM engine the request
+waits for the transfer in the queue, and its first token then takes one `inter-token-latency`; see
+[Disaggregated P/D](kv-cache.md#disaggregated-pd--decode-pods).
 
 A **calculator** is a pluggable strategy that controls how the simulator turns configuration
 parameters into a concrete duration for each request. It owns the prefill formula — which

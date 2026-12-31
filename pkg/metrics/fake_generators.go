@@ -105,7 +105,6 @@ type FakeGenerators struct {
 	started       bool
 	tickerRunning bool
 	tickerCancel  context.CancelFunc
-	tickerStart   time.Time
 }
 
 // GeneratorSet is the mutable view of the generator map, handed to the callback
@@ -113,13 +112,18 @@ type FakeGenerators struct {
 // anywhere else.
 type GeneratorSet struct {
 	generators map[string]activeGenerator
+	// now is the time of the running Apply, shared by every generator it
+	// registers so that they stay in phase.
+	now time.Time
 }
 
 // activeGenerator is one registered generator bound to the gauge channel it
-// feeds. The ticker evaluates it on every refresh and pushes the result.
+// feeds. The ticker evaluates it on every refresh and pushes the result. start
+// is its own t=0, since a generator can join a ticker that is already running.
 type activeGenerator struct {
 	fn         Generator
 	params     *common.FunctionInfo
+	start      time.Time
 	roundToInt bool
 	update     func(upd GaugeUpdate)
 }
@@ -143,6 +147,7 @@ func (g *FakeGenerators) Apply(mutate func(set *GeneratorSet)) {
 	defer g.mu.Unlock()
 
 	wereEmpty := len(g.set.generators) == 0
+	g.set.now = time.Now()
 	mutate(&g.set)
 	areEmpty := len(g.set.generators) == 0
 
@@ -194,6 +199,7 @@ func (s *GeneratorSet) Set(key string, fm *common.FakeMetricWithFunction,
 		gen := activeGenerator{
 			fn:         Dispatch(fm.Function.Name),
 			params:     fm.Function,
+			start:      s.now,
 			roundToInt: roundToInt,
 			update:     update,
 		}
@@ -217,8 +223,7 @@ func (g *FakeGenerators) startTickerLocked() {
 	tickerCtx, cancel := context.WithCancel(g.ctx)
 	g.tickerCancel = cancel
 	g.tickerRunning = true
-	g.tickerStart = time.Now()
-	go g.runTicker(tickerCtx, g.tickerStart)
+	go g.runTicker(tickerCtx)
 }
 
 func (g *FakeGenerators) stopTickerLocked() {
@@ -230,7 +235,7 @@ func (g *FakeGenerators) stopTickerLocked() {
 	g.tickerRunning = false
 }
 
-func (g *FakeGenerators) runTicker(ctx context.Context, start time.Time) {
+func (g *FakeGenerators) runTicker(ctx context.Context) {
 	ticker := time.NewTicker(g.interval)
 	defer ticker.Stop()
 	for {
@@ -238,18 +243,21 @@ func (g *FakeGenerators) runTicker(ctx context.Context, start time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			g.tick(time.Since(start))
+			g.tick()
 		}
 	}
 }
 
 // tick evaluates and pushes every generator with the lock held, so a concurrent
 // Apply cannot be overwritten by a value from a generator it has just removed.
-func (g *FakeGenerators) tick(t time.Duration) {
+func (g *FakeGenerators) tick() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	// Taken under the lock: a generator registered while tick waited for it must
+	// not be evaluated at a time before its own start.
+	now := time.Now()
 	for _, gen := range g.set.generators {
-		gen.update(GaugeReset(gen.value(t)))
+		gen.update(GaugeReset(gen.value(now.Sub(gen.start))))
 	}
 }

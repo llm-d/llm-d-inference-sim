@@ -19,13 +19,15 @@ maps the name to an implementation, rejecting one that is not registered.
 
 ## SGLang support (experimental)
 
-SGLang support is experimental and incomplete: it is not ready for production use. For now it simulates
-the engine-neutral surface only: the OpenAI-compatible endpoints, the latency model, and dataset-backed
-response generation, with `owned_by` reported as `sglang`, plus the `sglang:`-prefixed metrics described
-in [Metrics](metrics.md#sglang), which `--enable-metrics` turns on. Of SGLang's native HTTP routes it serves
-[`/generate`](http-endpoints.md#sglang-generate) and `/v1/systemone`. It has no gRPC service
-and no LoRA adapters. Because the settings behind those features are engine-owned, a configuration file asking for one is rejected rather than silently ignored, and the corresponding flags do
-not exist.
+SGLang support is experimental and incomplete. It is not ready for production use. The simulator
+supports the OpenAI-compatible endpoints, the latency model, and dataset-backed response generation,
+with `owned_by` reported as `sglang`. It also serves [`/generate`](http-endpoints.md#sglang-generate),
+[`/v1/systemone`](http-endpoints.md#sglang-system-one) and [`/v1/decisions`](http-endpoints.md#sglang-decisions).
+`--enable-metrics` turns on the [`sglang:`-prefixed metrics](metrics.md#sglang), and `--enable-trace`
+turns on the [request trace span](tracing.md).
+
+It has no gRPC service or LoRA adapters. It rejects configuration files that request either feature
+and does not register the corresponding flags.
 
 Its KV cache takes `--page-size` for the block size and publishes events in SGLang's format. Its publisher
 takes `--kv-events-config` (or a `kv-events-config` config file key) with SGLang's fields and defaults: events
@@ -66,10 +68,12 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `NewRequestValidator` | Strict request schemas and semantic validation rules | [strict_schema.go](../pkg/engine/vllm/strict_schema.go), [strict_validation.go](../pkg/engine/vllm/strict_validation.go) |
 | `BindHTTP` | HTTP routes beyond the OpenAI-compatible set, including the render and derender endpoints | [transport.go](../pkg/engine/vllm/transport.go) |
 | `BindGRPC` | The gRPC service, and whether the engine has one at all | [transport.go](../pkg/engine/vllm/transport.go) |
+| `AcceptsEchoOnly` | Whether `/v1/completions` accepts `echo: true` with an explicit `max_tokens: 0` (vLLM: yes; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ErrorBody`, `StreamErrorBody` | How an error object is framed in a response body | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateChatChoice`, `DecorateChatChunkChoice`, `DecorateTextChoice` | Fields a completion choice carries beyond the OpenAI-compatible core (SGLang adds `matched_stop`, and keeps `index` on non-streamed tool calls, which vLLM leaves out) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatToolCallsFinishReason` | The `finish_reason` of a chat-completion choice that ends in tool calls (vLLM: `stop` when `tool_choice` names the function, `tool_calls` otherwise; SGLang: always `tool_calls`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `KeepsCutNamedToolCall` | Whether a chat completion or `/v1/responses` response that is not streamed keeps a call to the function `tool_choice` names when the token limit cuts its arguments (vLLM: yes, with the arguments generated so far; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
+| `EmptyModelNotFound` | Whether an explicitly empty model name is treated as not found (vLLM: no; SGLang: only on `/v1/responses`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ReadsRequestIDHeader` | Whether a request takes its ID from `X-Request-Id` without `--enable-request-id-headers` (vLLM: yes, except on `/v1/responses`; SGLang: no) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DataParallelRankRoutes`, `DataParallelRank` | With `--data-parallel-single-port`, the routes on which a request can name its rank, and how the rank is read from the request (vLLM: `x-data-parallel-rank`; SGLang: the same header on its OpenAI routes, `routed_dp_rank` or `x-override-routed-dp-rank` on `/generate`) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `ChatReasoningUsage` | Whether a chat-completion usage carries the reasoning-token count on its own (SGLang: always; vLLM: only with `--enable-reasoning-parser`) | [transport.go](../pkg/engine/vllm/transport.go) |
@@ -78,8 +82,9 @@ close as SGLang support matures, not a permanent design boundary the way the vLL
 | `DecorateMessagesCountTokens` | Fields a `/v1/messages/count_tokens` response carries beyond `input_tokens` (vLLM adds `context_management`; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateTokenizeResponse` | Fields a `/tokenize` response carries beyond `count`, `tokens` and `max_model_len` (vLLM adds `token_strs` when `return_token_strs` is set; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `DecorateMessagesDeltaUsage` | Fields the usage of a streamed `/v1/messages` `message_delta` event carries beyond `output_tokens` (vLLM adds the input fields of the full usage; SGLang adds none) | [transport.go](../pkg/engine/vllm/transport.go) |
+| `QueuesKVTransfer` | Whether a request waits in the waiting queue, rather than on a worker, while its KV blocks arrive from a remote prefill (vLLM: yes; SGLang: no, it keeps such a request in a queue that `sglang:num_queue_reqs` does not count) | [transport.go](../pkg/engine/vllm/transport.go) |
 | `NewMetricsAdapter` | Prometheus metric names, labels, and the fake-metrics schema | [metrics.go](../pkg/engine/vllm/metrics.go), [fakemetrics.go](../pkg/engine/vllm/fakemetrics.go), [sglang/fakemetrics.go](../pkg/engine/sglang/fakemetrics.go) |
-| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: none) | [tracing.go](../pkg/engine/vllm/tracing.go) |
+| `NewRequestTracer` | The trace span of a finished request and the setting that enables it (vLLM: `llm_request`, with `--otlp-traces-endpoint`; SGLang: its root span, with `--enable-trace`) | [tracing.go](../pkg/engine/vllm/tracing.go), [sglang/tracing.go](../pkg/engine/sglang/tracing.go) |
 | `NewKVEventEncoder` | The wire format of a single KV-cache event | [kvevents.go](../pkg/engine/vllm/kvevents.go) |
 | `EmbeddingInputLimit` | The engine's own `/v1/embeddings` parameters, how many tokens of each input are embedded, and the rejection of an input (vLLM applies `truncate_prompt_tokens` and then rejects an input longer than the context window; SGLang rejects an input over its input length limit) | [embeddings.go](../pkg/engine/vllm/embeddings.go), [sglang/embeddings.go](../pkg/engine/sglang/embeddings.go) |
 
