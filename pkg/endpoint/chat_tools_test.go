@@ -186,7 +186,7 @@ var _ = Describe("Chat completions raw tools", func() {
 var _ = Describe("Chat completions template options", func() {
 	const messages = `"messages":[{"role":"user","content":"hi"}]`
 	const options = `"add_generation_prompt":false,"continue_final_message":true,"add_special_tokens":true,` +
-		`"documents":[{"title":"t","text":"x"}],"chat_template":"{{ messages }}",` +
+		`"documents":[{"title":"t","text":"x"}],"chat_template":"{{ messages }}","reasoning_effort":"high",` +
 		`"chat_template_kwargs":{"enable_thinking":false,"z":1,"a":2}`
 
 	It("builds the chat render request with the options as the client sent them", func() {
@@ -206,13 +206,14 @@ var _ = Describe("Chat completions template options", func() {
 		Expect(string(sent["add_special_tokens"])).To(Equal(`true`))
 		Expect(string(sent["documents"])).To(Equal(`[{"title":"t","text":"x"}]`))
 		Expect(string(sent["chat_template"])).To(Equal(`"{{ messages }}"`))
+		Expect(string(sent["reasoning_effort"])).To(Equal(`"high"`))
 		Expect(string(sent["chat_template_kwargs"])).To(Equal(`{"enable_thinking":false,"z":1,"a":2}`))
 	})
 
 	It("leaves the options out when the request has none, or sets them to null", func() {
 		for _, body := range []string{
 			`{"model":"m",` + messages + `}`,
-			`{"model":"m",` + messages + `,"add_generation_prompt":null,"chat_template_kwargs":null}`,
+			`{"model":"m",` + messages + `,"add_generation_prompt":null,"chat_template_kwargs":null,"reasoning_effort":null}`,
 		} {
 			var req ChatCompletionsRequest
 			Expect(req.Unmarshal([]byte(body))).To(Succeed())
@@ -225,7 +226,7 @@ var _ = Describe("Chat completions template options", func() {
 			var sent map[string]json.RawMessage
 			Expect(json.Unmarshal(rendered, &sent)).To(Succeed())
 			for _, key := range []string{"add_generation_prompt", "continue_final_message", "add_special_tokens",
-				"documents", "chat_template", "chat_template_kwargs"} {
+				"documents", "chat_template", "chat_template_kwargs", "reasoning_effort"} {
 				Expect(sent).NotTo(HaveKey(key))
 			}
 		}

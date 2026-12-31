@@ -56,6 +56,7 @@ type RenderTools struct {
 	Documents            json.RawMessage
 	ChatTemplate         json.RawMessage
 	ChatTemplateKwargs   json.RawMessage
+	ReasoningEffort      json.RawMessage
 }
 
 func NewChatCompletionsRenderRequest(model string, messages []Message, tools RenderTools, mmPayload string) ChatCompletionsRenderRequest {
@@ -75,6 +76,7 @@ func NewChatCompletionsRenderRequest(model string, messages []Message, tools Ren
 		Documents:            tools.Documents,
 		ChatTemplate:         tools.ChatTemplate,
 		ChatTemplateKwargs:   tools.ChatTemplateKwargs,
+		ReasoningEffort:      tools.ReasoningEffort,
 	}
 }
 
@@ -130,6 +132,7 @@ type ChatCompletionsRenderRequest struct {
 	Documents            json.RawMessage `json:"documents,omitempty"`
 	ChatTemplate         json.RawMessage `json:"chat_template,omitempty"`
 	ChatTemplateKwargs   json.RawMessage `json:"chat_template_kwargs,omitempty"`
+	ReasoningEffort      json.RawMessage `json:"reasoning_effort,omitempty"`
 }
 
 func (c *ChatCompletionsRenderRequest) IsMultiModal() bool {
