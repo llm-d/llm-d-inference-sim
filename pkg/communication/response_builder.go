@@ -1174,18 +1174,17 @@ type generateHTTPRespBuilder struct {
 func (respBuilder *generateHTTPRespBuilder) createResponse(respCtxPerChoice []endpoint.ResponseContext,
 	tokens []api.Tokenized) any {
 	respCtx := respCtxPerChoice[0]
-	var tokenIDs []uint32
-	if len(tokens) > 0 {
-		tokenIDs = tokens[0].Tokens
+	choices := make([]api.GenerateRespChoice, len(respCtxPerChoice))
+	for i, choiceCtx := range respCtxPerChoice {
+		choices[i].Index = i
+		choices[i].TokenIDs = tokens[i].Tokens
+		choices[i].FinishReason = choiceCtx.FinishReason()
 	}
 	mmPlaceholders, mmHashes := requestedMMMetadata(respCtx)
-	choice := api.GenerateRespChoice{TokenIDs: tokenIDs}
-	choice.Index = 0
-	choice.FinishReason = respCtx.FinishReason()
 	resp := &api.GenerateResponse{
 		Created:          time.Now().Unix(),
 		Usage:            aggregateUsage(respCtxPerChoice),
-		Choices:          []api.GenerateRespChoice{choice},
+		Choices:          choices,
 		GenRequestID:     respCtx.RequestID(),
 		PromptTokenIDs:   requestedPromptTokenIDs(respCtx),
 		MMPlaceholders:   mmPlaceholders,

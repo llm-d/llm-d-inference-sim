@@ -1443,6 +1443,22 @@ type GenerateRequest struct {
 	ReturnTokenIDs bool                  `json:"return_token_ids,omitempty"`
 }
 
+// GetN returns sampling_params.n, defaulting to 1.
+func (g *GenerateRequest) GetN() int {
+	if n := g.GetRawN(); n != nil && *n > 0 {
+		return *n
+	}
+	return 1
+}
+
+// GetRawN returns sampling_params.n, nil when it was omitted.
+func (g *GenerateRequest) GetRawN() *int {
+	if g.SamplingParams == nil {
+		return nil
+	}
+	return g.SamplingParams.N
+}
+
 type GenerateContentPart struct {
 	Type string `json:"type"`
 	URL  string `json:"url"`
@@ -1454,6 +1470,7 @@ func (g *GenerateRequest) IncludeUsage() bool {
 }
 
 type SamplingParams struct {
+	N         *int               `json:"n,omitempty"`
 	MaxTokens *int64             `json:"max_tokens"`
 	MinTokens *int64             `json:"min_tokens"`
 	IgnoreEOS bool               `json:"ignore_eos"`

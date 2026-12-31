@@ -87,9 +87,15 @@ func (g *GenerateRequest) BuildRequestContext(runtime Runtime, channel common.Ch
 	return reqCtx
 }
 
-// Split is a no-op: generate requests always carry a single prompt.
+// Split returns one copy of the request per completion choice. A generate
+// request carries a single prompt, so sampling_params.n is the number of copies.
 func (g *GenerateRequest) Split() []Request {
-	return []Request{g}
+	out := make([]Request, g.GetN())
+	for i := range out {
+		cp := *g
+		out[i] = &cp
+	}
+	return out
 }
 
 func (g *GenerateRequest) AsString() string {
