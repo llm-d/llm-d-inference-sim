@@ -301,9 +301,10 @@ func (s *Simulator) processing(ctx context.Context) {
 			s.Context.logger.V(logging.TRACE).Info("Worker finished", "worker", worker.id)
 			s.Context.decrementLora(completedReq.model)
 			s.Context.steps.release(worker)
-			// there is a free worker - find a request for it and send this request for
-			// processing with this worker
-			s.findRequestAndSendToProcess(worker)
+			// there is a free worker, and others if the request held up the admission
+			// to an engine step - send them queued requests
+			s.freeWorkers <- worker
+			s.sendQueuedToFreeWorkers()
 		case <-s.Context.loras.loraRemovable.Channel:
 			// there is a LoRA that can be removed, go through available workers
 			// and queued requests and find requests that can run now,

@@ -143,9 +143,12 @@ var _ = Describe("engineSteps", func() {
 		Expect(steps.end).To(BeNil())
 	})
 
-	It("admits every request without a budget", func() {
-		steps = newEngineSteps(&common.Configuration{})
+	DescribeTable("admits every request without steps", func(cfg *common.Configuration) {
+		steps = newEngineSteps(cfg)
 		steps.admit(&worker{}, newRequest())
 		Expect(steps.canAdmit()).To(BeTrue())
-	})
+	},
+		Entry("no budget", &common.Configuration{}),
+		Entry("encoder-only mode", &common.Configuration{MaxNumBatchedTokens: maxTokens, MMEncoderOnly: true}),
+	)
 })

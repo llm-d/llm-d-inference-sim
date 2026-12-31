@@ -563,7 +563,7 @@ func (s *SimContext) simulateTTFT(respCtx endpoint.ResponseContext, done <-chan 
 	}
 	common.WriteToChannel(s.metricsBus.PrefillStarted, started, s.logger)
 	var ttft time.Duration
-	if s.steps.enabled() && !params.DoRemotePrefill && s.encoderCache == nil {
+	if s.steps.enabled() && !params.DoRemotePrefill {
 		start := time.Now()
 		// a full cache hit still computes the last prompt token, for the first output token
 		if !s.steps.simulatePrefill(reqCtx, max(params.PromptTokens-params.CachedPromptTokens, 1)) {

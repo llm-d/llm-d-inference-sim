@@ -61,7 +61,8 @@ type prefill struct {
 }
 
 func newEngineSteps(cfg *common.Configuration) engineSteps {
-	if cfg.MaxNumBatchedTokens == 0 {
+	// In encoder-only mode there is no prefill.
+	if cfg.MaxNumBatchedTokens == 0 || cfg.MMEncoderOnly {
 		return engineSteps{}
 	}
 	return engineSteps{
