@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -162,6 +163,11 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 		return err
 	}
 
+	if err := common.UnmarshalYAMLKey(rawYAML, "max-num-queued-reqs", &cfg.MaxNumQueuedReqs); err != nil {
+		return err
+	}
+	delete(rawYAML, "max-num-queued-reqs")
+
 	registerFlags(f, cfg)
 
 	if err := declareFields(f, cfg, rawYAML); err != nil {
@@ -190,8 +196,8 @@ func (Engine) BindFlags(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map
 
 // declareFields names the three core fields the engines disagree on the name
 // of, under vLLM's names: max_model_len and max_num_seqs are EngineArgs fields
-// in vllm/engine/arg_utils.py, while the waiting-queue limit has no vLLM
-// counterpart and carries the simulator's own name.
+// in vllm/engine/arg_utils.py, while a limit of the waiting queue alone has no
+// vLLM counterpart and carries the simulator's own name.
 func declareFields(f *pflag.FlagSet, cfg *common.Configuration, rawYAML map[string]any) error {
 	if err := common.DeclareConfigIntField(f, rawYAML, cfg, common.FieldContextWindow,
 		&cfg.MaxModelLen, "max-model-len",
@@ -240,6 +246,8 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	f.DurationVar(&cfg.KVCache.KVEventDelay, "kv-event-delay", cfg.KVCache.KVEventDelay, "Fixed delay added before publishing each KV-cache event batch over ZMQ")
 	f.Float64Var(&cfg.KVCache.KVEventDropRate, "kv-event-drop-rate", cfg.KVCache.KVEventDropRate, "Probability [0, 1] of skipping a live ZMQ PUB send for a KV-cache event batch while still advancing its sequence number (seeded by --seed)")
 
+	f.Var(optionalInt{&cfg.MaxNumQueuedReqs}, "max-num-queued-reqs",
+		"Maximum number of requests, waiting or running, at the same time; more are rejected with 503 (no limit if omitted)")
 	common.AddToggle(f, &cfg.EnableSleepMode, "enable-sleep-mode", "Enable sleep mode", "Disable sleep mode")
 	f.StringVar(&cfg.OTLPTracesEndpoint, "otlp-traces-endpoint", cfg.OTLPTracesEndpoint, "OTLP/gRPC endpoint to export request trace spans to (empty disables)")
 
@@ -373,6 +381,29 @@ func claimBool(raw map[string]any, key string, out *bool) error {
 	delete(raw, key)
 	return nil
 }
+
+// optionalInt is the flag value of an integer that is nil unless it is set.
+type optionalInt struct {
+	value **int
+}
+
+func (o optionalInt) String() string {
+	if o.value == nil || *o.value == nil {
+		return ""
+	}
+	return strconv.Itoa(**o.value)
+}
+
+func (o optionalInt) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return err
+	}
+	*o.value = &n
+	return nil
+}
+
+func (optionalInt) Type() string { return "int" }
 
 // multiString registers a flag that takes multiple space-separated JSON
 // strings, so it appears in --help; the values themselves are pre-scanned

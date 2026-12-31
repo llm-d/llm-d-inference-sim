@@ -289,6 +289,10 @@ type Configuration struct {
 	// by the generic loader in load(): an engine that has no such flag must
 	// report the key instead of applying a setting it cannot act on.
 	EnableSleepMode bool `yaml:"-" json:"enable-sleep-mode"`
+	// MaxNumQueuedReqs is vLLM's --max-num-queued-reqs, the most unfinished
+	// requests, waiting or running, on one port. Nil means no limit.
+	// Engine-owned (yaml:"-"), like EnableSleepMode.
+	MaxNumQueuedReqs *int `yaml:"-" json:"max-num-queued-reqs,omitempty"`
 
 	// EnableMetrics serves the Prometheus /metrics route. Engine-owned
 	// (yaml:"-"), like EnableSleepMode: the engines disagree on whether the

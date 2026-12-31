@@ -28,6 +28,9 @@ import (
 // ValidateConfig checks the vLLM-specific fields of cfg. Called after
 // cfg's common fields have already been validated.
 func (Engine) ValidateConfig(cfg *common.Configuration) error {
+	if cfg.MaxNumQueuedReqs != nil && *cfg.MaxNumQueuedReqs < 0 {
+		return fmt.Errorf("max-num-queued-reqs cannot be negative, got %d", *cfg.MaxNumQueuedReqs)
+	}
 	if cfg.Lora.MaxLoras < 1 {
 		return errors.New("max LoRAs cannot be less than 1")
 	}

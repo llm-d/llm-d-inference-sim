@@ -824,3 +824,61 @@ var _ = Describe("simulateInterTokenLatency", func() {
 		Expect(decode.DecodeDuration).To(And(BeNumerically(">=", 0.19), BeNumerically("<", 0.6)))
 	})
 })
+
+var _ = Describe("Limit of unfinished requests", func() {
+	send := func(sim *Simulator, id string, choices int) *api.Error {
+		_, _, _, err, _ := sim.HandleRequest(context.Background(), newTextCompletionsRequestWithChoices(id, choices))
+		return err
+	}
+
+	It("rejects requests over max-num-queued-reqs until others finish", func() {
+		sim := newHandleRequestTestSim(context.Background(), 4, "--max-num-queued-reqs", "2")
+		Expect(send(sim, "first", 1)).To(BeNil())
+		Expect(send(sim, "second", 1)).To(BeNil())
+		Expect(send(sim, "third", 1)).To(Equal(&api.Error{
+			Message: "The engine is currently busy and cannot accept new requests. Please try again later or on a different instance.",
+			Type:    "Service Unavailable",
+			Code:    fasthttp.StatusServiceUnavailable,
+		}))
+		Expect(sim.newRequests.Channel).To(HaveLen(2))
+
+		// Each choice counts, so two do not fit where one request does.
+		sim.processRequest(<-sim.newRequests.Channel)
+		Expect(send(sim, "choices", 2)).NotTo(BeNil())
+		Expect(send(sim, "fourth", 1)).To(BeNil())
+		Expect(sim.newRequests.Channel).To(HaveLen(2))
+	})
+
+	It("does not count a request that the full queue rejected", func() {
+		sim := newHandleRequestTestSim(context.Background(), 1, "--max-num-queued-reqs", "2")
+		for _, id := range []string{"fill", "overflow", "overflow again"} {
+			Expect(send(sim, id, 1)).To(BeNil())
+		}
+		Expect(sim.newRequests.Channel).To(HaveLen(1))
+		Expect(sim.nUnfinished.Load()).To(Equal(int64(1)))
+	})
+
+	DescribeTable("counts the ranks behind one port together",
+		func(shared bool, args ...string) {
+			oldArgs := os.Args
+			defer func() { os.Args = oldArgs }()
+			os.Args = append([]string{"cmd", "--model", common.TestModelName, "--data-parallel-size", "2",
+				"--max-num-queued-reqs", "1", "--time-to-first-token", "1h"}, args...)
+			engine := vllm.New()
+			config, err := common.ParseCommandParamsAndLoadConfig(engine)
+			Expect(err).NotTo(HaveOccurred())
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+			ranks, err := Start(ctx, config, klog.Background(), engine)
+			Expect(err).NotTo(HaveOccurred())
+			for _, rank := range ranks {
+				DeferCleanup(rank.Stop)
+			}
+
+			Expect(send(ranks[0], "first", 1)).To(BeNil())
+			Expect(send(ranks[1], "second", 1) != nil).To(Equal(shared))
+		},
+		Entry("one port", true, "--data-parallel-single-port"),
+		Entry("a port per rank", false),
+	)
+})

@@ -171,8 +171,8 @@ func (Engine) ReadsRequestIDHeader(route api.ErrorRoute) bool {
 	return route != api.ErrorRouteResponses
 }
 
-// QueueFullStatus is 429. vLLM has no waiting-queue limit, so the status is the
-// simulator's own.
+// QueueFullStatus is 429. vLLM has no limit of the waiting queue alone, so the
+// status is the simulator's own.
 func (Engine) QueueFullStatus() int { return fasthttp.StatusTooManyRequests }
 
 // QueuesKVTransfer is true: vLLM's scheduler counts a request in

@@ -832,6 +832,12 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "data parallel rank must be between 0 and 7",
 		},
 		{
+			name: "negative max-num-queued-reqs",
+			args: []string{"cmd", "--max-num-queued-reqs", "-1",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "max-num-queued-reqs cannot be negative",
+		},
+		{
 			name: "data-parallel-single-port with data-parallel-rank",
 			args: []string{"cmd", "--data-parallel-single-port", "--data-parallel-rank", "1",
 				"--config", "../../../manifests/vllm-config.yaml"},
@@ -1771,6 +1777,23 @@ var _ = Describe("Setting names", func() {
 		Entry("request-params-max-tokens", "request-params-max-tokens"),
 		Entry("request-max-generation-tokens", "request-max-generation-tokens"),
 	)
+
+	It("should read max-num-queued-reqs, and have no limit without it", func() {
+		config, err := createSimConfig([]string{"cmd", "--model", common.TestModelName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.MaxNumQueuedReqs).To(BeNil())
+
+		path := writeConfig("model: " + common.TestModelName + "\nmax-num-queued-reqs: 0\n")
+		config, err = createSimConfig([]string{"cmd", "--config", path})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(config.MaxNumQueuedReqs).To(HaveValue(Equal(0)))
+
+		config, err = createSimConfig([]string{"cmd", "--config", path, "--max-num-queued-reqs", "12"})
+		Expect(err).NotTo(HaveOccurred())
+		rankConfig, err := config.Copy()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rankConfig.MaxNumQueuedReqs).To(HaveValue(Equal(12)))
+	})
 
 	It("should read those settings from a config file under vLLM's keys", func() {
 		config, err := createSimConfig([]string{"cmd", "--config", writeConfig(

@@ -70,8 +70,9 @@ names none of these three and declares no engine, so it loads under either.
 | queue limit | `max-waiting-queue-length` | `max-queued-requests` | 1000 | maximum length of the waiting-request queue |
 
 `max-model-len` and `max-num-seqs` are vLLM's own `EngineArgs` names; `context-length`,
-`max-running-requests` and `max-queued-requests` are SGLang's own. vLLM has no counterpart for the queue
-limit, so under vLLM that one carries the simulator's own name.
+`max-running-requests` and `max-queued-requests` are SGLang's own. vLLM has no limit for the waiting
+queue alone, so under vLLM that one carries the simulator's own name. vLLM's
+[`max-num-queued-reqs`](#request-limit) also counts the running requests.
 
 A request that finds the waiting queue full is rejected with `429` under vLLM and with `503` under SGLang,
 the status SGLang's scheduler aborts it with. Under SGLang a streaming request to `/v1/chat/completions` or
@@ -217,6 +218,10 @@ fails startup naming the key rather than being quietly ignored. See [Engines](en
 the hooks behind this.
 
 ### vLLM
+
+#### Request limit
+
+- `max-num-queued-reqs`: maximum number of requests, waiting or running, at the same time. As in vLLM, a request beyond it is rejected with `503` before it starts, and a request with several choices or prompts counts once for each. Ranks that share a port (`data-parallel-single-port`) share the limit. Optional, no limit by default. `max-waiting-queue-length` applies as well.
 
 #### Reasoning usage
 
