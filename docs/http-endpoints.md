@@ -460,6 +460,7 @@ Structure of requests/responses
         - model (optional; defaults to the served model name)
         - token_ids
         - sampling_params
+            - n (number of choices, default 1; limited by `--max-n-sequences`)
             - max_tokens
             - min_tokens
             - ignore_eos

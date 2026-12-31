@@ -178,6 +178,67 @@ var _ = Describe("Simulator", withEngine(vllmEngine, func() {
 			Entry("min_tokens", `{"max_tokens": 100, "min_tokens": 100}`),
 		)
 
+		DescribeTable("Should return sampling_params.n choices",
+			func(stream bool) {
+				ctx := context.TODO()
+				args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}
+				client, err := startServerWithArgs(ctx, args)
+				Expect(err).NotTo(HaveOccurred())
+
+				reqBody := fmt.Sprintf(`{"model": "%s", "token_ids": [1, 2, 3], "stream": %t,
+					"sampling_params": {"max_tokens": 3, "n": 3}}`, common.TestModelName, stream)
+				resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(reqBody))
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+				Expect(resp.StatusCode).To(Equal(http.StatusOK))
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+
+				payloads := []string{string(body)}
+				if stream {
+					payloads = nil
+					for line := range strings.SplitSeq(string(body), "\n") {
+						if data, ok := strings.CutPrefix(line, "data: "); ok && data != "[DONE]" {
+							payloads = append(payloads, data)
+						}
+					}
+				}
+
+				tokens := map[int][]uint32{}
+				for _, payload := range payloads {
+					var generateResp api.GenerateResponse
+					Expect(json.Unmarshal([]byte(payload), &generateResp)).To(Succeed())
+					for _, choice := range generateResp.Choices {
+						tokens[choice.Index] = append(tokens[choice.Index], choice.TokenIDs...)
+					}
+				}
+				Expect(tokens).To(Equal(map[int][]uint32{0: {1, 2, 3}, 1: {1, 2, 3}, 2: {1, 2, 3}}))
+			},
+			Entry("non-streamed", false),
+			Entry("streamed", true),
+		)
+
+		DescribeTable("Should reject sampling_params.n out of range",
+			func(n int, expectedErrMsg string) {
+				ctx := context.TODO()
+				args := []string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho}
+				client, err := startServerWithArgs(ctx, args)
+				Expect(err).NotTo(HaveOccurred())
+
+				reqBody := fmt.Sprintf(`{"model": "%s", "token_ids": [1, 2, 3], "sampling_params": {"n": %d}}`,
+					common.TestModelName, n)
+				resp, err := client.Post("http://localhost/inference/v1/generate", "application/json", strings.NewReader(reqBody))
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(body)).To(ContainSubstring(expectedErrMsg))
+			},
+			Entry("zero", 0, "n must be at least 1"),
+			Entry("above max-n-sequences", 100000, "n must be at most"),
+		)
+
 		DescribeTable("Should return 400 when required fields are missing",
 			func(reqBody string, expectedErrMsg string) {
 				ctx := context.TODO()
