@@ -64,6 +64,10 @@ type Simulator struct {
 	queueLock sync.Mutex
 	// bi-directional list of endpoint.RequestContext
 	waitingQueue *list.List
+	// queued requests with a KV transfer, by whether it had ended at
+	// kvFetchesCountedAt. Protected by queueLock
+	kvFetches          metrics.KVFetchesChanged
+	kvFetchesCountedAt time.Time
 	// the max capacity of the waiting requests queue
 	queueCapacity int
 	// a channel for incoming requests
@@ -318,11 +322,8 @@ func (s *Simulator) processing(ctx context.Context) {
 			// one would hold its place in the queue until then.
 			s.dropAbandonedFromQueue()
 			s.sendQueuedToFreeWorkers()
-			s.queueLock.Lock()
-			s.reportKVFetches()
-			s.queueLock.Unlock()
 			nextTransferEnd = time.Time{}
-			if end, ok := s.firstTransferEndAfter(now); ok {
+			if end, ok := s.countKVFetches(now); ok {
 				setTransferTimer(end)
 			}
 		case reqCtx := <-s.newRequests.Channel:
@@ -533,6 +534,7 @@ func (s *Simulator) enqueue(req endpoint.RequestContext) error {
 	now := time.Now()
 	s.waitingQueue.PushBack(waitingQueueItem{reqCtx: req, enqueueTime: now, notBefore: now.Add(req.KVTransferTime())})
 	if req.KVTransferTime() > 0 {
+		s.kvFetches.InProgress++
 		s.reportKVFetches()
 	}
 	return nil
@@ -544,43 +546,45 @@ func (s *Simulator) removeFromQueue(elem *list.Element, item waitingQueueItem) {
 	common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
 		metrics.RequestDequeued{}, s.Context.logger)
 	if item.reqCtx.KVTransferTime() > 0 {
+		if item.notBefore.After(s.kvFetchesCountedAt) {
+			s.kvFetches.InProgress--
+		} else {
+			s.kvFetches.CompletedWaiting--
+		}
 		s.reportKVFetches()
 	}
 }
 
-// reportKVFetches reports the queued requests with a KV transfer: those whose
-// transfer runs, and those that wait for a worker after it. The caller holds
-// queueLock.
+// reportKVFetches reports the queued requests with a KV transfer. The caller
+// holds queueLock.
 func (s *Simulator) reportKVFetches() {
-	now := time.Now()
-	var fetches metrics.KVFetchesChanged
+	common.WriteToChannel(s.Context.metricsBus.KVFetches, s.kvFetches, s.Context.logger)
+}
+
+// countKVFetches counts and reports the queued requests whose KV transfer goes
+// on after now, and those that wait for a worker after it. It returns the
+// earliest end of the transfers that go on, and false if there is none.
+func (s *Simulator) countKVFetches(now time.Time) (time.Time, bool) {
+	s.queueLock.Lock()
+	defer s.queueLock.Unlock()
+
+	var first time.Time
+	s.kvFetches, s.kvFetchesCountedAt = metrics.KVFetchesChanged{}, now
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
 		if !ok || item.reqCtx == nil || item.reqCtx.KVTransferTime() == 0 {
 			continue
 		}
-		if item.notBefore.After(now) {
-			fetches.InProgress++
-		} else {
-			fetches.CompletedWaiting++
+		if !item.notBefore.After(now) {
+			s.kvFetches.CompletedWaiting++
+			continue
 		}
-	}
-	common.WriteToChannel(s.Context.metricsBus.KVFetches, fetches, s.Context.logger)
-}
-
-// firstTransferEndAfter returns the earliest end after t of the KV transfers
-// that queued requests wait for, and false if there is none.
-func (s *Simulator) firstTransferEndAfter(t time.Time) (time.Time, bool) {
-	s.queueLock.Lock()
-	defer s.queueLock.Unlock()
-
-	var first time.Time
-	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
-		item, ok := elem.Value.(waitingQueueItem)
-		if ok && item.notBefore.After(t) && (first.IsZero() || item.notBefore.Before(first)) {
+		s.kvFetches.InProgress++
+		if first.IsZero() || item.notBefore.Before(first) {
 			first = item.notBefore
 		}
 	}
+	s.reportKVFetches()
 	return first, !first.IsZero()
 }
 
