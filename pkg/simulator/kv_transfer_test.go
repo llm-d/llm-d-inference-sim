@@ -245,6 +245,27 @@ var _ = Describe("KV transfer of a remote prefill", func() {
 		Expect(sim.dequeue()).To(BeNil())
 	})
 
+	It("reaches a free worker although the request before it ends without a prefill", func() {
+		sim, _ := startSim(vllm.New(), "--max-num-seqs", "3", "--max-model-len", "10", "--inter-token-latency", "10s",
+			"--max-num-batched-tokens", "100", "--step-times", "1=1ms,100=1ms")
+		blocking := &blockingTokenizer{Tokenizer: sim.Context.Tokenizer, release: make(chan struct{})}
+		sim.Context.Tokenizer = blocking
+		// The next request waits for an engine step until this one is tokenized.
+		tooLong := send(context.Background(), sim, newRequest("too long", 20, false))
+		Eventually(blocking.calls.Load).Should(Equal(int64(1)))
+		decoding := newRequest("decoding", 0, true)
+		decoding.Prompt = []api.PromptInput{{Tokens: []uint32{1, 2, 3}}}
+		held := send(context.Background(), sim, decoding)
+		last := newRequest("last", 0, false)
+		last.Prompt = []api.PromptInput{{Tokens: []uint32{1}}}
+		done := send(context.Background(), sim, last)
+
+		close(blocking.release)
+		Eventually(finished(tooLong)).Should(BeTrue())
+		Eventually(finished(done)).Should(BeTrue())
+		Expect(finished(held)()).To(BeFalse())
+	})
+
 	It("is open while its prompt is tokenized", func() {
 		sim, _ := startSim(vllm.New(), "--kv-cache-transfer-latency", "10ms")
 		blocking := &blockingTokenizer{Tokenizer: sim.Context.Tokenizer, release: make(chan struct{})}

@@ -300,14 +300,22 @@ func (s *Simulator) processing(ctx context.Context) {
 			worker := completedReq.worker
 			s.Context.logger.V(logging.TRACE).Info("Worker finished", "worker", worker.id)
 			s.Context.decrementLora(completedReq.model)
-			// there is a free worker - find a request for it and send this request for
-			// processing with this worker
-			s.findRequestAndSendToProcess(worker)
+			s.Context.steps.release(worker)
+			// there is a free worker, and others if the request held up the admission
+			// to an engine step - send them queued requests
+			s.freeWorkers <- worker
+			s.sendQueuedToFreeWorkers()
 		case <-s.Context.loras.loraRemovable.Channel:
 			// there is a LoRA that can be removed, go through available workers
 			// and queued requests and find requests that can run now,
 			// stop if there are no free workers, or no requests
 			s.Context.logger.V(logging.TRACE).Info("LoRA can be removed")
+			s.sendQueuedToFreeWorkers()
+		case p := <-s.Context.steps.joins:
+			s.Context.steps.join(p, s.runningRequests())
+			s.sendQueuedToFreeWorkers()
+		case <-s.Context.steps.end:
+			s.Context.steps.next(s.runningRequests())
 			s.sendQueuedToFreeWorkers()
 		case <-transferTimer.C:
 			s.Context.logger.V(logging.TRACE).Info("KV transfer ended")
@@ -346,6 +354,14 @@ func (s *Simulator) processing(ctx context.Context) {
 				break
 			}
 
+			if !s.Context.steps.canAdmit() {
+				s.freeWorkers <- worker
+				s.Context.logger.V(logging.TRACE).Info("No room in an engine step yet - sending the request to the waiting queue",
+					"req id", reqCtx.Request().GetRequestID())
+				s.addRequestToQueue(reqCtx)
+				break
+			}
+
 			// check if lora usage allows the request to run
 			if !s.Context.loadLora(requestLora(reqCtx.Request())) {
 				// free the worker
@@ -359,6 +375,7 @@ func (s *Simulator) processing(ctx context.Context) {
 
 			s.Context.logger.V(logging.TRACE).Info("Sending the request to the processing channel", "model", reqCtx.Request().GetModel(),
 				"req id", reqCtx.Request().GetRequestID(), "worker", worker.id)
+			s.Context.steps.admit(worker, reqCtx)
 			common.WriteToChannel(worker.reqChan, reqCtx, s.Context.logger)
 		}
 	}
@@ -371,25 +388,32 @@ func (s *Simulator) sendQueuedToFreeWorkers() {
 		// check if there is a free worker
 		worker := s.getFreeWorker()
 		if worker == nil {
+			s.Context.steps.close()
 			return
 		}
 		// check if there is a request that can run and send this request for
 		// processing with this worker
 		if !s.findRequestAndSendToProcess(worker) {
 			// there are no requests to run (the queue is empty, maxLoras was reached,
-			// or all wait for their KV transfer)
+			// all wait for their KV transfer, or the engine step has no room)
 			return
 		}
 	}
 }
 
 func (s *Simulator) findRequestAndSendToProcess(worker *worker) bool {
-	nextReq := s.dequeue()
+	var nextReq endpoint.RequestContext
+	if s.Context.steps.canAdmit() {
+		if nextReq = s.dequeue(); nextReq == nil {
+			s.Context.steps.close()
+		}
+	}
 	if nextReq != nil {
 		// send this request for processing in this worker
 		// use model defined in the request for the logs to present real model name in the logs
 		s.Context.logger.V(logging.TRACE).Info("Sending request to processing", "model", nextReq.Request().GetModel(),
 			"req", nextReq.Request().GetRequestID(), "worker", worker.id)
+		s.Context.steps.admit(worker, nextReq)
 		common.WriteToChannel(worker.reqChan, nextReq, s.Context.logger)
 
 		return true
@@ -753,6 +777,10 @@ func (s *Simulator) OpenRequests() int64 {
 	s.queueLock.Lock()
 	waiting := s.waitingQueue.Len()
 	s.queueLock.Unlock()
-	running := cap(s.freeWorkers) - len(s.freeWorkers)
-	return preparing + int64(waiting+running)
+	return preparing + int64(waiting+s.runningRequests())
+}
+
+// runningRequests returns the number of requests the workers are processing.
+func (s *Simulator) runningRequests() int {
+	return cap(s.freeWorkers) - len(s.freeWorkers)
 }
