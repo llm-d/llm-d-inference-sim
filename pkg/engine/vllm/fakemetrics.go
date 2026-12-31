@@ -39,6 +39,9 @@ type VLLMFakeMetrics struct {
 	RunningRequests *common.FakeMetricWithFunction `yaml:"running-requests" json:"running-requests,omitempty"`
 	// WaitingRequests is the number of inference requests that are waiting to be processed
 	WaitingRequests *common.FakeMetricWithFunction `yaml:"waiting-requests" json:"waiting-requests,omitempty"`
+	// KVFetchRequestsByStage is the number of waiting requests with a KV transfer per stage, key: stage
+	// (waiting_to_start, in_progress, completed_waiting).
+	KVFetchRequestsByStage map[string]int64 `yaml:"kv-fetch-requests-by-stage" json:"kv-fetch-requests-by-stage"`
 	// KVCacheUsagePercentage  is the fraction of KV-cache blocks currently in use (from 0 to 1)
 	KVCacheUsagePercentage *common.FakeMetricWithFunction `yaml:"kv-cache-usage" json:"kv-cache-usage,omitempty"`
 
@@ -125,6 +128,19 @@ func (f *VLLMFakeMetrics) Validate() error {
 	if err := common.ValidateFakeCount("waiting-requests", f.WaitingRequests); err != nil {
 		return err
 	}
+	if f.KVFetchRequestsByStage != nil {
+		for stage, count := range f.KVFetchRequestsByStage {
+			if count < 0 {
+				return fmt.Errorf("fake metrics kv-fetch-requests-by-stage.%s "+
+					"cannot be negative, got %d", stage, count)
+			}
+			if !slices.Contains(kvFetchStages, stage) {
+				return fmt.Errorf("invalid stage in kv-fetch-requests-by-stage: "+
+					"%s (valid stages: %v)", stage, kvFetchStages)
+			}
+		}
+		addMissingKeys(f.KVFetchRequestsByStage, kvFetchStages)
+	}
 	if err := common.ValidateFakeFraction("kv-cache-usage", f.KVCacheUsagePercentage); err != nil {
 		return err
 	}
@@ -183,7 +199,7 @@ func (f *VLLMFakeMetrics) Validate() error {
 					"%s (valid sources: %v)", source, promptTokenSources)
 			}
 		}
-		addPromptTokenSources(f.PromptTokensBySource)
+		addMissingKeys(f.PromptTokensBySource, promptTokenSources)
 	}
 	if f.PromptTokensCached != nil && *f.PromptTokensCached < 0 {
 		return errors.New("fake metrics prompt-tokens-cached cannot be negative")
@@ -218,12 +234,12 @@ func addRequiredFinishReasons(reasons map[string]int64) {
 	}
 }
 
-// addPromptTokenSources adds the sources the map leaves out at 0, since vLLM
+// addMissingKeys adds the label values the map leaves out at 0, since vLLM
 // always exports all of them.
-func addPromptTokenSources(sources map[string]int64) {
-	for _, source := range promptTokenSources {
-		if _, exists := sources[source]; !exists {
-			sources[source] = 0
+func addMissingKeys(counts map[string]int64, keys []string) {
+	for _, key := range keys {
+		if _, exists := counts[key]; !exists {
+			counts[key] = 0
 		}
 	}
 }

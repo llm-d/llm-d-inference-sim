@@ -39,6 +39,7 @@ type MetricsAdapter interface {
 	OnRequestReceived(ev RequestReceived)
 	OnRequestQueued(ev RequestQueued)
 	OnRequestDequeued(ev RequestDequeued)
+	OnKVFetchesChanged(ev KVFetchesChanged)
 	OnRequestRunning(ev RequestRunning)
 	OnPrefillStarted(ev PrefillStarted)
 	OnPrefillEnded(ev PrefillEnded)
@@ -80,6 +81,7 @@ type MetricsBus struct {
 
 	RequestQueued    common.Channel[RequestQueued]
 	RequestDequeued  common.Channel[RequestDequeued]
+	KVFetches        common.Channel[KVFetchesChanged]
 	RequestRunning   common.Channel[RequestRunning]
 	PrefillStarted   common.Channel[PrefillStarted]
 	PrefillEnded     common.Channel[PrefillEnded]
@@ -125,6 +127,7 @@ func (b *MetricsBus) Close() error {
 func (b *MetricsBus) subscribeAdapter(ctx context.Context) {
 	go common.Subscribe(ctx, b.RequestQueued, b.adapter.OnRequestQueued)
 	go common.Subscribe(ctx, b.RequestDequeued, b.adapter.OnRequestDequeued)
+	go common.Subscribe(ctx, b.KVFetches, b.adapter.OnKVFetchesChanged)
 	go common.Subscribe(ctx, b.RequestRunning, b.adapter.OnRequestRunning)
 	go common.Subscribe(ctx, b.PrefillStarted, b.adapter.OnPrefillStarted)
 	go common.Subscribe(ctx, b.PrefillEnded, b.adapter.OnPrefillEnded)
@@ -240,6 +243,16 @@ type RequestQueued struct {
 // RequestDequeued fires when a request is pulled from the waiting queue.
 // Drives num_requests_waiting (-1).
 type RequestDequeued struct{}
+
+// KVFetchesChanged fires when a request with a KV transfer enters or leaves the
+// waiting queue, and when a transfer ends. It carries the queued requests with a
+// transfer, by how far the transfer is. Drives vllm:num_requests_kv_fetch_by_stage.
+type KVFetchesChanged struct {
+	InProgress int
+	// CompletedWaiting counts requests whose transfer has ended and that no
+	// worker has taken yet.
+	CompletedWaiting int
+}
 
 // RequestRunning fires when a worker begins processing a request, before
 // prefill. Drives num_requests_running (+1) and the LoRA waiting->running move.
@@ -421,6 +434,7 @@ func NewMetricsBus(ctx context.Context, config common.Configuration, registry *p
 
 	mBus.RequestQueued = common.NewChannel[RequestQueued]("bus", maxNumberOfWaitingRequests, done)
 	mBus.RequestDequeued = common.NewChannel[RequestDequeued]("bus", maxNumberOfWaitingRequests, done)
+	mBus.KVFetches = common.NewChannel[KVFetchesChanged]("bus", maxNumberOfWaitingRequests, done)
 	mBus.RequestRunning = common.NewChannel[RequestRunning]("bus", maxNumberOfRunningRequests, done)
 	mBus.PrefillStarted = common.NewChannel[PrefillStarted]("bus", maxNumberOfRunningRequests, done)
 	mBus.PrefillEnded = common.NewChannel[PrefillEnded]("bus", maxNumberOfRunningRequests, done)
