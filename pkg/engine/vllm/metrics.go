@@ -56,6 +56,7 @@ const (
 	VLLMLoRARequestsMetricName            = "vllm:lora_requests_info"
 	VLLMReqRunningMetricName              = "vllm:num_requests_running"
 	VLLMReqWaitingMetricName              = "vllm:num_requests_waiting"
+	VLLMReqKVFetchMetricName              = "vllm:num_requests_kv_fetch_by_stage"
 	VLLMKVCacheUsageMetricName            = "vllm:kv_cache_usage_perc"
 	VLLMCacheConfigName                   = "vllm:cache_config_info"
 	VLLMPrefixCacheHitsTotalMetricName    = "vllm:prefix_cache_hits_total"
@@ -78,6 +79,18 @@ const (
 )
 
 var promptTokenSources = []string{promptSourceLocalCompute, promptSourceLocalCacheHit, promptSourceExternalKVTransfer}
+
+// Values of the stage label of num_requests_kv_fetch_by_stage, vLLM's
+// KV_FETCH_STAGES.
+const (
+	// The simulator starts a transfer when the request arrives, so no request
+	// waits for the start.
+	kvFetchWaitingToStart   = "waiting_to_start"
+	kvFetchInProgress       = "in_progress"
+	kvFetchCompletedWaiting = "completed_waiting"
+)
+
+var kvFetchStages = []string{kvFetchWaitingToStart, kvFetchInProgress, kvFetchCompletedWaiting}
 
 var modelLabel = []string{api.PromLabelModelName}
 
@@ -106,6 +119,14 @@ type requestSuccessCounterUpdate struct {
 // Exactly one field is non-nil.
 type promptTokensBySourceUpdate struct {
 	Add   map[string]float64
+	Reset map[string]int64
+}
+
+// kvFetchUpdate is a kvFetchChan payload: the number of requests per stage, from
+// the waiting queue or, in Reset, from the fake metrics. Exactly one field is
+// non-nil.
+type kvFetchUpdate struct {
+	Set   map[string]int64
 	Reset map[string]int64
 }
 
@@ -144,6 +165,7 @@ type vllmMetricsAdapter struct {
 	// gauges
 	runningRequests        *prometheus.GaugeVec
 	waitingRequests        *prometheus.GaugeVec
+	kvFetchRequests        *prometheus.GaugeVec
 	kvCacheUsagePercentage *prometheus.GaugeVec
 	loraInfo               *prometheus.GaugeVec
 	cacheConfig            *prometheus.GaugeVec
@@ -184,6 +206,7 @@ type vllmMetricsAdapter struct {
 	// Prometheus mutation. Created in Start once ctx.Done() is available.
 	runReqChan       common.Channel[metrics.GaugeUpdate]
 	waitingReqChan   common.Channel[metrics.GaugeUpdate]
+	kvFetchChan      common.Channel[kvFetchUpdate]
 	kvCacheUsageChan common.Channel[metrics.GaugeUpdate]
 
 	ttftChan                    common.Channel[metrics.HistogramUpdate]
@@ -296,6 +319,18 @@ func (m *vllmMetricsAdapter) OnRequestDequeued(ev metrics.RequestDequeued) {
 		return
 	}
 	common.WriteToChannel(m.waitingReqChan, metrics.GaugeAdd(-1), m.logger)
+}
+
+// queued requests with a KV transfer changed
+// - update their number per stage
+func (m *vllmMetricsAdapter) OnKVFetchesChanged(ev metrics.KVFetchesChanged) {
+	if m.fake.Load() != nil {
+		return
+	}
+	common.WriteToChannel(m.kvFetchChan, kvFetchUpdate{Set: map[string]int64{
+		kvFetchInProgress:       int64(ev.InProgress),
+		kvFetchCompletedWaiting: int64(ev.CompletedWaiting),
+	}}, m.logger)
 }
 
 // request running
@@ -488,6 +523,7 @@ func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 
 	m.runReqChan = common.NewChannel[metrics.GaugeUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.waitingReqChan = common.NewChannel[metrics.GaugeUpdate]("vllm", maxNumberOfWaitingRequests, ctx.Done())
+	m.kvFetchChan = common.NewChannel[kvFetchUpdate]("vllm", maxNumberOfWaitingRequests, ctx.Done())
 	m.kvCacheUsageChan = common.NewChannel[metrics.GaugeUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.ttftChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfRunningRequests, ctx.Done())
 	m.perTokenLatencyChan = common.NewChannel[metrics.HistogramUpdate]("vllm", maxNumberOfTokens, ctx.Done())
@@ -517,6 +553,7 @@ func (m *vllmMetricsAdapter) createPrometheusChannels(ctx context.Context) {
 func (m *vllmMetricsAdapter) startPrometheusChannels(ctx context.Context) {
 	go common.Subscribe(ctx, m.runReqChan, m.updateRunningRequests)
 	go common.Subscribe(ctx, m.waitingReqChan, m.updateWaitingRequests)
+	go common.Subscribe(ctx, m.kvFetchChan, m.updateKVFetchRequests)
 	go common.Subscribe(ctx, m.kvCacheUsageChan, m.updateKVCacheUsage)
 	go common.Subscribe(ctx, m.ttftChan, m.updateTTFT)
 	go common.Subscribe(ctx, m.perTokenLatencyChan, m.updatePerTokenLatency)
@@ -707,6 +744,21 @@ func (m *vllmMetricsAdapter) updateWaitingRequests(upd metrics.GaugeUpdate) {
 	m.reportWaitingRequests()
 }
 
+func (m *vllmMetricsAdapter) updateKVFetchRequests(upd kvFetchUpdate) {
+	counts := upd.Set
+	switch {
+	case upd.Set != nil && m.fake.Load() == nil:
+	case upd.Reset != nil:
+		m.kvFetchRequests.Reset()
+		counts = upd.Reset
+	default:
+		return
+	}
+	for stage, count := range counts {
+		m.kvFetchRequests.WithLabelValues(m.config.DisplayModelName, stage).Set(float64(count))
+	}
+}
+
 func (m *vllmMetricsAdapter) updateRunningRequests(upd metrics.GaugeUpdate) {
 	switch {
 	case upd.Add != nil && m.fake.Load() == nil:
@@ -876,6 +928,9 @@ func (m *vllmMetricsAdapter) buildMetrics() error {
 	if err := m.createAndRegisterWaitingRequestsGauge(); err != nil {
 		return err
 	}
+	if err := m.createAndRegisterKVFetchRequestsGauge(); err != nil {
+		return err
+	}
 	if err := m.createAndRegisterKVCacheUsageGauge(); err != nil {
 		return err
 	}
@@ -974,6 +1029,14 @@ func (m *vllmMetricsAdapter) createAndRegisterWaitingRequestsGauge() error {
 		Help: "Prometheus metric for the number of queued requests.",
 	}, modelLabel)
 	return m.register(m.waitingRequests, "prometheus number of requests in queue gauge register failed")
+}
+
+func (m *vllmMetricsAdapter) createAndRegisterKVFetchRequestsGauge() error {
+	m.kvFetchRequests = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: VLLMReqKVFetchMetricName,
+		Help: "Number of waiting requests by async KV load stage.",
+	}, []string{api.PromLabelModelName, api.PromLabelStage})
+	return m.register(m.kvFetchRequests, "prometheus number of requests by KV fetch stage gauge register failed")
 }
 
 func (m *vllmMetricsAdapter) createAndRegisterKVCacheUsageGauge() error {
@@ -1221,6 +1284,9 @@ func (m *vllmMetricsAdapter) setInitialValues() {
 	if m.fake.Load() == nil {
 		m.runningRequests.WithLabelValues(m.config.DisplayModelName).Set(0)
 		m.waitingRequests.WithLabelValues(m.config.DisplayModelName).Set(0)
+		for _, stage := range kvFetchStages {
+			m.kvFetchRequests.WithLabelValues(m.config.DisplayModelName, stage).Set(0)
+		}
 		m.kvCacheUsagePercentage.WithLabelValues(m.config.DisplayModelName).Set(0)
 		m.externalPrefixCacheHitsTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
 		m.externalPrefixCacheQueriesTotal.WithLabelValues(m.config.DisplayModelName).Add(0)
@@ -1287,6 +1353,10 @@ func (m *vllmMetricsAdapter) applyFakeMetrics(update *VLLMFakeMetrics) {
 		}
 	})
 
+	if update.KVFetchRequestsByStage != nil {
+		addMissingKeys(update.KVFetchRequestsByStage, kvFetchStages)
+		common.WriteToChannel(m.kvFetchChan, kvFetchUpdate{Reset: update.KVFetchRequestsByStage}, m.logger)
+	}
 	if update.TTFTBucketValues != nil {
 		common.WriteToChannel(m.ttftChan, metrics.HistogramUpdate{Reset: &metrics.HistogramReset{Buckets: common.TTFTBucketsBoundaries, Samples: update.TTFTBucketValues}}, m.logger)
 	}
@@ -1355,7 +1425,7 @@ func (m *vllmMetricsAdapter) applyFakeMetrics(update *VLLMFakeMetrics) {
 	}
 
 	if update.PromptTokensBySource != nil {
-		addPromptTokenSources(update.PromptTokensBySource)
+		addMissingKeys(update.PromptTokensBySource, promptTokenSources)
 		common.WriteToChannel(m.promptTokensBySourceTotalChan, promptTokensBySourceUpdate{Reset: update.PromptTokensBySource}, m.logger)
 	}
 	if update.PromptTokensCached != nil {

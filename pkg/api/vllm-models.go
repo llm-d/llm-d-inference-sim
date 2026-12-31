@@ -27,6 +27,7 @@ const (
 	PromLabelModelName           = "model_name"
 	PromLabelFinishReason        = "finished_reason"
 	PromLabelSource              = "source"
+	PromLabelStage               = "stage"
 	PromLabelCacheBlockSize      = "block_size"
 	PromLabelCacheDType          = "cache_dtype"
 	PromLabelCacheNumCPUBlocks   = "num_cpu_blocks"

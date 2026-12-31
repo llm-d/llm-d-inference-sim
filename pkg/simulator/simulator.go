@@ -64,6 +64,10 @@ type Simulator struct {
 	queueLock sync.Mutex
 	// bi-directional list of endpoint.RequestContext
 	waitingQueue *list.List
+	// queued requests with a KV transfer, by whether it had ended at
+	// kvFetchesCountedAt. Protected by queueLock
+	kvFetches          metrics.KVFetchesChanged
+	kvFetchesCountedAt time.Time
 	// the max capacity of the waiting requests queue
 	queueCapacity int
 	// a channel for incoming requests
@@ -319,7 +323,7 @@ func (s *Simulator) processing(ctx context.Context) {
 			s.dropAbandonedFromQueue()
 			s.sendQueuedToFreeWorkers()
 			nextTransferEnd = time.Time{}
-			if end, ok := s.firstTransferEndAfter(now); ok {
+			if end, ok := s.countKVFetches(now); ok {
 				setTransferTimer(end)
 			}
 		case reqCtx := <-s.newRequests.Channel:
@@ -529,22 +533,58 @@ func (s *Simulator) enqueue(req endpoint.RequestContext) error {
 	}
 	now := time.Now()
 	s.waitingQueue.PushBack(waitingQueueItem{reqCtx: req, enqueueTime: now, notBefore: now.Add(req.KVTransferTime())})
+	if req.KVTransferTime() > 0 {
+		s.kvFetches.InProgress++
+		s.reportKVFetches()
+	}
 	return nil
 }
 
-// firstTransferEndAfter returns the earliest end after t of the KV transfers
-// that queued requests wait for, and false if there is none.
-func (s *Simulator) firstTransferEndAfter(t time.Time) (time.Time, bool) {
+// removeFromQueue removes the item at elem. The caller holds queueLock.
+func (s *Simulator) removeFromQueue(elem *list.Element, item waitingQueueItem) {
+	s.waitingQueue.Remove(elem)
+	common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
+		metrics.RequestDequeued{}, s.Context.logger)
+	if item.reqCtx.KVTransferTime() > 0 {
+		if item.notBefore.After(s.kvFetchesCountedAt) {
+			s.kvFetches.InProgress--
+		} else {
+			s.kvFetches.CompletedWaiting--
+		}
+		s.reportKVFetches()
+	}
+}
+
+// reportKVFetches reports the queued requests with a KV transfer. The caller
+// holds queueLock.
+func (s *Simulator) reportKVFetches() {
+	common.WriteToChannel(s.Context.metricsBus.KVFetches, s.kvFetches, s.Context.logger)
+}
+
+// countKVFetches counts and reports the queued requests whose KV transfer goes
+// on after now, and those that wait for a worker after it. It returns the
+// earliest end of the transfers that go on, and false if there is none.
+func (s *Simulator) countKVFetches(now time.Time) (time.Time, bool) {
 	s.queueLock.Lock()
 	defer s.queueLock.Unlock()
 
 	var first time.Time
+	s.kvFetches, s.kvFetchesCountedAt = metrics.KVFetchesChanged{}, now
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
-		if ok && item.notBefore.After(t) && (first.IsZero() || item.notBefore.Before(first)) {
+		if !ok || item.reqCtx == nil || item.reqCtx.KVTransferTime() == 0 {
+			continue
+		}
+		if !item.notBefore.After(now) {
+			s.kvFetches.CompletedWaiting++
+			continue
+		}
+		s.kvFetches.InProgress++
+		if first.IsZero() || item.notBefore.Before(first) {
 			first = item.notBefore
 		}
 	}
+	s.reportKVFetches()
 	return first, !first.IsZero()
 }
 
@@ -556,9 +596,7 @@ func (s *Simulator) dropAbandonedFromQueue() {
 	for elem := s.waitingQueue.Front(); elem != nil; {
 		next := elem.Next()
 		if item, ok := elem.Value.(waitingQueueItem); ok && item.reqCtx != nil && responseAbandoned(item.reqCtx) {
-			s.waitingQueue.Remove(elem)
-			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{}, s.Context.logger)
+			s.removeFromQueue(elem, item)
 			s.dropAbandoned(item.reqCtx)
 		}
 		elem = next
@@ -577,11 +615,9 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
 		if ok && item.reqCtx != nil && !item.notBefore.After(now) && s.Context.loraIsLoaded(requestLora(item.reqCtx.Request())) {
-			s.waitingQueue.Remove(elem)
+			s.removeFromQueue(elem, item)
 			s.Context.incrementLora(requestLora(item.reqCtx.Request()))
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
-			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{}, s.Context.logger)
 			return item.reqCtx
 		}
 	}
@@ -590,10 +626,8 @@ func (s *Simulator) dequeue() endpoint.RequestContext {
 	for elem := s.waitingQueue.Front(); elem != nil; elem = elem.Next() {
 		item, ok := elem.Value.(waitingQueueItem)
 		if ok && item.reqCtx != nil && !item.notBefore.After(now) && s.Context.loadLora(requestLora(item.reqCtx.Request())) {
-			s.waitingQueue.Remove(elem)
+			s.removeFromQueue(elem, item)
 			item.reqCtx.SetQueueTime(time.Since(item.enqueueTime).Seconds())
-			common.WriteToChannel(s.Context.metricsBus.RequestDequeued,
-				metrics.RequestDequeued{}, s.Context.logger)
 			return item.reqCtx
 		}
 	}

@@ -339,6 +339,10 @@ func (m *sglangMetricsAdapter) OnRequestDequeued(metrics.RequestDequeued) {
 	common.WriteToChannel(m.queueReqChan, metrics.GaugeAdd(-1), m.logger)
 }
 
+func (m *sglangMetricsAdapter) OnKVFetchesChanged(metrics.KVFetchesChanged) {
+	// Not sent under SGLang, which does not queue a request for its KV transfer.
+}
+
 // request running
 // - update number of running requests
 func (m *sglangMetricsAdapter) OnRequestRunning(metrics.RequestRunning) {

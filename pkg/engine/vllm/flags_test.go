@@ -977,6 +977,18 @@ var _ = Describe("Simulator configuration", func() {
 			expectedError: "fake metrics external-prefix-cache-hits and external-prefix-cache-queries must be specified together",
 		},
 		{
+			name: "invalid fake metrics: negative kv-fetch-requests-by-stage",
+			args: []string{"cmd", "--fake-metrics", "{\"kv-fetch-requests-by-stage\":{\"in_progress\":-1}}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "fake metrics kv-fetch-requests-by-stage.in_progress cannot be negative",
+		},
+		{
+			name: "invalid fake metrics: unknown stage in kv-fetch-requests-by-stage",
+			args: []string{"cmd", "--fake-metrics", "{\"kv-fetch-requests-by-stage\":{\"done\":1}}",
+				"--config", "../../../manifests/vllm-config.yaml"},
+			expectedError: "invalid stage in kv-fetch-requests-by-stage: done",
+		},
+		{
 			name: "invalid fake metrics: negative prompt-tokens-by-source",
 			args: []string{"cmd", "--fake-metrics", "{\"prompt-tokens-by-source\":{\"local_compute\":-1}}",
 				"--config", "../../../manifests/vllm-config.yaml"},

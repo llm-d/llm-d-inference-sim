@@ -203,6 +203,53 @@ var _ = Describe("KV transfer of a remote prefill", func() {
 		Eventually(finished(later), 5*time.Second).Should(BeTrue())
 	})
 
+	It("reports the stage of the transfer until a worker takes the request", func() {
+		sim, bus := startSim(vllm.New(), "--kv-cache-transfer-latency", "100ms", "--time-to-first-token", "600ms",
+			"--max-num-seqs", "1")
+		running := send(context.Background(), sim, newRequest("running", 4, false))
+		// A request without a transfer is in no stage, also when it is queued.
+		later := send(context.Background(), sim, newRequest("later", 4, false))
+		Eventually(bus.RequestQueued.Channel).Should(HaveLen(1))
+		Expect(bus.KVFetches.Channel).To(BeEmpty())
+		held := send(context.Background(), sim, newRequest("held", 4, true))
+
+		var fetches metrics.KVFetchesChanged
+		Eventually(bus.KVFetches.Channel).Should(Receive(&fetches))
+		Expect(fetches).To(Equal(metrics.KVFetchesChanged{InProgress: 1}))
+		Eventually(bus.KVFetches.Channel).Should(Receive(&fetches))
+		Expect(fetches).To(Equal(metrics.KVFetchesChanged{CompletedWaiting: 1}))
+		Expect(finished(running)()).To(BeFalse())
+		Eventually(bus.KVFetches.Channel, 5*time.Second).Should(Receive(&fetches))
+		Expect(fetches).To(Equal(metrics.KVFetchesChanged{}))
+		Eventually(finished(held), 5*time.Second).Should(BeTrue())
+		Eventually(finished(later), 5*time.Second).Should(BeTrue())
+	})
+
+	It("counts requests per stage and leaves out one that was abandoned", func() {
+		sim, bus := startSim(vllm.New(), "--kv-cache-transfer-time-per-token", "100ms", "--max-num-seqs", "1",
+			"--inter-token-latency", "1h")
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		abandonedCtx, abandon := context.WithCancel(ctx)
+		send(abandonedCtx, sim, newRequest("abandoned", 600, true))
+		send(ctx, sim, newRequest("long", 600, true))
+		send(ctx, sim, newRequest("first", 1, true))
+		send(ctx, sim, newRequest("second", 2, true))
+		abandon()
+
+		// The only worker keeps the first request, so the second one stays queued.
+		Eventually(func() metrics.KVFetchesChanged {
+			var fetches metrics.KVFetchesChanged
+			for {
+				select {
+				case fetches = <-bus.KVFetches.Channel:
+				default:
+					return fetches
+				}
+			}
+		}, 5*time.Second, 50*time.Millisecond).Should(Equal(metrics.KVFetchesChanged{InProgress: 1, CompletedWaiting: 1}))
+	})
+
 	It("takes a LoRA slot only once its transfer ended", func() {
 		sim, bus := startSim(vllm.New(), "--kv-cache-transfer-latency", "200ms", "--time-to-first-token", "600ms",
 			"--max-num-seqs", "2", "--max-loras", "1",

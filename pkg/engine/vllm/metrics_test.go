@@ -139,6 +139,33 @@ vllm:prompt_tokens_cached_total{model_name=%[1]q} 0
 			Eventually(metrics.GaugeValue(adapter.waitingRequests)).Should(Equal(float64(1)))
 		})
 
+		It("sets the number of requests per KV fetch stage", func() {
+			adapter, _ := newTestAdapter(newTestConfig())
+			stages := func(inProgress, completed int) func() error {
+				expected := fmt.Sprintf(`
+# HELP vllm:num_requests_kv_fetch_by_stage Number of waiting requests by async KV load stage.
+# TYPE vllm:num_requests_kv_fetch_by_stage gauge
+vllm:num_requests_kv_fetch_by_stage{model_name=%[1]q,stage="completed_waiting"} %[3]d
+vllm:num_requests_kv_fetch_by_stage{model_name=%[1]q,stage="in_progress"} %[2]d
+vllm:num_requests_kv_fetch_by_stage{model_name=%[1]q,stage="waiting_to_start"} 0
+`, common.TestModelName, inProgress, completed)
+				return func() error {
+					return testutil.GatherAndCompare(adapter.registry, strings.NewReader(expected), VLLMReqKVFetchMetricName)
+				}
+			}
+			Expect(stages(0, 0)()).To(Succeed())
+
+			adapter.OnKVFetchesChanged(metrics.KVFetchesChanged{InProgress: 2, CompletedWaiting: 1})
+			Eventually(stages(2, 1)).Should(Succeed())
+			adapter.OnKVFetchesChanged(metrics.KVFetchesChanged{})
+			Eventually(stages(0, 0)).Should(Succeed())
+
+			adapter.ApplyFakeMetricsUpdate(&VLLMFakeMetrics{KVFetchRequestsByStage: map[string]int64{"in_progress": 5}})
+			Eventually(stages(5, 0)).Should(Succeed())
+			adapter.OnKVFetchesChanged(metrics.KVFetchesChanged{InProgress: 1})
+			Consistently(stages(5, 0), 50*time.Millisecond).Should(Succeed())
+		})
+
 		It("updates the running gauge on OnRequestRunning", func() {
 			adapter, _ := newTestAdapter(newTestConfig())
 
