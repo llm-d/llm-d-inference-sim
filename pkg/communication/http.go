@@ -1409,6 +1409,19 @@ func (c *Communication) HandleAudioSpeech(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	// an omitted model means the served model
+	if req.Model != "" {
+		if err := c.runtime.ValidateModel(req.Model); err != nil {
+			c.sendError(ctx, err, false)
+			return
+		}
+	}
+	if req.Speed != nil && (*req.Speed < 0.25 || *req.Speed > 4.0) {
+		errToSend := api.NewError("speed must be between 0.25 and 4.0", fasthttp.StatusBadRequest, nil)
+		c.sendError(ctx, &errToSend, false)
+		return
+	}
+
 	c.addResponseHeaders(ctx, c.getRequestID(ctx))
 
 	// stream_format="audio" streams raw audio bytes instead of SSE events,

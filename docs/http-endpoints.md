@@ -178,10 +178,10 @@ Structure of requests/responses
 - `/v1/audio/speech`
     - **request**
         - input (required — text to synthesize)
-        - model
+        - model (optional; when set, must be a served model name or a loaded LoRA adapter, otherwise the request is rejected with `404 Not Found`)
         - voice (speaker name; e.g. `alloy`, `vivian`)
         - response_format (`wav` default, `mp3`, `flac`, `pcm`, `opus`)
-        - speed (0.25–4.0, default 1.0)
+        - speed (0.25–4.0, default 1.0; a value outside the range is rejected with `400 Bad Request`)
         - stream (boolean; when true, emits SSE events)
         - stream_format (`sse` default, or `audio`; `audio` streams raw bytes regardless of `stream`)
     - **response (non-streaming, or stream_format="audio")**

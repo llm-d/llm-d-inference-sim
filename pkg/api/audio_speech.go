@@ -32,7 +32,7 @@ type AudioSpeechRequest struct {
 	// ResponseFormat is the audio encoding: mp3 (default), opus, aac, flac, wav, pcm.
 	ResponseFormat string `json:"response_format,omitempty"`
 	// Speed controls playback speed in the range [0.25, 4.0]. Default is 1.0.
-	Speed float64 `json:"speed,omitempty"`
+	Speed *float64 `json:"speed,omitempty"`
 	// Stream enables streaming. When true the response is a series of SSE events
 	// (speech.audio.delta, speech.audio.done).
 	Stream bool `json:"stream,omitempty"`
