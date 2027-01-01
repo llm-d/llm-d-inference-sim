@@ -338,8 +338,8 @@ func (bc *blockCache) storeBlocks(req Request, parent *uint64, firstBlock int, b
 	}
 
 	// Evict the least recently freed unused block when the cache is full.
-	hashes := []uint64{}
-	tokens := []uint32{}
+	hashes := make([]uint64, 0, len(blocksToAdd))
+	tokens := make([]uint32, 0, len(blocksToAdd)*bc.blockSize)
 	mmItems := sortedMMItems(req.MMFeatures())
 	var mmKeys [][]MMExtraKey
 
