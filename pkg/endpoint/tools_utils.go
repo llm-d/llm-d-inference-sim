@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -348,9 +349,17 @@ func createArgument(property any, config *common.ToolCallConfig, random *common.
 	case "string":
 		return getStringArgument(random), nil
 	case "integer":
-		return random.RandomInt(config.MinToolCallIntegerParam, config.MaxToolCallIntegerParam), nil
+		low, high, err := integerRange(propertyMap, config.MinToolCallIntegerParam, config.MaxToolCallIntegerParam)
+		if err != nil {
+			return nil, err
+		}
+		return random.RandomInt(low, high), nil
 	case "number":
-		return random.RandomFloat(config.MinToolCallNumberParam, config.MaxToolCallNumberParam), nil
+		low, high, err := numberRange(propertyMap, config.MinToolCallNumberParam, config.MaxToolCallNumberParam)
+		if err != nil {
+			return nil, err
+		}
+		return random.RandomFloat(low, high), nil
 	case "boolean":
 		return random.FlipCoin(), nil
 	case paramTypeNull:
@@ -420,6 +429,114 @@ func createArgument(property any, config *common.ToolCallConfig, random *common.
 	default:
 		return nil, fmt.Errorf("tool parameters of type %s are not supported", paramType)
 	}
+}
+
+// errUnsatisfiableBounds reports a schema whose numeric bounds leave no value to generate.
+var errUnsatisfiableBounds = errors.New("no value is within the schema's bounds")
+
+// integerRange returns the inclusive range to draw an integer from. low and high are the
+// configured bounds, which the schema overrides.
+func integerRange(schema map[string]any, low, high int) (int, int, error) {
+	schemaLow, lowExists := integerBound(schemaBound(schema, "minimum", "exclusiveMinimum", 1), 1)
+	schemaHigh, highExists := integerBound(schemaBound(schema, "maximum", "exclusiveMaximum", -1), -1)
+	low, high = overrideRange(low, high, schemaLow, schemaHigh)
+	if !lowExists || !highExists || low > high {
+		return 0, 0, fmt.Errorf("integer: %w", errUnsatisfiableBounds)
+	}
+	// RandomInt computes high - low + 1, which must not overflow. A range that wide has low <= 0
+	// and high >= -1, so halves rounded down stay inside it.
+	for high-low < 0 || high-low == math.MaxInt {
+		low, high = low>>1, high>>1
+	}
+	return low, high, nil
+}
+
+// numberRange is integerRange for a float64.
+func numberRange(schema map[string]any, low, high float64) (float64, float64, error) {
+	low, high = overrideRange(low, high,
+		floatBound(schemaBound(schema, "minimum", "exclusiveMinimum", 1), 1),
+		floatBound(schemaBound(schema, "maximum", "exclusiveMaximum", -1), -1))
+	// An exclusive bound at the end of the float64 range leaves only an infinity.
+	if low > high || math.IsInf(low, 1) || math.IsInf(high, -1) {
+		return 0, 0, fmt.Errorf("number: %w", errUnsatisfiableBounds)
+	}
+	if math.IsInf(high-low, 1) {
+		low, high = low/2, high/2
+	}
+	return low, high, nil
+}
+
+// overrideRange replaces the configured bounds with the ones the schema sets. As for arrays, a
+// configured bound must not contradict the one the schema sets.
+func overrideRange[T int | float64](low, high T, schemaLow, schemaHigh *T) (T, T) {
+	if schemaLow != nil {
+		low = *schemaLow
+		high = max(high, low)
+	}
+	if schemaHigh != nil {
+		high = *schemaHigh
+		if schemaLow == nil {
+			low = min(low, high)
+		}
+	}
+	return low, high
+}
+
+type numericBound struct {
+	value  float64
+	strict bool
+}
+
+// schemaBound returns the bound that the two keywords set together, or nil. inward is 1 for a
+// lower bound and -1 for an upper bound.
+// shortcut: JSON numbers are decoded as float64, so an integer bound beyond 2^53 is rounded;
+// decode schemas with json.Number if that matters.
+func schemaBound(schema map[string]any, keyword, exclusiveKeyword string, inward float64) *numericBound {
+	var bound *numericBound
+	if value, ok := schema[keyword].(float64); ok {
+		// OpenAPI 3.0 has a boolean here, which makes the other keyword strict.
+		strict, _ := schema[exclusiveKeyword].(bool)
+		bound = &numericBound{value, strict}
+	}
+	if value, ok := schema[exclusiveKeyword].(float64); ok && (bound == nil || inward*value >= inward*bound.value) {
+		bound = &numericBound{value, true}
+	}
+	return bound
+}
+
+// integerBound returns the integer closest to the bound that satisfies it, or nil without a
+// bound. It returns false when the bound is out of reach for an int.
+func integerBound(bound *numericBound, inward int) (*int, bool) {
+	if bound == nil {
+		return nil, true
+	}
+	// An int holds -2^63 but not 2^63.
+	if bound.value >= math.MaxInt {
+		limit := math.MaxInt
+		return &limit, inward < 0
+	}
+	if bound.value < math.MinInt || bound.value == math.MinInt && bound.strict && inward < 0 {
+		limit := math.MinInt
+		return &limit, inward > 0
+	}
+	closest := int(bound.value)
+	distance := (float64(closest) - bound.value) * float64(inward)
+	if distance < 0 || bound.strict && distance == 0 {
+		closest += inward
+	}
+	return &closest, true
+}
+
+// floatBound returns the float64 closest to the bound that satisfies it, or nil without a bound.
+func floatBound(bound *numericBound, inward int) *float64 {
+	if bound == nil {
+		return nil
+	}
+	closest := bound.value
+	if bound.strict {
+		closest = math.Nextafter(closest, math.Inf(inward))
+	}
+	return &closest
 }
 
 func getStringArgument(random *common.Random) string {

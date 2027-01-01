@@ -432,8 +432,12 @@ func (reqCtx *baseRequestContext) HandleRequest() (ResponseContext, *api.Error) 
 	if err != nil {
 		prefix := "failed to create response for " + req.AsString() + " "
 		reqCtx.logger.Error(err, prefix)
-		oaiServerError := api.NewError(prefix+err.Error(), fasthttp.StatusInternalServerError, nil)
-		return nil, &oaiServerError
+		status := fasthttp.StatusInternalServerError
+		if errors.Is(err, errUnsatisfiableBounds) {
+			status = fasthttp.StatusBadRequest
+		}
+		oaiError := api.NewError(prefix+err.Error(), status, nil)
+		return nil, &oaiError
 	}
 
 	numOfInputTokens := getNumberOfPromptTokens(req)

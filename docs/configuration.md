@@ -119,6 +119,8 @@ For a detailed explanation of how the simulator models inference time and what e
 ### Tools 
 Command-line flag names are as listed below. In a YAML config file, these settings may be nested under a top-level `tool-calls:` key using the same key names; the old flat top-level keys are still accepted for backward compatibility.
 
+A parameter without an `enum` whose schema sets `minimum`, `maximum`, `exclusiveMinimum` or `exclusiveMaximum` uses that bound instead of the integer or number setting for the same side. If the setting for the other side contradicts it, the value is the closest one the schema allows. Integer bounds above 2^53 are rounded to the nearest 64-bit floating-point number. If no value satisfies the bounds of a parameter that is being generated, the request fails with status 400. The same applies to a `response_format` of type `json_schema`.
+
 - `max-tool-call-integer-param`: the maximum possible value of integer parameters in a tool call, optional, defaults to 100
 - `min-tool-call-integer-param`: the minimum possible value of integer parameters in a tool call, optional, defaults to 0
 - `max-tool-call-number-param`: the maximum possible value of number (float) parameters in a tool call, optional, defaults to 100
