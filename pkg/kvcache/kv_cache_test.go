@@ -1459,6 +1459,7 @@ var _ = Describe("KV cache", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		event := nextStore()
 		Expect(event.Hashes).To(Equal([]uint64{2}))
+		Expect(event.Tokens).To(Equal([]uint32{5, 6, 7, 8}))
 		Expect(event.MMExtraKeys).To(Equal([][]MMExtraKey{{{Identifier: "img", Offset: -2}}}))
 
 		// blocks completed during generation: block 1 overlaps the image, block 2 does not
@@ -1467,6 +1468,7 @@ var _ = Describe("KV cache", Ordered, func() {
 			[][]uint32{{5, 6, 7, 9}, {9, 10, 11, 12}})).To(Succeed())
 		event = nextStore()
 		Expect(event.Hashes).To(Equal([]uint64{3, 4}))
+		Expect(event.Tokens).To(Equal([]uint32{5, 6, 7, 9, 9, 10, 11, 12}))
 		Expect(event.MMExtraKeys).To(Equal([][]MMExtraKey{{{Identifier: "img", Offset: -2}}, nil}))
 		Expect(bc.eventChan.Channel).NotTo(Receive())
 	})
@@ -1888,6 +1890,52 @@ func createRandomArray(minArrLen, maxArrLen int, maxValue uint64, random *common
 	}
 
 	return hashes, tokens
+}
+
+// BenchmarkStartRequest measures block insertion and store event construction
+// with different amounts of the prompt already held by another request.
+func BenchmarkStartRequest(b *testing.B) {
+	const blockSize = 16
+	for _, tc := range []struct{ blocks, cached int }{
+		{1, 0}, {256, 0}, {256, 128}, {256, 256}, {1024, 0},
+	} {
+		b.Run(fmt.Sprintf("blocks_%d/cached_%d", tc.blocks, tc.cached), func(b *testing.B) {
+			bc, err := newBlockCache(b.Context(), &common.Configuration{
+				IP:      localhost,
+				KVCache: common.KVCacheConfig{KVCacheSize: tc.blocks, TokenBlockSize: blockSize},
+			}, logr.Discard(), nil, stubEncoder{})
+			if err != nil {
+				b.Fatal(err)
+			}
+			hashes := make([]uint64, tc.blocks)
+			tokens := make([][]uint32, tc.blocks)
+			for i := range hashes {
+				hashes[i] = uint64(i + 1)
+				tokens[i] = make([]uint32, blockSize)
+				tokens[i][0] = uint32(i + 1)
+			}
+			prefix, req := &testRequest{id: req1ID}, &testRequest{id: req2ID}
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				bc.discard()
+				bc.activate()
+				if tc.cached > 0 {
+					if _, err := bc.startRequest(prefix, hashes[:tc.cached], tokens[:tc.cached]); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for len(bc.eventChan.Channel) > 0 {
+					<-bc.eventChan.Channel
+				}
+				b.StartTimer()
+				hits, err := bc.startRequest(req, hashes, tokens)
+				if err != nil || hits != tc.cached {
+					b.Fatalf("got %d cached blocks, want %d, err %v", hits, tc.cached, err)
+				}
+			}
+		})
+	}
 }
 
 // BenchmarkEvictManyBlocks measures a request whose new blocks all have to evict unused ones:
