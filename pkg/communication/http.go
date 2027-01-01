@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/buaazp/fasthttprouter"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/valyala/fasthttp"
 	"github.com/valyala/fasthttp/fasthttpadaptor"
@@ -93,6 +94,9 @@ func (c *Communication) startHTTPServer(ctx context.Context, listener net.Listen
 		handler = c.rankDispatcher(transport)
 	} else {
 		handler = c.routes(transport)
+	}
+	if c.runtime.Config().EnableRequestIDHeaders {
+		handler = requestIDMiddleware(handler)
 	}
 	if c.runtime.Config().LogHTTP {
 		handler = c.logHTTPMiddleware(handler)
@@ -172,6 +176,27 @@ func (c *Communication) getRequestID(ctx *fasthttp.RequestCtx) string {
 		}
 	}
 	return c.runtime.GetRandom().GenerateUUIDString()
+}
+
+func requestIDMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		next(ctx)
+		ensureRequestIDHeader(ctx)
+	}
+}
+
+// ensureRequestIDHeader sets X-Request-Id on the response if it has none.
+// The ID it generates is not a seeded one: drawing on the seeded sequence would
+// let a health probe change the IDs of the generation requests after it.
+func ensureRequestIDHeader(ctx *fasthttp.RequestCtx) {
+	if len(ctx.Response.Header.Peek(RequestIDHeader)) > 0 {
+		return
+	}
+	requestID := string(ctx.Request.Header.Peek(RequestIDHeader))
+	if requestID == "" {
+		requestID = uuid.NewString()
+	}
+	ctx.Response.Header.Set(RequestIDHeader, requestID)
 }
 
 // HandleChatCompletions http handler for /v1/chat/completions
@@ -376,7 +401,7 @@ func (c *Communication) addResponseHeaders(ctx *fasthttp.RequestCtx, requestID s
 		ctx.Response.Header.Add(NamespaceHeader, cfg.PodNameSpace)
 	}
 	if cfg.EnableRequestIDHeaders {
-		ctx.Response.Header.Add(RequestIDHeader, requestID)
+		ctx.Response.Header.Set(RequestIDHeader, requestID)
 	}
 	if cfg.DPSinglePort {
 		ctx.Response.Header.Add(ServedDataParallelRankHeader, strconv.Itoa(cfg.Rank))
@@ -418,6 +443,10 @@ func (c *Communication) handleHTTP(req endpoint.Request, respBuilder responseBui
 	requestID := c.getRequestID(ctx)
 	req.SetRequestID(requestID)
 	req.SetTraceContext(tracing.ExtractContext(&ctx.Request.Header))
+	if c.runtime.Config().EnableRequestIDHeaders {
+		// errors sent from here on carry the request's own ID
+		ctx.Response.Header.Set(RequestIDHeader, requestID)
+	}
 
 	// Check for X-Return-Error header - deterministic error trigger
 	if errCodeStr := string(ctx.Request.Header.Peek(XReturnErrorHeader)); errCodeStr != "" {
@@ -1167,6 +1196,10 @@ func (c *Communication) HandleError(ctx *fasthttp.RequestCtx, err error) {
 		code = fasthttp.StatusRequestEntityTooLarge
 	}
 	errToSend := api.NewError(fasthttp.StatusMessage(code), code, nil)
+	if c.runtime.Config().EnableRequestIDHeaders {
+		// no handler runs for this request, so the middleware does not either
+		ensureRequestIDHeader(ctx)
+	}
 	c.sendError(ctx, &errToSend, false)
 }
 

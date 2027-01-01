@@ -17,11 +17,13 @@ limitations under the License.
 package tests
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/valyala/fasthttp"
@@ -551,6 +554,183 @@ var _ = Describe("Server", forEachEngine(func() {
 				},
 			),
 		)
+
+		send := func(client *http.Client, method, path, body string, headers map[string]string) *http.Response {
+			req, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set(fasthttp.HeaderContentType, "application/json")
+			for name, value := range headers {
+				req.Header.Set(name, value)
+			}
+			resp, err := client.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			return resp
+		}
+		completion := `{"prompt": "Hello world", "model": "` + common.TestModelName + `", "max_tokens": 5}`
+
+		DescribeTable("is on every response when enabled and on none when disabled",
+			func(method, path, body string, headers map[string]string, status int, extraArgs ...string) {
+				for _, enabled := range []bool{true, false} {
+					args := append([]string{"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho,
+						fmt.Sprintf("--enable-request-id-headers=%t", enabled)}, extraArgs...)
+					client, err := startServerWithArgs(context.TODO(), args)
+					Expect(err).NotTo(HaveOccurred())
+
+					for _, clientID := range []string{"client-id", ""} {
+						sent := maps.Clone(headers)
+						if clientID != "" {
+							sent = map[string]string{communication.RequestIDHeader: clientID}
+							maps.Copy(sent, headers)
+						}
+						resp := send(client, method, path, body, sent)
+						Expect(resp.Body.Close()).To(Succeed())
+						Expect(resp.StatusCode).To(Equal(status))
+
+						ids := resp.Header.Values(communication.RequestIDHeader)
+						switch {
+						case !enabled:
+							Expect(ids).To(BeEmpty())
+						case clientID != "":
+							Expect(ids).To(Equal([]string{clientID}))
+						default:
+							Expect(ids).To(HaveLen(1))
+							Expect(uuid.Validate(ids[0])).To(Succeed())
+						}
+					}
+				}
+			},
+			Entry("completion", "POST", "/v1/completions", completion, nil, http.StatusOK),
+			Entry("health", "GET", "/health", "", nil, http.StatusOK),
+			Entry("models", "GET", "/v1/models", "", nil, http.StatusOK),
+			Entry("metrics", "GET", "/metrics", "", nil, http.StatusOK, "--engine", vllmEngine),
+			Entry("tokenize", "POST", "/tokenize", `{"prompt": "Hello"}`, nil, http.StatusOK),
+			Entry("unknown model", "POST", "/v1/completions", `{"prompt": "Hello", "model": "no-such-model"}`, nil,
+				http.StatusNotFound),
+			Entry("unknown model on a stream", "POST", "/v1/completions",
+				`{"prompt": "Hello", "model": "no-such-model", "stream": true}`, nil, http.StatusNotFound),
+			Entry("stream cut off midway", "POST", "/v1/completions",
+				`{"prompt": "Hello world", "model": "`+common.TestModelName+`", "stream": true}`, nil, http.StatusOK,
+				"--stream-failure-injection-rate", "100", "--stream-failure-types", common.StreamFailureTypeDisconnect,
+				"--stream-failure-after-tokens", "1"),
+			Entry("malformed JSON", "POST", "/v1/completions", `{`, nil, http.StatusBadRequest),
+			Entry("injected failure", "POST", "/v1/completions", completion, nil, http.StatusTooManyRequests,
+				"--failure-injection-rate", "100", "--failure-types", "rate_limit"),
+			Entry("requested error", "POST", "/v1/completions", completion,
+				map[string]string{communication.XReturnErrorHeader: "503"}, http.StatusServiceUnavailable),
+			Entry("unknown path", "GET", "/no-such-path", "", nil, http.StatusNotFound),
+			Entry("wrong method", "GET", "/v1/completions", "", nil, http.StatusMethodNotAllowed),
+		)
+
+		DescribeTable("is on the response to a request over the body limit",
+			func(enabled bool) {
+				client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+					"--max-request-body-size-mb", "1", fmt.Sprintf("--enable-request-id-headers=%t", enabled)})
+				Expect(err).NotTo(HaveOccurred())
+
+				for _, clientID := range []string{"client-id", ""} {
+					conn, err := client.Transport.(*http.Transport).DialContext(context.TODO(), "", "")
+					Expect(err).NotTo(HaveOccurred())
+					// the body is never sent: the server answers on its declared length
+					_, err = fmt.Fprintf(conn, "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\n%s: %s\r\nContent-Length: %d\r\n\r\n",
+						communication.RequestIDHeader, clientID, 2*1024*1024)
+					Expect(err).NotTo(HaveOccurred())
+					resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(resp.Body.Close()).To(Succeed())
+					Expect(resp.StatusCode).To(Equal(http.StatusRequestEntityTooLarge))
+					Expect(conn.Close()).To(Succeed())
+
+					ids := resp.Header.Values(communication.RequestIDHeader)
+					switch {
+					case !enabled:
+						Expect(ids).To(BeEmpty())
+					case clientID != "":
+						Expect(ids).To(Equal([]string{clientID}))
+					default:
+						Expect(ids).To(HaveLen(1))
+						Expect(uuid.Validate(ids[0])).To(Succeed())
+					}
+				}
+			},
+			Entry("when enabled", true),
+			Entry("not when disabled", false),
+		)
+
+		DescribeTable("is generated on the error for headers the server cannot read",
+			func(request string, status int) {
+				client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+					"--enable-request-id-headers"})
+				Expect(err).NotTo(HaveOccurred())
+
+				conn, err := client.Transport.(*http.Transport).DialContext(context.TODO(), "", "")
+				Expect(err).NotTo(HaveOccurred())
+				_, err = io.WriteString(conn, request)
+				Expect(err).NotTo(HaveOccurred())
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resp.Body.Close()).To(Succeed())
+				Expect(conn.Close()).To(Succeed())
+				Expect(resp.StatusCode).To(Equal(status))
+
+				ids := resp.Header.Values(communication.RequestIDHeader)
+				Expect(ids).To(HaveLen(1))
+				Expect(uuid.Validate(ids[0])).To(Succeed())
+			},
+			Entry("too large", "GET /health?"+strings.Repeat("a", 1<<20)+" HTTP/1.1\r\nHost: localhost\r\n\r\n",
+				http.StatusRequestHeaderFieldsTooLarge),
+			Entry("malformed", "not a request\r\n\r\n", http.StatusBadRequest),
+		)
+
+		It("is on an error from the shared data-parallel port", func() {
+			client, _, err := startSinglePortDataParallelServer(context.TODO(), []string{"cmd", "--engine", currentEngine,
+				"--model", common.TestModelName, "--data-parallel-size", "3", "--data-parallel-single-port",
+				"--enable-request-id-headers"})
+			Expect(err).NotTo(HaveOccurred())
+
+			resp := send(client, "POST", "/v1/completions", completion, map[string]string{
+				communication.DataParallelRankHeader: "9",
+				communication.RequestIDHeader:        "client-id",
+			})
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+			Expect(resp.Header.Values(communication.RequestIDHeader)).To(Equal([]string{"client-id"}))
+		})
+
+		It("sends an error the request's own ID and leaves the IDs of a seeded run unchanged", func() {
+			start := func() *http.Client {
+				client, err := startServerWithArgs(context.TODO(), []string{"cmd", "--model", common.TestModelName,
+					"--mode", common.ModeEcho, "--seed", "100", "--enable-request-id-headers"})
+				Expect(err).NotTo(HaveOccurred())
+				return client
+			}
+			requestID := func(client *http.Client, method, path string, headers map[string]string, status int) string {
+				resp := send(client, method, path, completion, headers)
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resp.Body.Close()).To(Succeed())
+				Expect(resp.StatusCode).To(Equal(status))
+				id := resp.Header.Get(communication.RequestIDHeader)
+				if method == "POST" && status == http.StatusOK {
+					Expect(string(body)).To(ContainSubstring(`"id":"cmpl-` + id + `"`))
+				}
+				return id
+			}
+
+			client := start()
+			first := requestID(client, "POST", "/v1/completions", nil, http.StatusOK)
+			second := requestID(client, "POST", "/v1/completions", nil, http.StatusOK)
+
+			client = start()
+			ids := []string{"", first, second,
+				requestID(client, "GET", "/health", nil, http.StatusOK),
+				requestID(client, "GET", "/health", nil, http.StatusOK),
+				requestID(client, "GET", "/no-such-path", nil, http.StatusNotFound),
+			}
+			Expect(slices.Compact(slices.Sorted(slices.Values(ids)))).To(HaveLen(len(ids)), "IDs repeat: %v", ids)
+			Expect(requestID(client, "POST", "/v1/completions",
+				map[string]string{communication.XReturnErrorHeader: "503"}, http.StatusServiceUnavailable)).To(Equal(first))
+			Expect(requestID(client, "POST", "/v1/completions", nil, http.StatusOK)).To(Equal(second))
+		})
 	})
 
 }))
