@@ -19,8 +19,13 @@ package kvcache
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1938,3 +1943,95 @@ func oneImage(offset, length int) *api.RenderMMFeatures {
 		MMPlaceholders: map[string][]api.RenderPlaceholder{"image": {{Offset: offset, Length: length}}},
 	}
 }
+
+type hookEncoder func(Event) error
+
+func (h hookEncoder) EncodeEvent(ev Event) ([]byte, error) {
+	if err := h(ev); err != nil {
+		return nil, err
+	}
+	return stubEncoder{}.EncodeEvent(ev)
+}
+
+var _ = Describe("KVEventSender publisher lifecycle", func() {
+	errForcedEncode, topic := errors.New("forced encode error"), CreateKVEventsTopic(localhost, 1234, "model")
+	DescribeTable("closes publisher across modes and exit paths",
+		func(delay time.Duration, mode, exitKind string) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var pub *common.Publisher
+			var probe func() error
+			var sock string
+			switch mode {
+			case "tcp":
+				port, err := common.FreeTCPPort()
+				Expect(err).NotTo(HaveOccurred())
+				pub, err = common.NewPublisher(ctx, fmt.Sprintf("tcp://*:%d", port))
+				Expect(err).NotTo(HaveOccurred())
+				probe = func() error {
+					ln, e := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+					if ln != nil {
+						_ = ln.Close()
+					}
+					return e
+				}
+			case "ipc":
+				dir, err := os.MkdirTemp("/tmp", "kv-")
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(os.RemoveAll, dir)
+				sock = filepath.Join(dir, "s")
+				pub, err = common.NewPublisher(ctx, "ipc://"+sock)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			encoded, calls := make(chan struct{}, 4), 0
+			enc := hookEncoder(func(Event) error {
+				if calls++; exitKind == "encodeErr" && calls > 1 {
+					return errForcedEncode
+				}
+				encoded <- struct{}{}
+				return nil
+			})
+			ch, done := common.Channel[Event]{Channel: make(chan Event, 8), Name: "test-events", Done: ctx.Done()}, make(chan error, 1)
+			sender := NewKVEventSender(pub, topic, ch, 1, 0, delay, 0, nil, enc, 0, logr.Discard(), nil)
+			go func() { done <- sender.Run(ctx) }()
+			sentAt, ev := time.Now(), Event{Action: ActionStore, Hashes: []uint64{1}, Tokens: []uint32{1}}
+			ch.Channel <- ev
+			switch exitKind {
+			case "cancel":
+				cancel()
+				Eventually(done, 2*time.Second).Should(Receive(MatchError(context.Canceled)))
+			case "close":
+				ch.Channel <- ev
+				close(ch.Channel)
+				if pub != nil && delay > 0 {
+					Eventually(encoded, time.Second).Should(Receive())
+					Eventually(encoded, time.Second).Should(Receive())
+					Consistently(probe, 50*time.Millisecond, 10*time.Millisecond).Should(MatchError(syscall.EADDRINUSE))
+					Expect(done).NotTo(Receive())
+				}
+				Eventually(done, 2*time.Second).Should(Receive(Succeed()))
+				if pub != nil {
+					Expect(time.Since(sentAt)).To(BeNumerically(">=", delay))
+				}
+			case "encodeErr":
+				ch.Channel <- ev
+				Eventually(done, 2*time.Second).Should(Receive(MatchError(errForcedEncode)))
+			}
+			if probe != nil {
+				Expect(probe()).To(Succeed())
+			} else if sock != "" {
+				Expect(os.Stat(sock)).Error().To(MatchError(os.ErrNotExist))
+			}
+		},
+		Entry("direct TCP cancel", time.Duration(0), "tcp", "cancel"),
+		Entry("direct TCP close", time.Duration(0), "tcp", "close"),
+		Entry("direct TCP encodeErr", time.Duration(0), "tcp", "encodeErr"),
+		Entry("direct IPC cancel", time.Duration(0), "ipc", "cancel"),
+		Entry("direct nil cancel", time.Duration(0), "nil", "cancel"),
+		Entry("delayed TCP cancel", 20*time.Millisecond, "tcp", "cancel"),
+		Entry("delayed TCP close drains before Close", 150*time.Millisecond, "tcp", "close"),
+		Entry("delayed TCP encodeErr", 20*time.Millisecond, "tcp", "encodeErr"),
+		Entry("delayed IPC cancel", 20*time.Millisecond, "ipc", "cancel"),
+		Entry("delayed nil close", 20*time.Millisecond, "nil", "close"),
+	)
+})
