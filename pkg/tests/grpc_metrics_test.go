@@ -32,6 +32,8 @@ import (
 	"github.com/llm-d/llm-d-inference-sim/pkg/metrics"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var _ = Describe("gRPC Metrics", Ordered, withEngine(vllmEngine, func() {
@@ -166,7 +168,7 @@ var _ = Describe("gRPC Metrics", Ordered, withEngine(vllmEngine, func() {
 
 		cancel()
 
-		Eventually(generateErr).Should(Receive(MatchError(context.Canceled)))
+		Eventually(generateErr).Should(Receive(WithTransform(status.Code, Equal(codes.Canceled))))
 		eventuallyMetrics(httpClient, func(g Gomega, metricsData string) {
 			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, 0)))
 			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLME2EReqLatencyMetricName+"_count", 1)))
@@ -225,8 +227,8 @@ var _ = Describe("gRPC Metrics", Ordered, withEngine(vllmEngine, func() {
 		cancelQueued()
 		cancelRunning()
 
-		Eventually(runningErr).Should(Receive(MatchError(context.Canceled)))
-		Eventually(queuedErr).Should(Receive(MatchError(context.Canceled)))
+		Eventually(runningErr).Should(Receive(WithTransform(status.Code, Equal(codes.Canceled))))
+		Eventually(queuedErr).Should(Receive(WithTransform(status.Code, Equal(codes.Canceled))))
 		eventuallyMetrics(httpClient, func(g Gomega, metricsData string) {
 			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqRunningMetricName, 0)))
 			g.Expect(metricsData).To(ContainSubstring(getCountMetricLine(common.TestModelName, vllm.VLLMReqWaitingMetricName, 0)))

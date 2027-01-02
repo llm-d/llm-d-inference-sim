@@ -43,7 +43,8 @@ func (c *Communication) Generate(in *pb.GenerateRequest, out grpc.ServerStreamin
 
 	req := c.pbRequestToRequest(in)
 	respBuilder := &generationGRPCRespBuilder{}
-	_, _, channel, err, _ := c.processor.HandleRequest(out.Context(), req)
+	ctx := out.Context()
+	_, _, channel, err, _ := c.processor.HandleRequest(ctx, req)
 	if err != nil {
 		return status.Error(extractGRPCCode(err), err.Message)
 	}
@@ -56,33 +57,43 @@ func (c *Communication) Generate(in *pb.GenerateRequest, out grpc.ServerStreamin
 		Strings: make([]string, 0),
 	}
 
-	for response := range channel.Channel {
+loop:
+	for {
+		var response *endpoint.ResponseInfo
+		var ok bool
 		select {
-		case <-out.Context().Done():
-			return out.Context().Err()
-		default:
-			// Send error
-			if response.Err != nil {
-				return status.Error(extractGRPCCode(response.Err), response.Err.Message)
-			}
-			respCtx = response.RespCtx
-
-			if in.Stream {
-				// Send response chunk
-				if response.Tokens != nil {
-					chunk := respBuilder.createChunk(respCtx, response.Tokens)
-					if err := sendResponse(chunk, out); err != nil {
-						return err
-					}
-				}
-			} else if response.Tokens != nil {
-				tokens.Append(*response.Tokens)
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err()
+		case response, ok = <-channel.Channel:
+			if !ok {
+				break loop
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return status.FromContextError(err).Err()
+		}
+		if response.Err != nil {
+			return status.Error(extractGRPCCode(response.Err), response.Err.Message)
+		}
+		respCtx = response.RespCtx
+
+		if response.Tokens == nil {
+			continue
+		}
+		if in.Stream {
+			chunk := respBuilder.createChunk(respCtx, response.Tokens)
+			if err := sendResponse(chunk, out); err != nil {
+				return err
+			}
+		} else {
+			tokens.Append(*response.Tokens)
+		}
 	}
-	// A request aborted before its first token closes the channel empty, leaving respCtx nil.
-	if err := out.Context().Err(); err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return status.FromContextError(err).Err()
+	}
+	if respCtx == nil {
+		return status.Error(codes.Internal, "request ended without a response")
 	}
 
 	var resp any
