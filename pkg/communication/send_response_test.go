@@ -634,6 +634,22 @@ func (namedToolStopTransport) ChatToolCallsFinishReason(named bool) string {
 }
 
 var _ = Describe("sendStream responses events", func() {
+	// The render tokenizer pads text and tool arguments with empty strings.
+	DescribeTable("keeps empty deltas in Responses events", func(tool *api.ToolCall, eventType string) {
+		builder := &responsesHTTPRespBuilder{}
+		tokens := &api.Tokenized{Strings: []string{""}}
+		chunk := builder.createChunk(&cachedPromptRespCtx{}, tokens, tool, "", nil, 0)
+		payloads := eventPayloadsFromChunk(chunk)
+		Expect(payloads).To(HaveLen(1))
+		var event map[string]any
+		Expect(json.Unmarshal(payloads[0], &event)).To(Succeed())
+		Expect(event).To(HaveKeyWithValue("type", eventType))
+		Expect(event).To(HaveKeyWithValue("delta", ""))
+	},
+		Entry("text", nil, api.ResponsesEventTextDelta),
+		Entry("function arguments", &api.ToolCall{}, api.ResponsesEventFunctionCallArgumentsDelta),
+	)
+
 	DescribeTable("serializes sequence numbers, indexes and required fields", func(includeLogprobs bool) {
 		ctx := context.Background()
 		sim := newRunningSim(ctx)
@@ -677,6 +693,9 @@ var _ = Describe("sendStream responses events", func() {
 			Expect(json.Unmarshal([]byte(data), &event)).To(Succeed())
 			eventType, _ := event["type"].(string)
 			Expect(event).To(HaveKeyWithValue("sequence_number", BeNumerically("==", len(types))), eventType)
+			if eventType != api.ResponsesEventTextDelta {
+				Expect(event).NotTo(HaveKey("delta"), eventType)
+			}
 			if responseEvents[eventType] {
 				Expect(event).NotTo(HaveKey("output_index"), eventType)
 				Expect(event).To(HaveKeyWithValue("response", responsesDefaultToolSettings()), eventType)
