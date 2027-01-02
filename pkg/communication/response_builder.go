@@ -921,6 +921,12 @@ func (respBuilder *responsesHTTPRespBuilder) createUsageChunk(respCtxPerChoice [
 		}}}
 }
 
+// Delta events require a string even when the token fragment is empty.
+type responsesDeltaEvent struct {
+	api.ResponsesItemEvent
+	Delta string `json:"delta"`
+}
+
 func (respBuilder *responsesHTTPRespBuilder) createChunk(respCtx endpoint.ResponseContext,
 	tokens *api.Tokenized, tool *api.ToolCall, role string, finishReason *string, choiceIdx int) sseChunk {
 	if tool != nil {
@@ -934,13 +940,15 @@ func (respBuilder *responsesHTTPRespBuilder) createChunk(respCtx endpoint.Respon
 
 	itemID := api.ResponsesMessageIDPrefix + respCtx.RequestID()
 	logprobs := []api.ResponsesLogprob{}
-	deltaEvent := &api.ResponsesItemEvent{
-		Type:           api.ResponsesEventTextDelta,
-		SequenceNumber: respBuilder.nextSequenceNumber(),
-		ContentIndex:   new(int),
-		ItemID:         itemID,
-		Delta:          delta,
-		Logprobs:       &logprobs,
+	deltaEvent := &responsesDeltaEvent{
+		ResponsesItemEvent: api.ResponsesItemEvent{
+			Type:           api.ResponsesEventTextDelta,
+			SequenceNumber: respBuilder.nextSequenceNumber(),
+			ContentIndex:   new(int),
+			ItemID:         itemID,
+			Logprobs:       &logprobs,
+		},
+		Delta: delta,
 	}
 
 	if respCtx.TopLogprobs() != nil {
@@ -988,11 +996,13 @@ func (respBuilder *responsesHTTPRespBuilder) createToolChunk(tool *api.ToolCall)
 	}
 
 	respBuilder.accumulatedArgs.WriteString(tool.Function.Arguments)
-	deltaEvent := api.ResponsesItemEvent{
-		Type:           api.ResponsesEventFunctionCallArgumentsDelta,
-		SequenceNumber: respBuilder.nextSequenceNumber(),
-		ItemID:         respBuilder.fcID,
-		Delta:          tool.Function.Arguments,
+	deltaEvent := responsesDeltaEvent{
+		ResponsesItemEvent: api.ResponsesItemEvent{
+			Type:           api.ResponsesEventFunctionCallArgumentsDelta,
+			SequenceNumber: respBuilder.nextSequenceNumber(),
+			ItemID:         respBuilder.fcID,
+		},
+		Delta: tool.Function.Arguments,
 	}
 	names = append(names, deltaEvent.Type)
 	data = append(data, deltaEvent)
