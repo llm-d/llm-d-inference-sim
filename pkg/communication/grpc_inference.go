@@ -92,7 +92,18 @@ func (c *Communication) inferenceGenerate(ctx context.Context, in *vllmpb.Genera
 		promptSent = true
 		return send(&vllmpb.GenerateResponse{PromptInfo: inferencePromptInfo(respCtx)})
 	}
-	for response := range channel.Channel {
+loop:
+	for {
+		var response *endpoint.ResponseInfo
+		var ok bool
+		select {
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err()
+		case response, ok = <-channel.Channel:
+			if !ok {
+				break loop
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return status.FromContextError(err).Err()
 		}

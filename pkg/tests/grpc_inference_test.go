@@ -45,6 +45,22 @@ var _ = Describe("gRPC vllm.Inference", withEngine(vllmEngine, func() {
 		return communication.NewInferenceServer(comm)
 	}
 
+	DescribeTable("returns promptly while queued", func(stream bool, want codes.Code) {
+		checkQueuedGRPC(want, func(ctx context.Context, comm *communication.Communication) error {
+			server := communication.NewInferenceServer(comm)
+			if stream {
+				return server.GenerateStream(newRequest(4), &mockInferenceStream{ctx: ctx})
+			}
+			_, err := server.Generate(ctx, newRequest(4))
+			return err
+		})
+	},
+		Entry("Generate canceled", false, codes.Canceled),
+		Entry("Generate deadline exceeded", false, codes.DeadlineExceeded),
+		Entry("GenerateStream canceled", true, codes.Canceled),
+		Entry("GenerateStream deadline exceeded", true, codes.DeadlineExceeded),
+	)
+
 	DescribeTable("Generate returns the whole output",
 		func(maxTokens uint32, reason vllmpb.FinishInfo_FinishReason) {
 			resp, err := startEcho(context.TODO()).Generate(context.TODO(), newRequest(maxTokens))

@@ -22,8 +22,11 @@ import (
 	"io"
 	"time"
 
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
+	"github.com/llm-d/llm-d-inference-sim/pkg/communication"
 	"github.com/llm-d/llm-d-inference-sim/pkg/communication/grpc/pb"
+	"github.com/llm-d/llm-d-inference-sim/pkg/endpoint"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
@@ -58,6 +61,30 @@ var _ = Describe("gRPC", withEngine(vllmEngine, func() {
 		Expect(r.GetHealthy()).To(BeTrue())
 		Expect(r.GetMessage()).To(Equal("Health"))
 	})
+
+	DescribeTable("VllmEngine.Generate returns promptly while queued", func(stream bool, want codes.Code) {
+		checkQueuedGRPC(want, func(ctx context.Context, comm *communication.Communication) error {
+			req := &pb.GenerateRequest{RequestId: "queued", Stream: stream, Input: &pb.GenerateRequest_Text{Text: testUserMessage}}
+			return comm.Generate(req, &mockGenerateServer{ctx: ctx})
+		})
+	},
+		Entry("non-streaming canceled", false, codes.Canceled),
+		Entry("non-streaming deadline exceeded", false, codes.DeadlineExceeded),
+		Entry("streaming canceled", true, codes.Canceled),
+		Entry("streaming deadline exceeded", true, codes.DeadlineExceeded),
+	)
+
+	DescribeTable("VllmEngine.Generate rejects an empty response channel", func(stream bool) {
+		ctx := context.Background()
+		sim, _, _, err := startServerHandle(ctx, common.ModeEcho, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		comm := communication.New(sim.Context.Logger(), emptyResponseProcessor{}, &sim.Context)
+		err = comm.Generate(&pb.GenerateRequest{Stream: stream}, &mockGenerateServer{ctx: ctx})
+		Expect(status.Code(err)).To(Equal(codes.Internal))
+	},
+		Entry("non-streaming", false),
+		Entry("streaming", true),
+	)
 
 	DescribeTable("generate, echo, no streaming",
 		func(maxTokens uint32, finishReason string, ttft string, itl string, expectedTime time.Duration) {
@@ -365,6 +392,50 @@ var _ = Describe("gRPC", withEngine(vllmEngine, func() {
 	})
 
 }))
+
+type emptyResponseProcessor struct{ communication.Processor }
+
+func (emptyResponseProcessor) HandleRequest(ctx context.Context, req endpoint.Request) (int, bool,
+	*common.Channel[*endpoint.ResponseInfo], *api.Error, bool) {
+	ch := common.NewChannel[*endpoint.ResponseInfo]("empty", 0, ctx.Done())
+	close(ch.Channel)
+	return 1, req.IsStream(), &ch, nil, false
+}
+
+func checkQueuedGRPC(want codes.Code, call func(context.Context, *communication.Communication) error) {
+	GinkgoHelper()
+	sim, comm, _, err := startServerHandle(context.Background(), common.ModeEcho, []string{
+		"cmd", "--model", common.TestModelName, "--mode", common.ModeEcho, "--max-num-seqs", "1", "--time-to-first-token", "5s",
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	blocker, stop := context.WithCancel(context.Background())
+	DeferCleanup(func() {
+		stop()
+		Eventually(sim.OpenRequests).Should(BeZero())
+	})
+	req := api.NewGenerationRequest("blocker", false, common.TestModelName, nil)
+	req.Prompt = testUserMessage
+	_, _, _, apiErr, _ := sim.HandleRequest(blocker, &endpoint.GenerationRequest{GenerationRequest: *req})
+	Expect(apiErr).To(BeNil())
+	Eventually(sim.OpenRequests).Should(Equal(int64(1)))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- call(ctx, comm) }()
+	Eventually(sim.OpenRequests).Should(Equal(int64(2)))
+	Expect(ctx.Err()).NotTo(HaveOccurred())
+	if want == codes.Canceled {
+		cancel()
+	}
+	<-ctx.Done()
+	start := time.Now()
+	Eventually(result, 6*time.Second).Should(Receive(&err))
+	elapsed := time.Since(start)
+	Expect(status.Code(err)).To(Equal(want), "returned %s after %s", status.Code(err), elapsed)
+	Expect(elapsed).To(BeNumerically("<", 500*time.Millisecond))
+}
 
 type mockGenerateServer struct {
 	grpc.ServerStream
