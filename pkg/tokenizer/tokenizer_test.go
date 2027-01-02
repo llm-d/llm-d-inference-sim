@@ -514,6 +514,16 @@ var _ = Describe("tokenizer", func() {
 			Expect(bt.splitIntoTokens(text, -1)).To(Equal(naturalTokens))
 		})
 
+		DescribeTable("returns no tokens for zero or invalid counts", func(input string, count int) {
+			Expect(bt.splitIntoTokens(input, count)).To(BeEmpty())
+		},
+			Entry("ordinary text", text, 0),
+			Entry("empty user message", "user: ", 0),
+			Entry("byte order mark", "\ufeff", 0),
+			Entry("empty input", "", 0),
+			Entry("count below -1", text, -2),
+		)
+
 		It("returns the natural split when count equals the natural length", func() {
 			Expect(bt.splitIntoTokens(text, len(naturalTokens))).To(Equal(naturalTokens))
 		})

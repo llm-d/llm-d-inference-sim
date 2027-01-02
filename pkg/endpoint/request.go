@@ -479,6 +479,9 @@ func (reqCtx *baseRequestContext) corruptedTokens(n int) (*api.Tokenized, error)
 	if err != nil {
 		return nil, err
 	}
+	if len(tokens) == 0 {
+		return nil, errors.New("render returned no tokens for '!'")
+	}
 	return &api.Tokenized{Tokens: slices.Repeat(tokens[:1], n), Strings: slices.Repeat(strs[:1], n)}, nil
 }
 

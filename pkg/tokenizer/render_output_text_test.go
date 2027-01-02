@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"testing"
 	"time"
 
+	"github.com/llm-d/llm-d-inference-sim/pkg/api"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/klog/v2"
@@ -76,3 +78,45 @@ var _ = Describe("HF tokenizer output text", func() {
 		Expect(string(sent["add_special_tokens"])).To(Equal("false"))
 	})
 })
+
+func TestRenderEmptyTokenIDs(t *testing.T) {
+	for _, tc := range []struct {
+		path, response string
+		render         func(*HFTokenizer) ([]uint32, []string, error)
+	}{
+		{"/v1/completions/render", `[{"token_ids": []}]`, func(tk *HFTokenizer) ([]uint32, []string, error) {
+			return tk.RenderOutputText("\ufeff")
+		}},
+		{"/v1/chat/completions/render", `{"token_ids": []}`, func(tk *HFTokenizer) ([]uint32, []string, error) {
+			ids, strs, _, err := tk.RenderMessages([]api.Message{{Role: api.RoleUser}}, api.RenderTools{}, "")
+			return ids, strs, err
+		}},
+		{"/v1/messages/render", `{"token_ids": []}`, func(tk *HFTokenizer) ([]uint32, []string, error) {
+			ids, strs, _, err := tk.RenderAnthropicMessages(AnthropicRequest{
+				Body:     []byte(`{"max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`),
+				Messages: []api.Message{{Role: api.RoleUser, Content: api.ChatComplContent{Raw: "hi"}}},
+			}, "")
+			return ids, strs, err
+		}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"version":"0.34.0"}`))
+			})
+			mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.response))
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			g := NewWithT(t)
+			tk, err := NewHFTokenizer(t.Context(), klog.Background(), srv.URL, "m", time.Second, time.Second)
+			g.Expect(err).NotTo(HaveOccurred())
+			ids, strs, err := tc.render(tk)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(ids).To(Equal([]uint32{}))
+			g.Expect(strs).To(Equal([]string{}))
+		})
+	}
+}
