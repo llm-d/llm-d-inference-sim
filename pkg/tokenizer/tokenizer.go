@@ -140,6 +140,9 @@ func (bt *baseTokenizer) splitIntoTokens(input string, count int) []string {
 	if count == -1 || count == len(tokens) {
 		return tokens
 	}
+	if count <= 0 {
+		return []string{}
+	}
 	// there are not enough tokens to return, pad with empty strings
 	if count > len(tokens) {
 		return append(tokens, make([]string, count-len(tokens))...)

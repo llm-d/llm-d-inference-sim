@@ -325,6 +325,22 @@ var _ = Describe("HandleRequest", func() {
 	})
 })
 
+var _ = DescribeTable("rejects empty output tokens",
+	func(run func(tokenizer.Tokenizer) error, want string) {
+		Expect(run(&recordingTokenizer{})).To(MatchError(want))
+	},
+	Entry("corruptedTokens", func(tk tokenizer.Tokenizer) error {
+		reqCtx := baseRequestContext{runtime: &fakeRuntime{tokenizer: tk}}
+		_, err := reqCtx.corruptedTokens(1)
+		return err
+	}, "render returned no tokens for '!'"),
+	Entry("createToolCalls", func(tk tokenizer.Tokenizer) error {
+		_, _, err := createToolCalls(makeTools(1), api.NewToolChoiceRequired(), &common.ToolCallConfig{},
+			common.NewRandom(0, 0), tk, "call_")
+		return err
+	}, "render returned no tokens for tool arguments"),
+)
+
 var _ = Describe("baseRequestContext.validateTokenizedRequest", func() {
 	It("rejects min_tokens above the context-clamped response maximum in random mode", func() {
 		minTokens := int64(6)

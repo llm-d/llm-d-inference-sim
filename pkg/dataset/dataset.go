@@ -18,6 +18,7 @@ package dataset
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 
@@ -103,6 +104,9 @@ func NewMMEncoderOnlyDataset(logger logr.Logger, tokenizer tokenizer.Tokenizer) 
 		logger.Error(err, "failed to tokenize")
 		return nil, err
 	}
+	if len(tokens) == 0 {
+		return nil, errors.New("render returned no tokens for '!'")
+	}
 	mmEncoderResponse := api.Tokenized{
 		Tokens:  tokens,
 		Strings: textTokens,
@@ -167,6 +171,9 @@ func (d *DefaultDataset) Init(ctx context.Context, logger logr.Logger, random *c
 			Tokens:  tokens,
 			Strings: textTokens,
 		}
+	}
+	if !slices.ContainsFunc(d.tokenizedResponses, func(r api.Tokenized) bool { return len(r.Tokens) > 0 }) {
+		return errors.New("render returned no tokens for any preset response")
 	}
 
 	return nil

@@ -218,6 +218,9 @@ func createToolCalls(
 			if err != nil {
 				return nil, 0, err
 			}
+			if len(tokens) == 0 {
+				return nil, 0, errors.New("render returned no tokens for tool arguments")
+			}
 			tokenizedArgs := &api.Tokenized{Tokens: tokens, Strings: strs}
 
 			call := api.ToolCall{

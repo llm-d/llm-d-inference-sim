@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"testing"
 	"time"
 
 	"github.com/llm-d/llm-d-inference-sim/pkg/common"
@@ -69,3 +70,32 @@ var _ = Describe("Dataset responses with a BOS model", func() {
 		Expect(ds.tokens.Tokens).To(Equal([]uint32{100 + uint32(len(`"!"`))}))
 	})
 })
+
+type emptyOutputTokenizer struct{ tokenizer.Tokenizer }
+
+func (emptyOutputTokenizer) RenderOutputText(string) ([]uint32, []string, error) {
+	return []uint32{}, []string{}, nil
+}
+
+func TestDatasetEmptyOutputTokens(t *testing.T) {
+	ctx := t.Context()
+	logger := log.FromContext(ctx)
+	tk := emptyOutputTokenizer{}
+	for _, tc := range []struct {
+		name string
+		init func() error
+		want string
+	}{
+		{"encoder only", func() error {
+			_, err := NewMMEncoderOnlyDataset(logger, tk)
+			return err
+		}, "render returned no tokens for '!'"},
+		{"all preset responses", func() error {
+			return new(DefaultDataset).Init(ctx, logger, common.NewRandom(1, 8080), 1024, tk)
+		}, "render returned no tokens for any preset response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			NewWithT(t).Expect(tc.init()).To(MatchError(tc.want))
+		})
+	}
+}
