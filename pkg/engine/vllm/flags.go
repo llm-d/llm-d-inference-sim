@@ -216,8 +216,9 @@ func registerFlags(f *pflag.FlagSet, cfg *common.Configuration) {
 	common.AddToggle(f, &cfg.EnableReasoningParser,
 		"enable-reasoning-parser", "Include reasoning token details in chat completion usage", "Omit reasoning token details from chat completion usage")
 	common.AddToggle(f, &cfg.EnablePromptTokenIDs,
-		"enable-prompt-token-ids", "Use a chat completion's kv_transfer_params.prompt_token_ids as its prompt",
-		"Render a chat completion's messages even when it carries kv_transfer_params.prompt_token_ids")
+		"enable-prompt-token-ids",
+		"Use the kv_transfer_params.prompt_token_ids of a chat completion or a /v1/messages request as its prompt",
+		"Render the messages of a chat completion or a /v1/messages request even when it carries kv_transfer_params.prompt_token_ids")
 	f.IntVar(&cfg.Lora.MaxLoras, "max-loras", cfg.Lora.MaxLoras, "Maximum number of LoRAs in a single batch")
 	f.IntVar(&cfg.Lora.MaxCPULoras, "max-cpu-loras", cfg.Lora.MaxCPULoras, "Maximum number of LoRAs to store in CPU memory")
 

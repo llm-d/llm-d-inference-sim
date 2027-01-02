@@ -130,6 +130,21 @@ var _ = Describe("HF tokenizer RenderAnthropicMessages", func() {
 		Entry("client alias replaced by the resolved value", `,"return_mm_kwargs":false`, api.MMPayloadNone, `,"mm_payload":"none"`),
 	)
 
+	DescribeTable("leaves the forwarded prompt ids out",
+		func(kv string, expected string) {
+			req.Body = []byte(`{"model":"m","max_tokens":5,"messages":[],"kv_transfer_params":` + kv + `}`)
+			_, _, _, err := hft.RenderAnthropicMessages(req, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(body).To(MatchJSON(`{"model":"base-model","max_tokens":5,"messages":[],"kv_transfer_params":` +
+				expected + `}`))
+		},
+		Entry("alone", `{"prompt_token_ids":[1,2]}`, `{}`),
+		Entry("malformed", `{"prompt_token_ids":5}`, `{}`),
+		Entry("next to other fields", `{"do_remote_decode":true,"prompt_token_ids":[1,2]}`, `{"do_remote_decode":true}`),
+		Entry("absent", `{"do_remote_decode":true}`, `{"do_remote_decode":true}`),
+		Entry("null kv_transfer_params", `null`, `null`),
+	)
+
 	It("returns the render service's error status", func() {
 		status = http.StatusBadRequest
 		_, _, _, err := hft.RenderAnthropicMessages(req, "")

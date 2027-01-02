@@ -124,7 +124,8 @@ var countTokensFields = []string{"model", "messages", "system", "tools", "tool_c
 const minThinkingBudget = 1024
 
 // messagesRenderPayload returns the request's body with the base model and
-// mmPayload.
+// mmPayload, without the forwarded prompt ids, which the render service could
+// return instead of the rendered prompt.
 func (hft *HFTokenizer) messagesRenderPayload(req AnthropicRequest, mmPayload string) ([]byte, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(req.Body, &fields); err != nil {
@@ -143,6 +144,15 @@ func (hft *HFTokenizer) messagesRenderPayload(req AnthropicRequest, mmPayload st
 	fields["model"] = model
 	delete(fields, "mm_payload")
 	delete(fields, "return_mm_kwargs")
+	// The other kv_transfer_params stay: with do_remote_decode, vLLM skips its
+	// check of max_tokens against the thinking budget.
+	var kv map[string]json.RawMessage
+	if json.Unmarshal(fields["kv_transfer_params"], &kv) == nil && kv["prompt_token_ids"] != nil {
+		delete(kv, "prompt_token_ids")
+		if fields["kv_transfer_params"], err = json.Marshal(kv); err != nil {
+			return nil, err
+		}
+	}
 	if mmPayload != "" {
 		fields["mm_payload"], err = json.Marshal(mmPayload)
 		if err != nil {

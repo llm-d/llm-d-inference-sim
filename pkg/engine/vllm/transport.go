@@ -148,8 +148,8 @@ func (Engine) ChatReasoningUsage() bool { return false }
 func (Engine) ChatReturnTokenIDs() bool { return true }
 
 // ForwardedPromptTokenIDs follows --enable-prompt-token-ids: with it, vLLM
-// uses a chat completion's kv_transfer_params.prompt_token_ids as the prompt,
-// without rendering the messages.
+// uses the kv_transfer_params.prompt_token_ids of a chat completion or a
+// Messages request as the prompt, without rendering the messages.
 func (Engine) ForwardedPromptTokenIDs(cfg *common.Configuration) bool {
 	return cfg.EnablePromptTokenIDs
 }

@@ -19,6 +19,7 @@ package endpoint
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 
 	"github.com/valyala/fasthttp"
 
@@ -58,7 +59,39 @@ func (m *MessagesRequest) Unmarshal(data []byte) error {
 	m.renderTools = renderTools
 	// data is the HTTP request's buffer, which is reused once the handler returns
 	m.body = bytes.Clone(data)
+	if m.usesForwardedPromptTokenIDs {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(data, &body); err != nil {
+			return err
+		}
+		// vLLM's conversion to a chat completion drops echo and
+		// return_prompt_text, so only images make it ignore the ids.
+		m.forwardedPrompt = forwardedPrompt{ids: forwardedPromptIDs(body), ignored: m.hasImage()}
+	}
 	return nil
+}
+
+// hasImage reports whether the chat completion vLLM converts the request to
+// carries an image: one in a message, or in the tool_result of a user message.
+// vLLM converts a system message, and a tool_result in an assistant message, to
+// text.
+func (m *MessagesRequest) hasImage() bool {
+	isImage := func(block api.AnthropicContentBlock) bool { return block.Type == "image" }
+	for _, msg := range m.orig.Messages {
+		if msg.Role == "system" {
+			continue
+		}
+		for _, block := range msg.Content.Blocks {
+			if isImage(block) {
+				return true
+			}
+			if msg.Role == api.RoleUser && block.Type == "tool_result" && block.Content != nil &&
+				slices.ContainsFunc(block.Content.Blocks, isImage) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *MessagesRequest) anthropicRequest(countTokens bool) tokenizer.AnthropicRequest {
@@ -222,7 +255,10 @@ func (m *MessagesRequest) Validate(tv *ToolsValidator) *api.Error {
 	if err := m.validateMaxTokens(); err != nil {
 		return err
 	}
-	return m.validate(tv)
+	if err := m.validate(tv); err != nil {
+		return err
+	}
+	return m.acceptForwardedPromptTokenIDs()
 }
 
 func (m *MessagesRequest) AsString() string {
@@ -254,13 +290,16 @@ func (m *MessagesRequest) BuildRequestContext(runtime Runtime, channel common.Ch
 }
 
 // messagesReqCtx processes a /v1/messages request as a chat completions
-// request, except that it renders the client's body.
+// request, except that it renders the client's body when it renders the prompt.
 type messagesReqCtx struct {
 	chatCompletionReqCtx
 	messagesReq *MessagesRequest
 }
 
 func (c *messagesReqCtx) encode() ([]uint32, []string, *api.RenderMMFeatures, error) {
+	if c.req.usesForwardedPrompt() {
+		return c.chatCompletionReqCtx.encode()
+	}
 	return c.runtime.GetTokenizer().RenderAnthropicMessages(c.messagesReq.anthropicRequest(false), "")
 }
 
