@@ -289,7 +289,7 @@ func (Engine) ChatReasoningUsage() bool { return true }
 // different layout from vLLM's, which the simulator does not model.
 func (Engine) ChatReturnTokenIDs() bool { return false }
 
-// ForwardedPromptTokenIDs is false: sglang's chat completions have no
+// ForwardedPromptTokenIDs is false: sglang's requests have no
 // kv_transfer_params, so they always render the messages.
 func (Engine) ForwardedPromptTokenIDs(*common.Configuration) bool { return false }
 

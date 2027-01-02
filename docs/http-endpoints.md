@@ -267,6 +267,7 @@ Structure of requests/responses
           - remote_host
           - remote_port
           - tp_size
+          - prompt_token_ids (vllm only, with `--enable-prompt-token-ids`; used and checked as on `/v1/chat/completions`, except that only an `image` block, in a message or in the `tool_result` of a user message, makes the simulator ignore the ids. `/v1/messages/render` and `/v1/messages/count_tokens` do not read them; with the flag, vLLM's render route does)
           - remote_blocks_expiry_unix_ms
     - **response**
         - id

@@ -49,11 +49,7 @@ func readForwardedPrompt(data []byte) forwardedPrompt {
 	if json.Unmarshal(data, &body) != nil {
 		return forwardedPrompt{}
 	}
-	var kv map[string]json.RawMessage
-	if json.Unmarshal(body["kv_transfer_params"], &kv) != nil {
-		return forwardedPrompt{}
-	}
-	ids := present(kv["prompt_token_ids"])
+	ids := forwardedPromptIDs(body)
 	if ids == nil {
 		return forwardedPrompt{}
 	}
@@ -64,6 +60,16 @@ func readForwardedPrompt(data []byte) forwardedPrompt {
 		ids:     ids,
 		ignored: isTrue(body["echo"]) || isTrue(body["return_prompt_text"]) || hasNonTextContent(body["messages"]),
 	}
+}
+
+// forwardedPromptIDs returns a request body's kv_transfer_params.prompt_token_ids
+// as received, nil when absent or null.
+func forwardedPromptIDs(body map[string]json.RawMessage) json.RawMessage {
+	var kv map[string]json.RawMessage
+	if json.Unmarshal(body["kv_transfer_params"], &kv) != nil {
+		return nil
+	}
+	return present(kv["prompt_token_ids"])
 }
 
 // isTrue reports whether a boolean request field is true, read the way vLLM

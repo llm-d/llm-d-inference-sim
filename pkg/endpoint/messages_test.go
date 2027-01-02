@@ -207,3 +207,61 @@ var _ = Describe("Messages render and count_tokens body validation", func() {
 		Expect(req.ValidateBody()).To(BeNil())
 	})
 })
+
+var _ = Describe("Messages forwarded prompt token ids", func() {
+	const text = `[{"role":"user","content":"hi"}]`
+
+	// unmarshal parses a body with forwarded ids, and whether the engine uses them.
+	unmarshal := func(messages string, fields string, used bool) *MessagesRequest {
+		req := &MessagesRequest{}
+		req.SetUsesForwardedPromptTokenIDs(used)
+		Expect(req.Unmarshal([]byte(`{"model":"m","max_tokens":5,"messages":` + messages +
+			`,"kv_transfer_params":{"prompt_token_ids":[11,12]}` + fields + `}`))).To(Succeed())
+		return req
+	}
+
+	encode := func(req *MessagesRequest) ([]uint32, int) {
+		tk := &recordingTokenizer{}
+		reqCtx := req.BuildRequestContext(&fakeRuntime{tokenizer: tk}, common.Channel[*ResponseInfo]{}, 0, func() {})
+		tokens, _, _, err := reqCtx.(*messagesReqCtx).encode()
+		Expect(err).NotTo(HaveOccurred())
+		return tokens, tk.calls
+	}
+
+	It("uses the ids as the prompt without rendering", func() {
+		req := unmarshal(text, "", true)
+		Expect(req.Validate(&ToolsValidator{})).To(BeNil())
+		tokens, renders := encode(req)
+		Expect(tokens).To(Equal([]uint32{11, 12}))
+		Expect(renders).To(BeZero())
+	})
+
+	It("renders the messages when the engine does not use the ids", func() {
+		req := unmarshal(text, "", false)
+		Expect(req.Validate(&ToolsValidator{})).To(BeNil())
+		tokens, renders := encode(req)
+		Expect(tokens).To(Equal([]uint32{7}))
+		Expect(renders).To(Equal(1))
+	})
+
+	DescribeTable("ignores the ids only for the images vLLM's conversion keeps",
+		func(messages string, fields string, ignored bool) {
+			Expect(unmarshal(messages, fields, true).forwardedPrompt.ignored).To(Equal(ignored))
+		},
+		Entry("text", text, ``, false),
+		Entry("echo and return_prompt_text, which the conversion drops", text,
+			`,"echo":true,"return_prompt_text":true`, false),
+		Entry("an image", `[{"role":"user","content":[{"type":"text","text":"hi"},`+
+			`{"type":"image","source":{"type":"url","url":"u"}}]}]`, ``, true),
+		Entry("an image of the assistant", `[{"role":"assistant","content":[`+
+			`{"type":"image","source":{"type":"url","url":"u"}}]}]`, ``, true),
+		Entry("an image in a system message", `[{"role":"system","content":[`+
+			`{"type":"image","source":{"type":"url","url":"u"}}]}]`, ``, false),
+		Entry("an image in a user's tool_result", `[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t",`+
+			`"content":[{"type":"image","source":{"type":"url","url":"u"}}]}]}]`, ``, true),
+		Entry("an image in an assistant's tool_result", `[{"role":"assistant","content":[{"type":"tool_result",`+
+			`"tool_use_id":"t","content":[{"type":"image","source":{"type":"url","url":"u"}}]}]}]`, ``, false),
+		Entry("a text tool_result", `[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t",`+
+			`"content":[{"type":"text","text":"ok"}]}]}]`, ``, false),
+	)
+})
